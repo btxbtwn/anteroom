@@ -235,6 +235,8 @@ async def _save(conv_id: str, metas: list[dict[str, Any]], expired: Callable[[],
 
 
 def _tool_add_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    from anteroom.services import item_events
+
     conv_id = _mcp()._require_str(args, "conversation_id")
     raw = args.get("photos")
     if not isinstance(raw, list) or not raw:
@@ -246,8 +248,11 @@ def _tool_add_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> d
         )
     decoded = [_decode_inline(item, number) for number, item in enumerate(raw, 1)]
     check_room(db, conv_id, len(decoded))
+    _actor_uid, _actor_type, actor_label, _surface = item_events.resolve_actor()
     # Stored by the MCP route once this call's session is closed (finish_pending_uploads).
-    return {"_images": [{"type": "text", "text": "", _UPLOAD_PLACEHOLDER: {"conversation_id": conv_id, "photos": decoded}}]}
+    return {"_images": [{"type": "text", "text": "", _UPLOAD_PLACEHOLDER: {
+        "conversation_id": conv_id, "photos": decoded, "agent": actor_label,
+    }}]}
 
 
 def pending_uploads(body: Any) -> list[dict[str, Any]]:
@@ -266,11 +271,16 @@ async def finish_pending_uploads(
     pending: list[dict[str, Any]], *, expired: Callable[[], bool], request: Request | None = None,
 ) -> None:
     """Store each result's photos and save them, then replace the result with what happened."""
+    from anteroom.services import item_events
+
     for result in pending:
         job = next(item[_UPLOAD_PLACEHOLDER] for item in result["content"]
                    if isinstance(item, dict) and _UPLOAD_PLACEHOLDER in item)
         try:
-            outcome = await _store_and_save(job["conversation_id"], job["photos"], expired=expired, request=request)
+            with item_events.use_surface("mcp"), item_events.use_actor_override("mcp", job.get("agent") or "mcp"):
+                outcome = await _store_and_save(
+                    job["conversation_id"], job["photos"], expired=expired, request=request,
+                )
             result["content"] = [{"type": "text", "text": json.dumps(outcome, indent=2)}]
             result["isError"] = False
         except PhotoToolError as exc:

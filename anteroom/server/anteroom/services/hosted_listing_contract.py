@@ -191,3 +191,14 @@ def remove_photo_selections(db, conversation_id, photo_id):
         from anteroom.services.listing_quality import record_revision
 
         record_revision(db, revision, updated)
+        from anteroom.services import item_events
+
+        item_events.record_revision_event(
+            db,
+            conversation_id,
+            before=revision.listing_json,
+            after=payload,
+            previous_revision_id=revision.id,
+            revision_id=updated.id,
+            source='photo_removed',
+        )

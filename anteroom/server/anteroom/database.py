@@ -294,6 +294,7 @@ _MODEL_MODULES: tuple[str, ...] = (
     "anteroom.models.marketplace_sign_in",
     "anteroom.models.home",
     "anteroom.models.catalog",
+    "anteroom.models.item_event",
 )
 
 

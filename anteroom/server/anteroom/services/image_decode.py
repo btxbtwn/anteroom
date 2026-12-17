@@ -4,8 +4,45 @@ from __future__ import annotations
 import io
 import os
 import threading
+from datetime import UTC, datetime
 
 from PIL import Image, ImageOps
+
+_EXIF_IFD_TAG = 0x8769
+_EXIF_DATE_ORIGINAL = 36867
+_EXIF_DATE_DIGITIZED = 36868
+_EXIF_DATE_MODIFIED = 306
+
+
+def extract_taken_at(data: bytes) -> datetime | None:
+    """Extract EXIF DateTimeOriginal as naive UTC datetime before metadata is stripped.
+
+    Never reads or returns GPS/location tags. Returns None if absent or unreadable.
+    """
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in FORMATS:
+                return None
+            exif = image.getexif()
+            if not exif:
+                return None
+            raw = None
+            try:
+                exif_ifd = exif.get_ifd(_EXIF_IFD_TAG)
+                if exif_ifd:
+                    raw = exif_ifd.get(_EXIF_DATE_ORIGINAL) or exif_ifd.get(_EXIF_DATE_DIGITIZED)
+            except Exception:
+                raw = None
+            if raw is None:
+                raw = exif.get(_EXIF_DATE_ORIGINAL) or exif.get(_EXIF_DATE_MODIFIED)
+            if not isinstance(raw, str):
+                return None
+            cleaned = raw.strip().split("\x00", 1)[0].strip()
+            if not cleaned:
+                return None
+            return datetime.strptime(cleaned[:19], "%Y:%m:%d %H:%M:%S").replace(tzinfo=UTC).replace(tzinfo=None)
+    except Exception:
+        return None
 
 # Camera photos reach about 48 megapixels (6000×8000); larger is refused.
 MAX_PIXELS = 50_000_000

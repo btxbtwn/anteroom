@@ -44,6 +44,8 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     # Step-by-step job progress logs: active jobs announce on `jobs` itself, and
     # whole-shop screens do not read job_events (#2651).
     "job_events": None,
+    # Append-only item attribution log; screens read the item itself, not this table.
+    "item_events": None,
     "fill_log_entries": "jobs",
     "user_preferences": "settings",
     "user_secret_references": "settings",

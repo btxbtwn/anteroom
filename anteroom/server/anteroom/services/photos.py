@@ -51,6 +51,8 @@ def process_bytes(contents: bytes, filename: str | None, content_type: str | Non
     size_mb = len(contents) / (1024 * 1024)
     if size_mb > MAX_PHOTO_SIZE_MB:
         raise ValueError(f"File too large ({size_mb:.1f}MB). Max {MAX_PHOTO_SIZE_MB}MB")
+    # Read EXIF DateTimeOriginal from the original bytes before any normalization strips it.
+    taken_at = image_decode.extract_taken_at(contents)
 
     from anteroom.services.hosted_photos import MAX_SIDE as HOSTED_MAX_SIDE
     from anteroom.services.service_context import current
@@ -84,6 +86,7 @@ def process_bytes(contents: bytes, filename: str | None, content_type: str | Non
         "checksum": checksum,
         "width": width,
         "height": height,
+        "taken_at": taken_at,
     }
 
 

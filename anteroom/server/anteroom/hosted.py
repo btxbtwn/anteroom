@@ -760,6 +760,8 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.add_middleware(ResponseHeadersMiddleware, supabase_url=supabase_url)
 
     # Outermost, so a refused session or an error still gets its line.
+    from anteroom.services.item_events import ClientSurfaceMiddleware
+    app.add_middleware(ClientSurfaceMiddleware)
     app.add_middleware(RequestTimingMiddleware)
     app.add_middleware(AccessLogMiddleware)
 

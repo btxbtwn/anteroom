@@ -1132,7 +1132,23 @@ def _record_delete(db: Session, conv_id: str, name: str, value: dict, *, commit:
 def _deleted(db: Session, conv_id: str, name: str, base: dict) -> None:
     if base.get("check_job") and not _owns_removal(db, conv_id, name, base["check_job"], base["listing_id"]):
         return
+    from anteroom.services import item_events
+
+    row = MarketplaceListingRepo(db).row(conv_id, name)
+    previous_state = as_dict(row).get("state") if row is not None else "live"
     _record_delete(db, conv_id, name, {**base, "state": "deleted", "error": None, "at": _now()}, commit=False)
+    item_events.record_event(
+        db,
+        conv_id,
+        "marketplace_delisted",
+        connection_id=row.connection_id if row is not None else None,
+        marketplace=name,
+        payload={
+            "end_reason": "delisted",
+            "listing_id": base.get("listing_id") or (row.listing_id if row is not None else None),
+            "previous_state": previous_state,
+        },
+    )
     _forget_deleted_listing(db, conv_id, name, base.get("listing_id"))
     db.commit()
 
@@ -1141,7 +1157,23 @@ def _deleted_with_replacement(db: Session, conv_id: str, receipt: dict, replacem
     """The delete receipt and the exact draft ready for List become visible in one commit."""
     if receipt.get("check_job") and not _owns_removal(db, conv_id, "mercari", receipt["check_job"], receipt["listing_id"]):
         return
+    from anteroom.services import item_events
+
+    row = MarketplaceListingRepo(db).row(conv_id, "mercari")
+    previous_state = as_dict(row).get("state") if row is not None else "live"
     _record_delete(db, conv_id, "mercari", {**receipt, "state": "deleted", "error": None, "at": _now()}, commit=False)
+    item_events.record_event(
+        db,
+        conv_id,
+        "marketplace_delisted",
+        connection_id=row.connection_id if row is not None else None,
+        marketplace="mercari",
+        payload={
+            "end_reason": "delisted",
+            "listing_id": receipt.get("listing_id") or (row.listing_id if row is not None else None),
+            "previous_state": previous_state,
+        },
+    )
     MarketplaceListingRepo(db).save(conv_id, "mercari", {
         **replacement, "operation_id": replacement["job_id"], "executor": "chrome",
         "listing_id": None, "listing_url": None, "listed_at": None, "listed_price": None,

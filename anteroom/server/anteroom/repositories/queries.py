@@ -376,7 +376,21 @@ class ConversationRepo:
     def get_messages(self, conv_id: str) -> list[Message]:
         return self.db.query(Message).filter(Message.conversation_id == conv_id).order_by(Message.created_at).all()
 
-    def insert_photo(self, conv_id: str, original_filename: str, stored_filename: str, mime_type: str, size_bytes: int, checksum: str | None = None, width: int | None = None, height: int | None = None, marketplace: str | None = None) -> Photo:
+    def insert_photo(
+        self,
+        conv_id: str,
+        original_filename: str,
+        stored_filename: str,
+        mime_type: str,
+        size_bytes: int,
+        checksum: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        marketplace: str | None = None,
+        uploaded_by: str | None = None,
+        upload_surface: str | None = None,
+        taken_at=None,
+    ) -> Photo:
         # One past the highest position, not the count: after a delete the count
         # can land on or ahead of a photo the seller already has.
         own = Photo.marketplace.is_(None) if marketplace is None else Photo.marketplace == marketplace
@@ -394,6 +408,9 @@ class ConversationRepo:
             width=width,
             height=height,
             marketplace=marketplace,
+            uploaded_by=uploaded_by,
+            upload_surface=upload_surface,
+            taken_at=taken_at,
         )
         self.db.add(photo)
         return photo

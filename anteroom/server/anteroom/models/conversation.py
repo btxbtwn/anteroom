@@ -120,6 +120,9 @@ class Photo(SellerOwned, Base):
     edits: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Set for a photo added on one marketplace's form: only that marketplace can send it.
     marketplace: Mapped[str | None] = mapped_column(String, nullable=True)
+    uploaded_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    upload_surface: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow, nullable=True)
 
     conversation: Mapped[Conversation] = relationship("Conversation", back_populates="photos", primaryjoin="and_(Conversation.id == foreign(Photo.conversation_id), Conversation.user_id == Photo.user_id)")

@@ -89,6 +89,8 @@ CONVERSATION_SETTLEMENT_DEFAULTS = {"settled_by_seller": True, "favorite": False
 MESSAGE_NOTES_DEFAULTS = {"notes_fingerprint": None}
 # Revision c7e4a9b2f108: Sales from older builds start without a connection reference until synced.
 MARKETPLACE_SALE_CONNECTION_DEFAULTS = {"connection_id": None}
+# Revision e7b2c4d9f1a8: photos added before attribution existed have no uploader or EXIF date.
+PHOTO_UPLOAD_DEFAULTS = {"uploaded_by": None, "upload_surface": None, "taken_at": None}
 # Revision c2d9f4a8e103: Draft scheduling is opt-in and off by default.
 LISTING_SCHEDULE_DEFAULTS = {
     "ready_to_list": False,
@@ -153,7 +155,8 @@ def test_previous_release_upgrade_preserves_records_and_constraints(engine_at_re
                                    **(CONVERSATION_SETTLEMENT_DEFAULTS if name == "conversations" else {}),
                                    **(LISTING_SCHEDULE_DEFAULTS if name == "listings" else {}),
                                    **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {}),
-                                   **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {})) for row in rows]
+                                   **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {}),
+                                   **(PHOTO_UPLOAD_DEFAULTS if name == "photos" else {})) for row in rows]
 
     inspector = sa.inspect(engine)
     for table in Base.metadata.tables.values():
@@ -211,7 +214,8 @@ def test_pre_alembic_database_gets_ownership_without_losing_rows(engine_at_revis
                                    **(CONVERSATION_SETTLEMENT_DEFAULTS if name == "conversations" else {}),
                                    **(LISTING_SCHEDULE_DEFAULTS if name == "listings" else {}),
                                    **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {}),
-                                   **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {})) for row in rows]
+                                   **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {}),
+                                   **(PHOTO_UPLOAD_DEFAULTS if name == "photos" else {})) for row in rows]
     assert schema_migrations.recorded_revision(engine) == CURRENT_REVISION
     assert len(backups.list_snapshots(backups.BACKUPS_DIR)) == 1
 

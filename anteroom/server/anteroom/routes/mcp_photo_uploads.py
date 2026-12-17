@@ -57,8 +57,11 @@ async def upload_photo(upload_id: str, request: Request):
     else:
         seller = nullcontext()
     with seller:
+        from anteroom.services import item_events
+
         try:
-            outcome = await mcp_photo_tools.receive_upload(request, claim.conversation_id)
+            with item_events.use_surface("mcp"), item_events.use_actor_override("mcp", "mcp"):
+                outcome = await mcp_photo_tools.receive_upload(request, claim.conversation_id)
         except HTTPException as exc:
             if exc.status_code in mcp_photo_tools.RETRYABLE_STATUSES:
                 await in_worker_session(mcp_photo_tools.release_upload, upload_id)
