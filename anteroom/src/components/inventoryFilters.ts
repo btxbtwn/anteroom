@@ -87,12 +87,14 @@ export type FilterableListing = {
   price_floor_hits?: { marketplace: string; floor: number; price: number; original_price?: number | null; hit_at?: string | null }[];
   /** Starred by the seller. */
   favorite?: boolean;
+  edit_flag_reason?: string | null;
 };
 
 export interface ListingFilters {
   status: ListingStatusFilter;
   /** Keep only listings the seller starred. */
   favorites: boolean;
+  flaggedForEdit: boolean;
   /** Marketplaces the listing must be on (any selected marketplace matches). */
   marketplaces: string[];
   /** Marketplaces the listing must be missing from (must be absent from ALL selected). */
@@ -125,6 +127,7 @@ export interface ListingFilters {
 export const DEFAULT_LISTING_FILTERS: ListingFilters = {
   status: "active",
   favorites: false,
+  flaggedForEdit: false,
   marketplaces: [],
   notListedMarketplaces: [],
   labels: [],
@@ -238,6 +241,7 @@ export function matchesFilters(
 ): boolean {
   if (!inStatusTab(listing, filters.status)) return false;
   if (filters.favorites && !listing.favorite) return false;
+  if (filters.flaggedForEdit && listing.edit_flag_reason == null) return false;
   const listed = listedOn(listing);
   if (filters.notListed && listed.length) return false;
   if (filters.marketplaces.length && !filters.marketplaces.some((id) => listed.includes(id))) return false;
@@ -411,6 +415,7 @@ export function activeFilterCount(filters: ListingFilters): number {
     (filters.notListed ? 1 : 0) +
     (filters.needsAction ? 1 : 0) +
     (filters.favorites ? 1 : 0) +
+    (filters.flaggedForEdit ? 1 : 0) +
     filters.labels.length +
     (filters.excludeLabels?.length || 0) +
     (filters.unsent ? 1 : 0) +
@@ -524,6 +529,10 @@ export function favoriteCount(listings: FilterableListing[]): number {
   return listings.filter((listing) => Boolean(listing.favorite)).length;
 }
 
+export function flaggedForEditCount(listings: FilterableListing[]): number {
+  return listings.filter((listing) => listing.edit_flag_reason != null).length;
+}
+
 /** Listings whose sale is missing details. */
 export function missingSaleCount(listings: FilterableListing[]): number {
   return listings.filter((listing) => Boolean(listing.missing_sale_data?.length)).length;
@@ -599,6 +608,7 @@ export function missingSkuCount(listings: FilterableListing[]): number {
 
 export type ActiveFilterChipKind =
   | "favorites"
+  | "flaggedForEdit"
   | "marketplace"
   | "notListed"
   | "notListedMarketplace"
@@ -633,6 +643,14 @@ export function activeFilterChips(filters: Partial<ListingFilters>): ActiveFilte
       label: "Favorites",
       removeLabel: "Remove Favorites filter",
       kind: "favorites",
+    });
+  }
+  if (filters.flaggedForEdit) {
+    chips.push({
+      key: "flaggedForEdit",
+      label: "Flagged for edit",
+      removeLabel: "Remove Flagged for edit filter",
+      kind: "flaggedForEdit",
     });
   }
   for (const id of filters.marketplaces || []) {
@@ -761,6 +779,8 @@ export function removeActiveFilter<T extends Partial<ListingFilters>>(
   switch (chip.kind) {
     case "favorites":
       return { ...filters, favorites: false };
+    case "flaggedForEdit":
+      return { ...filters, flaggedForEdit: false };
     case "marketplace":
       return {
         ...filters,

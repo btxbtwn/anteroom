@@ -14,7 +14,7 @@ from test_hosted_drafts import cloud  # noqa: F401
 from test_seller_ownership import migration_config, migration_engine  # noqa: F401
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.models.business_expense import BusinessExpense
-from anteroom.models.conversation import Conversation
+from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.models.sourcing import SourceBox
 from anteroom.services import inventory_analytics, label_costs, profit_and_loss, schema_migrations
 
@@ -102,69 +102,66 @@ def test_source_boxes_migrate_to_label_expenses_and_conversation_labels(migratio
         ])
         db.flush()
 
-        # Two listings in box-a1: one with existing labels + notes, one already wearing the label case-insensitively
-        conv1 = Conversation(
-            id="conv-a1",
-            user_id=SELLER_A,
-            title="Tee 1",
-            status="draft",
-            notes=json.dumps({"sellerNotes": "Clean fade", "vendooLabels": "Bin 4"}),
-            box_id="box-a1",
-        )
-        conv2 = Conversation(
-            id="conv-a2",
-            user_id=SELLER_A,
-            title="Tee 2",
-            status="draft",
-            notes=json.dumps({"vendooLabels": "raghouse · vintage tees fall, Ready"}),
-            box_id="box-a1",
-        )
-        # Listing in colliding second box
-        conv3 = Conversation(
-            id="conv-a3",
-            user_id=SELLER_A,
-            title="Tee 3",
-            status="draft",
-            notes="Plain text note",
-            box_id="box-a2",
-        )
-        # Listing in free box
-        conv4 = Conversation(
-            id="conv-a4",
-            user_id=SELLER_A,
-            title="Free Tee",
-            status="draft",
-            notes="",
-            box_id="box-a-free",
-        )
-        # Unrelated unboxed listing already wearing "Raghouse · Unrelated Tag"
-        conv_unrelated = Conversation(
-            id="conv-a-unrelated",
-            user_id=SELLER_A,
-            title="Unrelated Tee",
-            status="draft",
-            notes=json.dumps({"vendooLabels": "Raghouse · Unrelated Tag"}),
-            box_id=None,
-        )
-        # Listing inside box-a-conflict
-        conv_conflict = Conversation(
-            id="conv-a-conflict",
-            user_id=SELLER_A,
-            title="Box Conflict Tee",
-            status="draft",
-            notes="",
-            box_id="box-a-conflict",
-        )
-        # Seller B listing
-        conv_b = Conversation(
-            id="conv-b1",
-            user_id=SELLER_B,
-            title="Jeans",
-            status="draft",
-            notes="",
-            box_id="box-b1",
-        )
-        db.add_all([conv1, conv2, conv3, conv4, conv_unrelated, conv_conflict, conv_b])
+        # Seed the historical schema without columns introduced by later migrations.
+        conversations = sa.Table("conversations", sa.MetaData(), autoload_with=db.connection())
+        created_at = datetime(2026, 3, 1, 12, 0, 0)
+        db.execute(conversations.insert().values(status="draft", created_at=created_at, updated_at=created_at), [
+            # Two listings in box-a1: one with existing labels + notes, one already wearing the label case-insensitively
+            dict(
+                id="conv-a1",
+                user_id=SELLER_A,
+                title="Tee 1",
+                notes=json.dumps({"sellerNotes": "Clean fade", "vendooLabels": "Bin 4"}),
+                box_id="box-a1",
+            ),
+            dict(
+                id="conv-a2",
+                user_id=SELLER_A,
+                title="Tee 2",
+                notes=json.dumps({"vendooLabels": "raghouse · vintage tees fall, Ready"}),
+                box_id="box-a1",
+            ),
+            # Listing in colliding second box
+            dict(
+                id="conv-a3",
+                user_id=SELLER_A,
+                title="Tee 3",
+                notes="Plain text note",
+                box_id="box-a2",
+            ),
+            # Listing in free box
+            dict(
+                id="conv-a4",
+                user_id=SELLER_A,
+                title="Free Tee",
+                notes="",
+                box_id="box-a-free",
+            ),
+            # Unrelated unboxed listing already wearing "Raghouse · Unrelated Tag"
+            dict(
+                id="conv-a-unrelated",
+                user_id=SELLER_A,
+                title="Unrelated Tee",
+                notes=json.dumps({"vendooLabels": "Raghouse · Unrelated Tag"}),
+                box_id=None,
+            ),
+            # Listing inside box-a-conflict
+            dict(
+                id="conv-a-conflict",
+                user_id=SELLER_A,
+                title="Box Conflict Tee",
+                notes="",
+                box_id="box-a-conflict",
+            ),
+            # Seller B listing
+            dict(
+                id="conv-b1",
+                user_id=SELLER_B,
+                title="Jeans",
+                notes="",
+                box_id="box-b1",
+            ),
+        ])
         db.commit()
 
     command.upgrade(config, REVISION)
@@ -172,7 +169,10 @@ def test_source_boxes_migrate_to_label_expenses_and_conversation_labels(migratio
     with Session(migration_engine) as db:
         # All source_boxes rows cleared and all box_id pointers nulled
         assert db.query(SourceBox).count() == 0
-        assert db.query(Conversation).filter(Conversation.box_id.is_not(None)).count() == 0
+        conversations = sa.Table("conversations", sa.MetaData(), autoload_with=db.connection())
+        assert db.scalar(sa.select(sa.func.count()).select_from(conversations).where(
+            conversations.c.box_id.is_not(None),
+        )) == 0
 
         expenses = {
             row.import_key: row
@@ -215,27 +215,28 @@ def test_source_boxes_migrate_to_label_expenses_and_conversation_labels(migratio
         assert exp_b1.amount_cents == 6000
 
         # Conversation notes preserved and labels appended without duplicates
-        c1_notes = json.loads(db.get(Conversation, "conv-a1").notes or "{}")
+        notes_by_id = dict(db.execute(sa.select(conversations.c.id, conversations.c.notes)).tuples().all())
+        c1_notes = json.loads(notes_by_id["conv-a1"] or "{}")
         assert c1_notes["sellerNotes"] == "Clean fade"
         assert c1_notes["vendooLabels"] == "Bin 4, Raghouse · Vintage Tees Fall"
 
-        c2_notes = json.loads(db.get(Conversation, "conv-a2").notes or "{}")
+        c2_notes = json.loads(notes_by_id["conv-a2"] or "{}")
         assert c2_notes["vendooLabels"] == "raghouse · vintage tees fall, Ready"
 
-        c3_notes = json.loads(db.get(Conversation, "conv-a3").notes or "{}")
+        c3_notes = json.loads(notes_by_id["conv-a3"] or "{}")
         assert c3_notes["sellerNotes"] == "Plain text note"
         assert c3_notes["vendooLabels"] == "Raghouse · Vintage Tees Fall (2026-04-02)"
 
-        c4_notes = json.loads(db.get(Conversation, "conv-a4").notes or "{}")
+        c4_notes = json.loads(notes_by_id["conv-a4"] or "{}")
         assert c4_notes["vendooLabels"] == "Friend · Freebies"
 
-        c_unrelated_notes = json.loads(db.get(Conversation, "conv-a-unrelated").notes or "{}")
+        c_unrelated_notes = json.loads(notes_by_id["conv-a-unrelated"] or "{}")
         assert c_unrelated_notes["vendooLabels"] == "Raghouse · Unrelated Tag"
 
-        c_conflict_notes = json.loads(db.get(Conversation, "conv-a-conflict").notes or "{}")
+        c_conflict_notes = json.loads(notes_by_id["conv-a-conflict"] or "{}")
         assert c_conflict_notes["vendooLabels"] == "Raghouse · Unrelated Tag (2026-04-08)"
 
-        cb_notes = json.loads(db.get(Conversation, "conv-b1").notes or "{}")
+        cb_notes = json.loads(notes_by_id["conv-b1"] or "{}")
         assert cb_notes["vendooLabels"] == "Thrift Vintage Fashion · Denim Lot (2026-03-12)"
 
 
@@ -301,10 +302,21 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                 bought_at=datetime(2026, 3, 15, 12, 0, 0),
             ))
             db.flush()
+            conversations = sa.Table("conversations", sa.MetaData(), autoload_with=db.connection())
+            created_at = datetime(2026, 3, 15, 12, 0, 0)
             for idx in (1, 2):
-                conv = Conversation(id=f"c-{idx}", title=f"Jacket {idx}", status="active", notes="", box_id="box-1")
-                db.add(conv)
-                db.flush()
+                conversation_id = f"c-{idx}"
+                title = f"Jacket {idx}"
+                db.execute(conversations.insert().values(
+                    id=conversation_id,
+                    user_id=LOCAL_USER_ID,
+                    title=title,
+                    status="active",
+                    notes="",
+                    box_id="box-1",
+                    created_at=created_at,
+                    updated_at=created_at,
+                ))
                 rev_id = f"rev-{idx}"
                 db.execute(
                     sa.text(
@@ -314,8 +326,8 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                     ),
                     {
                         "id": rev_id,
-                        "cid": conv.id,
-                        "payload": json.dumps({"title": conv.title, "price": 80}),
+                        "cid": conversation_id,
+                        "payload": json.dumps({"title": title, "price": 80}),
                         "created_at": datetime(2026, 3, 15, 12, 0, 0),
                         "uid": "00000000-0000-0000-0000-000000000000",
                     },
@@ -326,7 +338,7 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                         "INSERT INTO listings (conversation_id, current_revision_id, user_id) "
                         "VALUES (:cid, :rid, :uid)"
                     ),
-                    {"cid": conv.id, "rid": rev_id, "uid": "00000000-0000-0000-0000-000000000000"},
+                    {"cid": conversation_id, "rid": rev_id, "uid": "00000000-0000-0000-0000-000000000000"},
                 )
                 db.execute(
                     sa.text(
@@ -337,7 +349,7 @@ def test_migrated_box_feeds_label_cog_and_cash_pnl_without_double_counting(tmp_p
                     ),
                     {
                         "id": f"ml-{idx}",
-                        "cid": conv.id,
+                        "cid": conversation_id,
                         "lid": f"eb-{idx}",
                         "rid": rev_id,
                         "now": datetime(2026, 3, 15, 12, 0, 0),

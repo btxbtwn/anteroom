@@ -1,0 +1,1 @@
+- Flag listings for editing, add an optional reason, and filter Inventory to your flagged items. Flag or clear a whole selection at once from the bulk actions menu.

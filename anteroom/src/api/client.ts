@@ -46,6 +46,8 @@ import type {
   ConversationSummary,
   DatabaseReport,
   DeleteConversationResult,
+  EditFlagResult,
+  EditFlagsInput,
   FavoriteInput,
   FavoriteResult,
   Job,
@@ -1197,6 +1199,7 @@ export const api = {
     /** Stars or unstars an item. Not an edit: the item keeps its place and its last-updated time. */
     setFavorite: (id: string, favorite: boolean) =>
       putJson<FavoriteResult>(`/conversations/${seg(id)}/favorite`, { favorite } satisfies FavoriteInput),
+    setEditFlags: (input: EditFlagsInput) => putJson<EditFlagResult[]>("/conversations/edit-flags", input),
     /** Deletes a new listing only while it is still blank; the server decides. `keepalive` outlives a closing tab. */
     discardBlank: (id: string, options?: { keepalive?: boolean }) =>
       request<{ discarded: boolean }>(`/conversations/${seg(id)}/discard-blank`, { method: "POST", keepalive: options?.keepalive }),

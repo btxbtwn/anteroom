@@ -2297,6 +2297,18 @@
             "description": "Why the seller parked this draft (e.g. \"Needs model photo\"); null when it isn't on hold.",
             "title": "Draft Hold Reason"
           },
+          "edit_flag_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null means unflagged. An empty string is a flag with no reason.",
+            "title": "Edit Flag Reason"
+          },
           "etsy_eligible": {
             "default": true,
             "description": "False for modern resale: Etsy removes those.",
@@ -2782,6 +2794,18 @@
             ],
             "description": "Why the seller parked this draft (e.g. \"Needs model photo\"); null when it isn't on hold.",
             "title": "Draft Hold Reason"
+          },
+          "edit_flag_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null means unflagged. An empty string is a flag with no reason.",
+            "title": "Edit Flag Reason"
           },
           "etsy_eligible": {
             "default": true,
@@ -3621,6 +3645,68 @@
           "marketplaces"
         ],
         "title": "DraftScheduleInput",
+        "type": "object"
+      },
+      "EditFlagResult": {
+        "properties": {
+          "edit_flag_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edit Flag Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "edit_flag_reason"
+        ],
+        "title": "EditFlagResult",
+        "type": "object"
+      },
+      "EditFlagsInput": {
+        "additionalProperties": false,
+        "description": "Flag selected items for edit, optionally setting their reason.",
+        "properties": {
+          "flagged": {
+            "title": "Flagged",
+            "type": "boolean"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "ids",
+          "flagged"
+        ],
+        "title": "EditFlagsInput",
         "type": "object"
       },
       "ErrorDetail": {
@@ -8994,6 +9080,46 @@
           }
         },
         "summary": "Create Conversation"
+      }
+    },
+    "/api/conversations/edit-flags": {
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditFlagsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EditFlagResult"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Edit Flags"
       }
     },
     "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/form/refresh": {

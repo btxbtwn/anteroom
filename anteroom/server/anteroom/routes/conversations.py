@@ -14,6 +14,8 @@ from anteroom.routes.api_contract import (
     Conversation,
     ConversationSummary,
     DeleteConversationResult,
+    EditFlagResult,
+    EditFlagsInput,
     FavoriteInput,
     FavoriteResult,
     ListingPhoto,
@@ -244,6 +246,11 @@ def set_favorite(conv_id: str, body: FavoriteInput, db: Session = Depends(get_db
     if not ConversationRepo(db).set_favorites([conv_id], body.favorite):
         raise HTTPException(404, "Conversation not found")
     return FavoriteResult(id=conv_id, favorite=body.favorite)
+
+
+@router.put("/edit-flags", response_model=list[EditFlagResult])
+def set_edit_flags(body: EditFlagsInput, db: Session = Depends(get_db)):
+    return ConversationRepo(db).set_edit_flags(body.ids, body.flagged, body.reason)
 
 
 @router.get("/{conv_id}/messages")
@@ -656,6 +663,7 @@ def _conv_response(conv, extras: dict | None = None) -> Conversation:
         price_drift=row.get("price_drift") or [],
         price_floor_hits=row.get("price_floor_hits") or [],
         favorite=bool(conv.favorite),
+        edit_flag_reason=conv.edit_flag_reason,
         bundle_id=row.get("bundle_id"),
         bundle_title=row.get("bundle_title"),
         is_bundle=bool(row.get("is_bundle")),

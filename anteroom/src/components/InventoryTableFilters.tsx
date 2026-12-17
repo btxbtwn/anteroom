@@ -1,6 +1,6 @@
 /** The inventory table's filter menu: marketplaces, Needs action, labels and guardrail flags. */
 import { memo, useMemo, useState } from "react";
-import { ListFilterIcon, XIcon } from "lucide-react";
+import { FlagIcon, ListFilterIcon, XIcon } from "lucide-react";
 import { labelColor, labelDotClass, type LabelColor } from "../labelColors";
 import { cn } from "../lib/utils";
 import { FavoriteStar } from "./favorites";
@@ -9,6 +9,7 @@ import {
   atPriceFloorCount,
   cycleLabelFilter,
   favoriteCount,
+  flaggedForEditCount,
   inactiveCount,
   labelCounts,
   labelFilterState,
@@ -28,12 +29,13 @@ import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuSeparator, Me
 
 export type TableFilters = Pick<
   ListingFilters,
-  "favorites" | "marketplaces" | "notListedMarketplaces" | "notListed" | "needsAction"
+  "favorites" | "flaggedForEdit" | "marketplaces" | "notListedMarketplaces" | "notListed" | "needsAction"
   | "labels" | "excludeLabels" | "inactive" | "priceDrift" | "atPriceFloor" | "missingSku"
 >;
 
 export const NO_TABLE_FILTERS: TableFilters = {
   favorites: false,
+  flaggedForEdit: false,
   marketplaces: [],
   notListedMarketplaces: [],
   notListed: false,
@@ -48,6 +50,7 @@ export const NO_TABLE_FILTERS: TableFilters = {
 
 export function tableFilterCount(filters: TableFilters): number {
   return Number(filters.favorites)
+    + Number(filters.flaggedForEdit)
     + filters.marketplaces.length
     + filters.notListedMarketplaces.length
     + Number(filters.notListed)
@@ -95,6 +98,7 @@ export const InventoryTableFilters = memo(function InventoryTableFilters({
       listedMarketCounts: marketplaceCounts(listings),
       notListedMarketCounts: notListedOnCounts(listings, notListedMarkets),
       favorites: favoriteCount(listings),
+      flaggedForEdit: flaggedForEditCount(listings),
       notListed: notListedCount(listings),
       needsAction: needsActionCount(listings),
       inactive: inactiveCount(listings),
@@ -118,6 +122,9 @@ export const InventoryTableFilters = memo(function InventoryTableFilters({
             <FilterRow checked={filters.favorites} count={menuData.favorites} label="Favorites" title="Listings you starred"
               glyph={<FavoriteStar on className="size-3.5 shrink-0 text-muted-foreground" />}
               onSelect={() => onChange({ ...filters, favorites: !filters.favorites })} />
+            <FilterRow checked={filters.flaggedForEdit} count={menuData.flaggedForEdit} label="Flagged for edit"
+              glyph={<FlagIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+              onSelect={() => onChange({ ...filters, flaggedForEdit: !filters.flaggedForEdit })} />
             <MenuSeparator />
             <MarketplaceFilterGroups
               filters={filters}

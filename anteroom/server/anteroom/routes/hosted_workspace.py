@@ -98,7 +98,7 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
             'missing_sale_data': missing_sale_data or [],
             'inactive_marketplaces': [market for market, record in (direct or {}).items() if record.get('inactive')],
             'price_drift': price_drift or [], 'price_floor_hits': price_floor_hits or [],
-            'favorite': bool(row.favorite), **imported_fields(notes, direct or {})}
+            'favorite': bool(row.favorite), 'edit_flag_reason': row.edit_flag_reason, **imported_fields(notes, direct or {})}
     if include_notes:
         result['notes'] = row.notes
     return result
@@ -369,6 +369,13 @@ def set_favorite(identity: str, body: contract.FavoriteInput, db=Depends(get_sel
     if not ConversationRepo(db).set_favorites([identity], body.favorite):
         raise HTTPException(404, 'Listing not found')
     return {'id': identity, 'favorite': body.favorite}
+
+
+@router.put('/conversations/edit-flags', response_model=list[contract.EditFlagResult])
+def set_edit_flags(body: contract.EditFlagsInput, db=Depends(get_seller_db, scope="function")):
+    from anteroom.repositories.queries import ConversationRepo
+
+    return ConversationRepo(db).set_edit_flags(body.ids, body.flagged, body.reason)
 
 
 @router.get('/conversations/{identity}/screen')

@@ -20,6 +20,7 @@ import {
   marketplaceCounts,
   marketplaceOptions,
   favoriteCount,
+  flaggedForEditCount,
   needsActionCount,
   noMatchingListingsMessage,
   notListedCount,
@@ -208,6 +209,7 @@ export function ListingSidebar({
   const staleThreshold = uiPrefs?.stale_listing_days;
   const filterStaleCounts = useMemo(() => staleCounts(facetSource, undefined, staleThreshold), [facetSource, staleThreshold]);
   const filterFavoriteCount = useMemo(() => favoriteCount(facetSource), [facetSource]);
+  const filterFlaggedCount = useMemo(() => flaggedForEditCount(facetSource), [facetSource]);
   const filterUnsentCount = useMemo(() => unsentCount(facetSource), [facetSource]);
   const filterMissingSaleCount = useMemo(() => missingSaleCount(facetSource), [facetSource]);
   const filterInactiveCount = useMemo(() => inactiveCount(facetSource), [facetSource]);
@@ -412,6 +414,7 @@ export function ListingSidebar({
             notListedCount={filterNotListedCount}
             needsActionCount={filterNeedsActionCount}
             favoriteCount={filterFavoriteCount}
+            flaggedForEditCount={filterFlaggedCount}
             unsentCount={filterUnsentCount}
             missingSaleCount={filterMissingSaleCount}
             inactiveCount={filterInactiveCount}

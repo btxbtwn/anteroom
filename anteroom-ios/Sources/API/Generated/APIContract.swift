@@ -1011,6 +1011,8 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     var missingSaleData: [String] = []
     /// Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was.
     var favorite: Bool = false
+    /// Null means unflagged. An empty string is a flag with no reason.
+    var editFlagReason: String?
     /// Bundle conversation ID when this item is linked as a component of a bundle.
     var bundleID: String?
     /// Title of the bundle containing this component item.
@@ -1054,6 +1056,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         case unsentEdits = "unsent_edits"
         case etsyEligible = "etsy_eligible"
         case missingSaleData = "missing_sale_data"
+        case editFlagReason = "edit_flag_reason"
         case bundleID = "bundle_id"
         case bundleTitle = "bundle_title"
         case isBundle = "is_bundle"
@@ -1102,6 +1105,7 @@ extension Conversation {
         etsyEligible = try values.decodeIfPresent(Bool.self, forKey: .etsyEligible) ?? true
         missingSaleData = try values.decodeIfPresent([String].self, forKey: .missingSaleData) ?? []
         favorite = try values.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        editFlagReason = try values.decodeIfPresent(String.self, forKey: .editFlagReason)
         bundleID = try values.decodeIfPresent(String.self, forKey: .bundleID)
         bundleTitle = try values.decodeIfPresent(String.self, forKey: .bundleTitle)
         isBundle = try values.decodeIfPresent(Bool.self, forKey: .isBundle) ?? false
@@ -1199,6 +1203,8 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
     var missingSaleData: [String] = []
     /// Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was.
     var favorite: Bool = false
+    /// Null means unflagged. An empty string is a flag with no reason.
+    var editFlagReason: String?
     /// Bundle conversation ID when this item is linked as a component of a bundle.
     var bundleID: String?
     /// Title of the bundle containing this component item.
@@ -1241,6 +1247,7 @@ struct ConversationSummary: Identifiable, Codable, Hashable, Sendable {
         case unsentEdits = "unsent_edits"
         case etsyEligible = "etsy_eligible"
         case missingSaleData = "missing_sale_data"
+        case editFlagReason = "edit_flag_reason"
         case bundleID = "bundle_id"
         case bundleTitle = "bundle_title"
         case isBundle = "is_bundle"
@@ -1289,6 +1296,7 @@ extension ConversationSummary {
         etsyEligible = try values.decodeIfPresent(Bool.self, forKey: .etsyEligible) ?? true
         missingSaleData = try values.decodeIfPresent([String].self, forKey: .missingSaleData) ?? []
         favorite = try values.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        editFlagReason = try values.decodeIfPresent(String.self, forKey: .editFlagReason)
         bundleID = try values.decodeIfPresent(String.self, forKey: .bundleID)
         bundleTitle = try values.decodeIfPresent(String.self, forKey: .bundleTitle)
         isBundle = try values.decodeIfPresent(Bool.self, forKey: .isBundle) ?? false
@@ -1489,6 +1497,23 @@ extension DraftScheduleInput {
         mode = try values.decodeIfPresent(String.self, forKey: .mode) ?? "specific"
         timezone = try values.decodeIfPresent(String.self, forKey: .timezone)
     }
+}
+
+struct EditFlagResult: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var editFlagReason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case editFlagReason = "edit_flag_reason"
+    }
+}
+
+/// Flag selected items for edit, optionally setting their reason.
+struct EditFlagsInput: Codable, Hashable, Sendable {
+    var ids: [String]
+    var flagged: Bool
+    var reason: String?
 }
 
 /// What a refused request answers: one sentence for the seller.

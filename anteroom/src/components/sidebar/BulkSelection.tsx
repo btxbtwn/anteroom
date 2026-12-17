@@ -2,6 +2,7 @@ import { BulkCopyDialog } from "../BulkCopyDialog";
 import { BundleCreateDialog } from "../BundleCreateDialog";
 import { BulkDeleteDialog } from "../BulkDeleteDialog";
 import { BulkEditDialog } from "../BulkEditDialog";
+import { useEditFlags } from "../listingEditFlags";
 import { BulkMarketplaceDialog } from "../BulkMarketplaceDialog";
 import { PromotionDialog } from "../PromotionDialog";
 import { BulkRegeneratePriceDialog } from "../BulkRegeneratePriceDialog";
@@ -31,6 +32,7 @@ export function BulkActionBar({
   editPhotos?: (ids: string[]) => void;
 }) {
   const { features } = useWorkspaceRuntime();
+  const saveFlags = useEditFlags();
   const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setPriceIds, setShippingIds, setCopyIds, setBundleIds, setMarketIds, setPromoteIds, setDeleteIds, exitSelecting } = selection;
   const count = selectedIds.size;
   const picked = () => eligibleIds.filter((id) => selectedIds.has(id));
@@ -81,21 +83,22 @@ export function BulkActionBar({
           title="Review separate draft copies of up to 300 selected items" onClick={() => setCopyIds(picked())}>Copy items</Button>)}
         {features.has("bulk_copy") && (<Button type="button" variant="outline" size="xs" disabled={count < 2 || count > 20}
           title="Combine 2 to 20 selected items into one local bundle draft" onClick={() => setBundleIds(picked())}>Bundle</Button>)}
-        {(share || regenerate || remove || studio || edit) && (
-          <Menu>
-            <MenuTrigger disabled={none} render={<Button type="button" variant="outline" size="xs" />}>
-              More<ChevronDownIcon aria-hidden />
-            </MenuTrigger>
-            <MenuPopup align="start" side="top" width="content">
-              {edit && <MenuItem disabled={count > 300} onClick={() => setShippingIds(picked())}>Shipping preset…</MenuItem>}
-              {studio && <MenuItem onClick={() => studio(picked())}>Edit photos…</MenuItem>}
-              {share && <MenuItem disabled={count > 100} onClick={() => setPromoteIds(picked())}>Promotions &amp; offers…</MenuItem>}
-              {regenerate && <MenuItem disabled={selection.regenerateIds.length === 0} onClick={() => { void regenerateSelected(); }}>Regenerate…</MenuItem>}
-              {remove && (share || regenerate || studio || edit) && <MenuSeparator />}
-              {remove && <MenuItem variant="destructive" disabled={count > 300} onClick={() => setDeleteIds(picked())}>Delete…</MenuItem>}
-            </MenuPopup>
-          </Menu>
-        )}
+        <Menu>
+          <MenuTrigger disabled={none} render={<Button type="button" variant="outline" size="xs" />}>
+            More<ChevronDownIcon aria-hidden />
+          </MenuTrigger>
+          <MenuPopup align="start" side="top" width="content">
+            <MenuItem disabled={saveFlags.isPending} onClick={() => saveFlags.mutate({ ids: picked(), flagged: true })}>Flag for edit</MenuItem>
+            <MenuItem disabled={saveFlags.isPending} onClick={() => saveFlags.mutate({ ids: picked(), flagged: false })}>Clear edit flags</MenuItem>
+            {(share || regenerate || remove || studio || edit) && <MenuSeparator />}
+            {edit && <MenuItem disabled={count > 300} onClick={() => setShippingIds(picked())}>Shipping preset…</MenuItem>}
+            {studio && <MenuItem onClick={() => studio(picked())}>Edit photos…</MenuItem>}
+            {share && <MenuItem disabled={count > 100} onClick={() => setPromoteIds(picked())}>Promotions &amp; offers…</MenuItem>}
+            {regenerate && <MenuItem disabled={selection.regenerateIds.length === 0} onClick={() => { void regenerateSelected(); }}>Regenerate…</MenuItem>}
+            {remove && (share || regenerate || studio || edit) && <MenuSeparator />}
+            {remove && <MenuItem variant="destructive" disabled={count > 300} onClick={() => setDeleteIds(picked())}>Delete…</MenuItem>}
+          </MenuPopup>
+        </Menu>
       </div>
     </div>
   );

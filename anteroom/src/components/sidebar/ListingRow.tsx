@@ -4,8 +4,9 @@ import { CopyListingDialog } from "../CopyListingDialog";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MarketplaceLogo } from "../MarketplaceLogo";
-import { LayoutTemplateIcon, CopyIcon, EllipsisIcon, PencilIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { LayoutTemplateIcon, CopyIcon, EllipsisIcon, FlagIcon, FlagOffIcon, PencilIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { FavoriteStar, useSetFavorite } from "../favorites";
+import { EditFlagReasonDialog, ListingEditFlag, useEditFlags } from "../listingEditFlags";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "../../lib/utils";
 import { DraftHoldTag, DraftScheduleTag, ListingStatusLabel, ListingTag, ListingThumb, SelectCheckbox } from "./ListingBits";
@@ -81,12 +82,17 @@ export const ListingRow = memo(function ListingRow({
   const skipRenameBlur = useRef(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
+  const [flagReasonOpen, setFlagReasonOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [draftTitle, setDraftTitle] = useState(title);
   const favorite = Boolean(listing.favorite);
   const setFavorite = useSetFavorite();
   const toggleFavorite = () => setFavorite.mutate({ id: listing.id, favorite: !favorite });
   const favoriteLabel = favorite ? "Remove from favorites" : "Add to favorites";
+  const flagged = listing.edit_flag_reason != null;
+  const saveFlag = useEditFlags();
+  const toggleFlag = () => saveFlag.mutate({ ids: [listing.id], flagged: !flagged });
+  const flagAction = flagged ? "Clear edit flag" : "Flag for edit";
 
   const renameListing = useRenameListing();
 
@@ -197,7 +203,12 @@ export const ListingRow = memo(function ListingRow({
           dimmed={settled && !selected}
           className={cn("size-14 rounded-lg max-[900px]:size-16", settled && "group-hover/row:[&_img]:opacity-100 group-focus-within/row:[&_img]:opacity-100")}
         />
-        <div className="min-w-0 flex-1">
+        <div className={cn(
+          "min-w-0 flex-1",
+          // The five hover actions (5 x 24px) sit over the row's end; pad the
+          // title's container so the link ends in an ellipsis before them.
+          !selecting && "min-[901px]:pointer-fine:group-hover/row:pr-30 min-[901px]:pointer-fine:group-focus-within/row:pr-30",
+        )}>
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -224,9 +235,6 @@ export const ListingRow = memo(function ListingRow({
                 "block w-full cursor-pointer truncate rounded-sm text-left text-base font-medium leading-snug text-inherit no-underline outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 // Stretch the link over the row so right-click anywhere offers "Open in new tab".
                 !selecting && "after:absolute after:inset-0 after:content-['']",
-                // The four hover actions (4 x 24px, 8px from the edge) sit over the
-                // title's end; make room so it ends in an ellipsis before them.
-                !selecting && "min-[901px]:pointer-fine:group-hover/row:pr-24 min-[901px]:pointer-fine:group-focus-within/row:pr-24",
               )}
               title={name === title ? title : `${name} · ${title}`}
               onClick={(e) => {
@@ -272,6 +280,17 @@ export const ListingRow = memo(function ListingRow({
                 className={cn("inline-flex shrink-0 text-sidebar-foreground/80", !selecting && "min-[901px]:pointer-fine:hidden")}>
                 <FavoriteStar on className="size-3.5" />
               </span>
+            ) : null}
+            {flagged ? (
+              <>
+                {!selecting ? <button type="button" className={cn(actionClass, "relative z-[1] -my-1 hidden shrink-0 min-[901px]:pointer-fine:inline-flex")}
+                  aria-label="Edit flag reason" aria-description={listing.edit_flag_reason || undefined}
+                  title={listing.edit_flag_reason || "Edit flag reason"} disabled={saveFlag.isPending}
+                  onClick={(event) => { event.stopPropagation(); setFlagReasonOpen(true); }}>
+                  <FlagIcon aria-hidden="true" className="size-3.5 fill-current" />
+                </button> : null}
+                <span className={cn(!selecting && "min-[901px]:pointer-fine:hidden")}><ListingEditFlag reason={listing.edit_flag_reason ?? ""} /></span>
+              </>
             ) : null}
             <ListingStatusLabel status={status} title={statusTitle} />
             {status === "sold" && listing.missing_sale_data?.length ? (
@@ -329,6 +348,10 @@ export const ListingRow = memo(function ListingRow({
           </button>
           <button type="button" className={actionClass} title="Listing templates" aria-label={`Templates for ${title}`} onClick={event=>{event.stopPropagation();setTemplatesOpen(true);}}><LayoutTemplateIcon className="size-3.5"/></button>
           <button type="button" className={actionClass} title="Copy listing" aria-label={`Copy ${title}`} onClick={(event) => { event.stopPropagation(); setCopyOpen(true); }}><CopyIcon className="size-3.5" /></button>
+          <button type="button" className={actionClass} title={flagAction} aria-label={`${flagAction}: ${title}`} disabled={saveFlag.isPending}
+            onClick={(event) => { event.stopPropagation(); toggleFlag(); }}>
+            {flagged ? <FlagOffIcon className="size-3.5" /> : <FlagIcon className="size-3.5" />}
+          </button>
           <button
             type="button"
             className={actionClass}
@@ -363,6 +386,10 @@ export const ListingRow = memo(function ListingRow({
             </MenuItem>
             <MenuItem onClick={()=>setTemplatesOpen(true)}><LayoutTemplateIcon/>Templates</MenuItem>
             <MenuItem onClick={() => setCopyOpen(true)}><CopyIcon />Copy listing</MenuItem>
+            <MenuItem disabled={saveFlag.isPending} onClick={toggleFlag}>
+              {flagged ? <FlagOffIcon /> : <FlagIcon />}{flagAction}
+            </MenuItem>
+            {flagged ? <MenuItem disabled={saveFlag.isPending} onClick={() => setFlagReasonOpen(true)}><PencilIcon />Edit flag reason</MenuItem> : null}
             <MenuItem
               variant="destructive"
               onClick={() => onDelete(listing.id, title)}
@@ -375,6 +402,8 @@ export const ListingRow = memo(function ListingRow({
       )}
       {templatesOpen?<ListingTemplatesDialog conversationId={listing.id} onClose={()=>setTemplatesOpen(false)}/>:null}
       {copyOpen ? <CopyListingDialog conversationId={listing.id} onClose={() => setCopyOpen(false)} onCopied={(id) => { setCopyOpen(false); onSelect(id); }} /> : null}
+      {flagReasonOpen ? <EditFlagReasonDialog id={listing.id} title={title} reason={listing.edit_flag_reason ?? ""}
+        onClose={() => setFlagReasonOpen(false)} /> : null}
     </div>
   );
 });

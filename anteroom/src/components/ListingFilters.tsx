@@ -2,7 +2,7 @@
 import { labelColor, labelDotClass, type LabelColor } from "../labelColors";
 
 import { useRef, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, ListFilterIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FlagIcon, ListFilterIcon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
 import { FavoriteStar } from "./favorites";
 import { MarketplaceLogo } from "./MarketplaceLogo";
@@ -149,6 +149,8 @@ function ChipGlyph({
   switch (chip.kind) {
     case "favorites":
       return <FavoriteStar on className="size-3 shrink-0 text-muted-foreground" />;
+    case "flaggedForEdit":
+      return <FlagIcon className="size-3 shrink-0 text-muted-foreground" />;
     case "marketplace":
     case "notListedMarketplace":
       return chip.value ? <MarketplaceLogo id={chip.value} label="" size={12} /> : null;
@@ -331,6 +333,7 @@ export function ListingFilters({
   notListedCount,
   needsActionCount = 0,
   favoriteCount = 0,
+  flaggedForEditCount = 0,
   unsentCount,
   missingSaleCount,
   inactiveCount = 0,
@@ -360,6 +363,7 @@ export function ListingFilters({
   needsActionCount?: number;
   /** How many listings the seller starred. */
   favoriteCount?: number;
+  flaggedForEditCount?: number;
   /** How many listings hold edits not yet sent to a marketplace. */
   unsentCount: number;
   /** How many listings have a sale missing details. */
@@ -477,6 +481,9 @@ export function ListingFilters({
               label="Favorites"
               onSelect={() => onChange({ ...filters, favorites: !filters.favorites })}
             />
+            <FilterRow checked={filters.flaggedForEdit} count={flaggedForEditCount} label="Flagged for edit"
+              glyph={<FlagIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+              onSelect={() => onChange({ ...filters, flaggedForEdit: !filters.flaggedForEdit })} />
             <MenuSeparator />
             <MarketplaceFilterGroups
               filters={filters}

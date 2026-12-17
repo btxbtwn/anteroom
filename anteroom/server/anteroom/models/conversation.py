@@ -60,6 +60,7 @@ class Conversation(SellerOwned, Base):
     unsettled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Starred by the seller to find again. Not an edit: setting it leaves updated_at alone.
     favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    edit_flag_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=True)
 
