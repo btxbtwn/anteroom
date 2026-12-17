@@ -30,26 +30,55 @@ export function SegmentedTabs<T extends string>({
   className?: string;
   disabled?: boolean;
 }) {
+  const buttonRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.id === value));
+  const moveTo = (nextIndex: number) => {
+    const nextTab = tabs[nextIndex];
+    if (!nextTab || disabled) return;
+    buttonRefs.current[nextIndex]?.focus();
+    if (nextTab.id !== value) onChange(nextTab.id);
+  };
   return (
     <div
       role="tablist"
       aria-label={label}
       className={cn("flex w-fit gap-0.5 rounded-lg bg-input/40 p-0.5", className)}
     >
-      {tabs.map((tab) => (
-        <button
-          key={tab.id}
-          type="button"
-          role="tab"
-          disabled={disabled}
-          aria-selected={value === tab.id}
-          data-pressed={value === tab.id ? "" : undefined}
-          className={cn(toggleVariants({ variant: "segmented", size: "segmented" }))}
-          onClick={() => { if (!disabled) onChange(tab.id); }}
-        >
-          {tab.label}
-        </button>
-      ))}
+      {tabs.map((tab, index) => {
+        const selected = value === tab.id;
+        return (
+          <button
+            key={tab.id}
+            ref={(el) => { buttonRefs.current[index] = el; }}
+            type="button"
+            role="tab"
+            disabled={disabled}
+            tabIndex={index === activeIndex ? 0 : -1}
+            aria-selected={selected}
+            data-pressed={selected ? "" : undefined}
+            className={cn(toggleVariants({ variant: "segmented", size: "segmented" }))}
+            onClick={() => { if (!disabled) onChange(tab.id); }}
+            onKeyDown={(event) => {
+              if (disabled || !tabs.length) return;
+              if (event.key === "ArrowRight") {
+                event.preventDefault();
+                moveTo((index + 1) % tabs.length);
+              } else if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                moveTo((index - 1 + tabs.length) % tabs.length);
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                moveTo(0);
+              } else if (event.key === "End") {
+                event.preventDefault();
+                moveTo(tabs.length - 1);
+              }
+            }}
+          >
+            {tab.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -513,6 +542,7 @@ export function EbayCategorySelect({ id, value, onChange, disabled }: {
     <>
       {leaves.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Search if the category is not in the list yet.</p>}
       <SearchableSelect id={leaves.length ? `${id}-search` : id} fieldKey="direct_category_ids.ebay" value={value} disabled={disabled}
+        placeholder="Search categories"
         options={[...new Set([value, ...choices.map((row) => row.path)].filter(Boolean))]} onSearch={setQuery}
         onChange={(label) => { const choice = choices.find((row) => row.path === label); if (choice) onChange(choice.id, choice.path); }} />
       <p role="status" className="mt-1 text-xs text-muted-foreground">{result.isError ? "eBay category search failed. Check its connection and try again."
@@ -583,6 +613,7 @@ export function TreeCategorySelect({ id, marketplace, name, value, onChange, dis
   const choices = (result.data?.results || []).filter((row) => row.kind === "category" && row.marketplace === marketplace);
   return <div>
     <SearchableSelect id={id} fieldKey={`category.${marketplace}`} value={value} disabled={disabled}
+      placeholder="Search categories"
       options={categoryPathOptions(value, choices.map((row) => row.path))} onSearch={setQuery}
       onChange={(label) => {
         // An empty label is the seller clearing the field, not a failed lookup.
@@ -690,9 +721,10 @@ export function SearchableMultiSelect({
             <XIcon />
           </button>}
           <ComboboxTrigger
+            aria-label="Show options"
             className="absolute end-0.5 top-1/2 inline-flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-icon-muted opacity-80 outline-none hover:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-4"
           >
-            <ChevronsUpDownIcon />
+            <ChevronsUpDownIcon aria-hidden="true" />
           </ComboboxTrigger>
         </div>
         <ComboboxPopup anchor={anchor}>

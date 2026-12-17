@@ -95,14 +95,17 @@ export function MarketplaceLogo({
   const box = marketplaceLogoBox(id, size, fit === "square" && !mark ? "wordmark" : fit);
   const wide = box.width !== size || box.height !== size;
 
+  const trimmedLabel = label.trim();
+  const a11yProps = trimmedLabel
+    ? { role: "img" as const, title: trimmedLabel, "aria-label": trimmedLabel }
+    : { "aria-hidden": true as const };
+
   if (logo) {
     const drawn = mark ?? logo;
     return (
       <span
         className="marketplace-logo inline-flex shrink-0 items-center justify-center"
-        role="img"
-        title={label}
-        aria-label={label}
+        {...a11yProps}
         style={{ width: wide ? box.width : size, height: size }}
       >
         <svg
@@ -127,13 +130,11 @@ export function MarketplaceLogo({
     );
   }
 
-  const letter = (label || id || "?").trim().charAt(0).toUpperCase() || "?";
+  const letter = (trimmedLabel || id || "?").trim().charAt(0).toUpperCase() || "?";
   return (
     <span
       className="marketplace-logo marketplace-logo-fallback"
-      role="img"
-      title={label}
-      aria-label={label}
+      {...a11yProps}
       style={{ width: size, height: size }}
     >
       <span className="marketplace-logo-letter" aria-hidden="true">

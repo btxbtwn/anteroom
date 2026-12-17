@@ -83,7 +83,7 @@ export function ListEverywhereDialog({ title, choices, onConfirm, onClose, onEdi
                   checked && "border-foreground/30 bg-accent")}>
                   <label className={cn("flex min-h-10 items-center gap-3", choice.selectable ? "cursor-pointer" : "opacity-64")}>
                     <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-border/60 bg-background">
-                      <MarketplaceLogo id={choice.marketplace} label={name} size={18} />
+                      <MarketplaceLogo id={choice.marketplace} label="" size={18} />
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
                       <span className="truncate font-medium text-foreground">{name}</span>

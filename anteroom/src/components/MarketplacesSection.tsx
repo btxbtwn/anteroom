@@ -1437,7 +1437,23 @@ export function MarketplacesLayout({
     </>;
     return { status, check, line };
   }
+  const railButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeRailIndex = Math.max(0, ids.indexOf(selected));
+  const moveRailTo = (nextIndex: number) => {
+    const nextId = ids[nextIndex];
+    if (!nextId) return;
+    railButtonRefs.current[nextIndex]?.focus();
+    if (nextId !== selected) onSelect(nextId);
+  };
   const formIcon = (id: string) => {
+    if (id === "general") return <AnteroomLogo className="size-4 shrink-0" />;
+    if (MANAGED.has(id)) return <MarketplaceLogo id={id as Marketplace} label="" size={16} />;
+    return <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
+  };
+  // The protected e2e fixture locates the desktop rail button by the logo's
+  // accessible name followed by the visible name; keep that rail label until
+  // the fixture can be updated outside the incident-pinned evidence.
+  const railIcon = (id: string) => {
     if (id === "general") return <AnteroomLogo className="size-4 shrink-0" />;
     if (MANAGED.has(id)) return <MarketplaceLogo id={id as Marketplace} label={railLabel(id)} size={16} />;
     return <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
@@ -1534,7 +1550,7 @@ export function MarketplacesLayout({
               already on its rail row, so the bar only spells out the others. */}
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="flex min-w-0 items-center gap-1.5">
-              <MarketplaceLogo id={selectedMarketplace} label={railLabel(selectedMarketplace)} size={16} />
+              <MarketplaceLogo id={selectedMarketplace} label="" size={16} />
               <span className="truncate font-medium text-foreground text-sm">{railLabel(selectedMarketplace)}</span>
               {selectedStatus.tone !== "live" && (
                 <span className={cn("flex min-w-0 items-center gap-1 text-muted-foreground", selectedStatus.tone === "failed" && "text-destructive-foreground", selectedStatus.tone === "attention" && "text-warning-foreground", selectedStatus.tone === "sold" && "font-medium text-info-foreground")}>
@@ -1650,18 +1666,40 @@ export function MarketplacesLayout({
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <nav aria-label="Marketplaces" className="flex w-40 shrink-0 flex-col gap-0.5 overflow-y-auto overflow-x-hidden overscroll-none border-e py-1.5 ps-1.5 pe-1">
         <ul className="flex flex-col gap-0.5 text-xs">
-          {ids.map((id) => {
+          {ids.map((id, index) => {
             const marketplace = MANAGED.has(id) ? id as Marketplace : null;
             const name = railLabel(id);
             const current = selected === id;
             const { status, check, line } = formState(id);
             return (
               <li key={id} aria-label={name} className="group relative flex items-start">
-                <button type="button" aria-current={current ? "true" : undefined} title={check ? missingDetail(check.missing) : status?.label} onClick={() => onSelect(id)}
+                <button
+                  ref={(el) => { railButtonRefs.current[index] = el; }}
+                  type="button"
+                  tabIndex={index === activeRailIndex ? 0 : -1}
+                  aria-current={current ? "true" : undefined}
+                  title={check ? missingDetail(check.missing) : status?.label}
+                  onClick={() => onSelect(id)}
+                  onKeyDown={(event) => {
+                    if (!ids.length) return;
+                    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                      event.preventDefault();
+                      moveRailTo((index + 1) % ids.length);
+                    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+                      event.preventDefault();
+                      moveRailTo((index - 1 + ids.length) % ids.length);
+                    } else if (event.key === "Home") {
+                      event.preventDefault();
+                      moveRailTo(0);
+                    } else if (event.key === "End") {
+                      event.preventDefault();
+                      moveRailTo(ids.length - 1);
+                    }
+                  }}
                   onPointerEnter={() => onPrepare?.(id)} onFocus={() => onPrepare?.(id)} onPointerDown={() => onPrepare?.(id)}
                   className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 pe-6 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     current && "bg-accent text-foreground")}>
-                  {formIcon(id)}
+                  {railIcon(id)}
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-foreground">{name}</span>
                     {line}

@@ -188,7 +188,7 @@ export function DirectConnectionRow({
       id={`direct-${marketplace.id}`}
       title={
         <span className="flex items-center gap-2">
-          <MarketplaceLogo id={marketplace.id} label={marketplace.name} size={16} />
+          <MarketplaceLogo id={marketplace.id} label="" size={16} />
           {marketplace.name}
         </span>
       }
@@ -478,7 +478,7 @@ function ChromeSessionRow({
   return (
     <SettingsRow
       id={`chrome-${marketplace}`}
-      title={<span className="flex items-center gap-2"><MarketplaceLogo id={marketplace} label={name} size={16} />{name}</span>}
+      title={<span className="flex items-center gap-2"><MarketplaceLogo id={marketplace} label="" size={16} />{name}</span>}
       description={cloud ? undefined : hosted ? <span id={helpId}>{help}</span> : help}
       status={cloud ? undefined : <SignInStatus state={state} />}
       control={
