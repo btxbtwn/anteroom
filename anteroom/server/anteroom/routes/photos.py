@@ -73,6 +73,7 @@ def upload_photos(
                 width=meta["width"],
                 height=meta["height"],
                 marketplace=marketplace,
+                taken_at=meta.get("taken_at"),
             )
         except Exception:
             photo_store().delete(meta["stored_filename"])

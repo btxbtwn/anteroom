@@ -369,8 +369,17 @@ def save_orders(
                 note_changes(db, MarketplaceSale.__tablename__)
             if conversation_id and order.status not in {"cancelled", "refunded"}:
                 from anteroom.services import bundles
+                from anteroom.services.relay_sales import record_sale_event
 
                 bundles.reconcile_bundle_sale(db, conversation_id, sale)
+                if fresh:
+                    record_sale_event(
+                        db,
+                        sale,
+                        actor_type="system",
+                        actor_label=marketplace,
+                        surface="unknown",
+                    )
             counts["recorded" if fresh else "updated"] += 1
             if fresh and sale.state == "new":
                 announce.append(sale.id)

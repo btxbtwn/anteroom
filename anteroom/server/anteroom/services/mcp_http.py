@@ -687,6 +687,30 @@ def _dispatch_tool(
     agent: str | None = None,
     agent_ref: str | None = None,
 ) -> dict[str, Any]:
+    from anteroom.services import item_events
+
+    with item_events.use_surface("mcp"), item_events.use_actor_override("mcp", agent or "mcp"):
+        return _dispatch_tool_scoped(
+            db,
+            name,
+            args,
+            bearer_token=bearer_token,
+            deferred_deletes=deferred_deletes,
+            agent=agent,
+            agent_ref=agent_ref,
+        )
+
+
+def _dispatch_tool_scoped(
+    db: Session,
+    name: str,
+    args: dict[str, Any],
+    *,
+    bearer_token: str | None,
+    deferred_deletes: list[str] | None = None,
+    agent: str | None = None,
+    agent_ref: str | None = None,
+) -> dict[str, Any]:
     marketplace_handler = mcp_marketplace_tools.HANDLERS.get(name)
     if marketplace_handler is not None:
         return marketplace_handler(db, args, agent=agent, agent_ref=agent_ref)
@@ -1304,8 +1328,19 @@ def _tool_manage_listing_photos(
             raise McpToolError("Photo not found on this listing.")
         stored_key = photo.stored_filename
         source_key = photo.source_filename
+        marketplace = photo.marketplace
+        original_filename = photo.original_filename
         remove_photo_selections(db, conv_id, photo_id)
         db.delete(photo)
+        from anteroom.services import item_events
+
+        item_events.record_event(
+            db,
+            conv_id,
+            "photo_removed",
+            marketplace=marketplace,
+            payload={"photo_id": photo_id, "original_filename": original_filename},
+        )
         unschedule_on_edit(db, conv_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
         db.commit()
         _best_effort_delete_photo_files(

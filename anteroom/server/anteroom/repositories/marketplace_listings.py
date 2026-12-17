@@ -197,6 +197,7 @@ class MarketplaceListingRepo:
         connection_id: str | None = None,
         job_id: str | None = None,
         resolve_active_connection: bool = True,
+        commit: bool = True,
     ) -> dict[str, Any]:
         """Write ``values`` onto the record, creating it. ``replace`` clears every field not named."""
         unknown = set(values) - set(FIELDS)
@@ -255,7 +256,10 @@ class MarketplaceListingRepo:
             setattr(row, name, value if value is not None or name != "state" else "not_saved")
         if "listed_price" in values or replace:
             row.price_recorded_at = datetime.now(UTC).replace(tzinfo=None) if row.listed_price is not None else None
-        self.db.commit()
+        if commit:
+            self.db.commit()
+        else:
+            self.db.flush()
         return as_dict(row)
 
     def summaries(self, conv_ids: str | Collection[str] | None = None) -> dict[str, dict[str, dict]]:

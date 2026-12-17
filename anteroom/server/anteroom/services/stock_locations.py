@@ -88,7 +88,17 @@ def update_location(db: Session, location: StockLocation, name: object, postal_c
 
 def delete_location(db: Session, location: StockLocation) -> None:
     """Forget the location. Its items stay, with no location until the seller picks one."""
-    _unschedule(db, _stocked_at(db, location.id))
+    stocked = _stocked_at(db, location.id)
+    _unschedule(db, stocked)
+    from anteroom.services import item_events
+
+    for conversation_id in stocked:
+        item_events.record_event(
+            db,
+            conversation_id,
+            "stock_location_changed",
+            payload={"previous_stock_location_id": location.id, "new_stock_location_id": None},
+        )
     db.query(Conversation).filter(Conversation.stock_location_id == location.id).update(
         {Conversation.stock_location_id: None})
     db.delete(location)
@@ -98,9 +108,19 @@ def delete_location(db: Session, location: StockLocation) -> None:
 def assign_location(db: Session, conv: Conversation, location_id: str | None) -> None:
     if location_id and get_location(db, location_id) is None:
         raise LookupError(location_id)
-    if (location_id or None) != conv.stock_location_id:
+    previous = conv.stock_location_id
+    new_location = location_id or None
+    if new_location != previous:
         _unschedule(db, [conv.id])
-    conv.stock_location_id = location_id or None
+        from anteroom.services import item_events
+
+        item_events.record_event(
+            db,
+            conv.id,
+            "stock_location_changed",
+            payload={"previous_stock_location_id": previous, "new_stock_location_id": new_location},
+        )
+    conv.stock_location_id = new_location
 
 
 def item_counts(db: Session) -> dict[str, int]:

@@ -224,7 +224,10 @@ async def recover_ebay_notification(
                 assert_identity(client.seller)
                 conn_id = marketplace_connections.active_connection_id(db, "ebay", account_id=client.seller[0])
                 before = {row.id for row in db.query(MarketplaceSale).filter_by(marketplace="ebay", order_id=order_id).all()}
-                result = _save(db, "ebay", lines, observed, connection_id=conn_id)
+                result = _save(
+                    db, "ebay", lines, observed, connection_id=conn_id,
+                    actor_type="webhook", actor_label="ebay", surface="webhook",
+                )
                 if result["conflicts"]:
                     raise RecoveryError("The notified order conflicts with a saved line. This event will be retried.")
             reconcile_unmatched(db, marketplace="ebay")
@@ -281,6 +284,9 @@ def _save(
     observed: datetime,
     *,
     connection_id: str | None = None,
+    actor_type: str = "system",
+    actor_label: str | None = None,
+    surface: str = "unknown",
 ) -> dict:
     from anteroom.models.sale_return import SaleReturn
 
@@ -318,9 +324,17 @@ def _save(
             if owner is not None and line.status not in {"cancelled", "refunded"}:
                 from anteroom.services import bundles
                 from anteroom.services.draft_scheduling import unschedule_on_sale
+                from anteroom.services.relay_sales import record_sale_event
 
                 bundles.reconcile_bundle_sale(db, owner.id, sale)
                 unschedule_on_sale(db, owner.id)
+                record_sale_event(
+                    db,
+                    sale,
+                    actor_type=actor_type,
+                    actor_label=actor_label,
+                    surface=surface,
+                )
             counts["recorded"] += 1
             continue
         if sale.listing_id and sale.listing_id != line.listing_id:

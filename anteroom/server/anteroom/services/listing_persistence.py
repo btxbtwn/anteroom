@@ -439,9 +439,18 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
             normalized_hash=digest, etsy_eligible=etsy_eligible(listing_json),
         )
         repo.set_current_revision(conv_id, revision.id, expected_revision_id=expected_revision_id)
-        from anteroom.services import listing_quality
+        from anteroom.services import item_events, listing_quality
 
         listing_quality.record_revision(db, previous, revision, restore=source == "restore")
+        item_events.record_revision_event(
+            db,
+            conv_id,
+            before=before,
+            after=listing_json,
+            previous_revision_id=previous.id if previous is not None else None,
+            revision_id=revision.id,
+            source=source,
+        )
     if revision is not previous and source not in {"native_schema", "auto_relist", "scheduled_publish", "sale_quantity_sync"}:
         from anteroom.services.draft_scheduling import unschedule_on_edit
 
@@ -492,12 +501,35 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
     return revision
 
 
-def add_photo(db: Session, conv_id: str, original_filename: str, stored_filename: str, mime_type: str, size_bytes: int, checksum: str | None = None, width: int | None = None, height: int | None = None, marketplace: str | None = None) -> Photo:
+def add_photo(
+    db: Session,
+    conv_id: str,
+    original_filename: str,
+    stored_filename: str,
+    mime_type: str,
+    size_bytes: int,
+    checksum: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    marketplace: str | None = None,
+    taken_at=None,
+) -> Photo:
+    from anteroom.services import item_events
     from anteroom.services.draft_scheduling import unschedule_on_edit
 
+    _actor_uid, _actor_type, actor_label, surface = item_events.resolve_actor()
     photo = ConversationRepo(db).insert_photo(
         conv_id, original_filename, stored_filename, mime_type, size_bytes,
         checksum=checksum, width=width, height=height, marketplace=marketplace,
+        uploaded_by=actor_label, upload_surface=surface, taken_at=taken_at,
+    )
+    db.flush()
+    item_events.record_event(
+        db,
+        conv_id,
+        "photo_added",
+        marketplace=marketplace,
+        payload={"photo_id": photo.id, "original_filename": original_filename, "taken_at": taken_at},
     )
     unschedule_on_edit(db, conv_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
     _recheck_error_flag(db, conv_id)
@@ -508,17 +540,31 @@ def add_photo(db: Session, conv_id: str, original_filename: str, stored_filename
 
 def add_photos(db: Session, conv_id: str, stored: list[dict]) -> list[Photo]:
     """Add several stored item photos, in order, in one commit (``process_bytes`` results)."""
+    from anteroom.services import item_events
     from anteroom.services.draft_scheduling import unschedule_on_edit
 
+    _actor_uid, _actor_type, actor_label, surface = item_events.resolve_actor()
     repo = ConversationRepo(db)
     photos = []
     for meta in stored:
-        photos.append(repo.insert_photo(
+        photo = repo.insert_photo(
             conv_id, meta["original_filename"], meta["stored_filename"], meta["mime_type"], meta["size_bytes"],
             checksum=meta["checksum"], width=meta["width"], height=meta["height"],
-        ))
+            uploaded_by=actor_label, upload_surface=surface, taken_at=meta.get("taken_at"),
+        )
+        photos.append(photo)
         # The next photo's position is one past this one's.
         db.flush()
+        item_events.record_event(
+            db,
+            conv_id,
+            "photo_added",
+            payload={
+                "photo_id": photo.id,
+                "original_filename": meta["original_filename"],
+                "taken_at": meta.get("taken_at"),
+            },
+        )
     unschedule_on_edit(db, conv_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
     _recheck_error_flag(db, conv_id)
     db.commit()
@@ -526,10 +572,12 @@ def add_photos(db: Session, conv_id: str, stored: list[dict]) -> list[Photo]:
 
 
 def delete_photo(db: Session, conv_id: str, photo_id: str) -> bool:
+    from anteroom.services import item_events
     from anteroom.services.draft_scheduling import unschedule_on_edit
 
     if not ConversationRepo(db).remove_photo(conv_id, photo_id):
         return False
+    item_events.record_event(db, conv_id, "photo_removed", payload={"photo_id": photo_id})
     unschedule_on_edit(db, conv_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
     _recheck_error_flag(db, conv_id)
     db.commit()

@@ -255,6 +255,7 @@ def record_sale(
 
             bundles.reconcile_bundle_sale(db, conv.id, sale)
             unschedule_on_sale(db, conv.id)
+            record_sale_event(db, sale)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -264,6 +265,36 @@ def record_sale(
         f" for listing {conv.id}" if conv else " (no matching listing)",
     )
     return sale
+
+
+def record_sale_event(
+    db: Session,
+    sale: MarketplaceSale,
+    *,
+    actor_type: str = "webhook",
+    actor_label: str | None = None,
+    surface: str = "webhook",
+) -> None:
+    """Append the per-item sale audit row in the caller's transaction."""
+    if not sale.conversation_id:
+        return
+    from anteroom.services import item_events
+
+    item_events.record_event(
+        db,
+        sale.conversation_id,
+        "sale_recorded",
+        actor_type=actor_type,
+        actor_label=actor_label if actor_label is not None else sale.marketplace,
+        surface=surface,
+        connection_id=sale.connection_id,
+        marketplace=sale.marketplace,
+        payload={
+            "order_id": sale.order_id,
+            "listing_id": sale.listing_id,
+            "quantity": sale.quantity,
+        },
+    )
 
 
 def _first(ids: dict, key: str) -> str | None:

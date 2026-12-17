@@ -17,6 +17,7 @@ from test_seller_ownership import (  # noqa: F401
     LISTING_SCHEDULE_DEFAULTS,
     MARKETPLACE_SALE_CONNECTION_DEFAULTS,
     MESSAGE_NOTES_DEFAULTS,
+    PHOTO_UPLOAD_DEFAULTS,
     migration_config,
     migration_engine,
     read_rows,
@@ -188,6 +189,8 @@ def test_populated_previous_release_upgrade_preserves_records_and_old_foreign_ke
         row.update(MESSAGE_NOTES_DEFAULTS)
     for row in before.get("marketplace_sales", []):
         row.update(MARKETPLACE_SALE_CONNECTION_DEFAULTS)
+    for row in before.get("photos", []):
+        row.update(PHOTO_UPLOAD_DEFAULTS)
     assert read_rows(engine, names) == before
     with engine.connect() as connection:
         assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []

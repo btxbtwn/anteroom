@@ -531,13 +531,16 @@ def pending_result(spec: dict[str, Any]) -> dict[str, Any]:
 
 async def run_pending(results: list[dict[str, Any]], *, deadline: float) -> None:
     """Run each pending marketplace action, filling in its result. ``deadline`` is a ``time.monotonic()`` value."""
+    from anteroom.services import item_events
+
     for result in results:
         spec = result.pop(PENDING_KEY)
         if deadline - monotonic() < MIN_START_SECONDS:
             # Too little of the call is left to say what happened: start nothing.
             continue
         try:
-            payload, started = await _run(spec, deadline)
+            with item_events.use_surface("mcp"), item_events.use_actor_override("mcp", spec.get("agent") or "mcp"):
+                payload, started = await _run(spec, deadline)
         except Exception:  # noqa: BLE001 - the agent is told nothing was confirmed, never success
             log.exception("MCP marketplace action %s failed before it could report", spec.get("kind"))
             payload, started = {"ok": False, "message": (

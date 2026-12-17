@@ -156,17 +156,37 @@ def _store(
         from anteroom.services import marketplace_connections
 
         conn_id = marketplace_connections.active_connection_id(db, marketplace)
+    repo = MarketplaceListingRepo(db)
+    previous_state = (repo.get(conv_id, marketplace) or {}).get("state")
     try:
-        saved = MarketplaceListingRepo(db).save(
+        saved = repo.save(
             conv_id,
             marketplace,
             values,
             connection_id=conn_id,
             job_id=job_id,
             resolve_active_connection=resolve_active,
+            commit=False,
         )
     except ActiveListingConflictError as exc:
         raise NativeMarketplaceError(409, str(exc)) from None
+    if saved.get("state") != previous_state or values.get("state") is not None:
+        from anteroom.services import item_events
+
+        item_events.record_event(
+            db,
+            conv_id,
+            "marketplace_state_changed",
+            connection_id=saved.get("connection_id") or conn_id,
+            marketplace=marketplace,
+            job_id=job_id or saved.get("job_id"),
+            payload={
+                "state": saved.get("state"),
+                "previous_state": previous_state,
+                "listing_id": saved.get("listing_id") or saved.get("ebay_listing_id"),
+            },
+        )
+    db.commit()
     if saved.get("state") in LIVE_STATES:
         from anteroom.services.draft_scheduling import reconcile_schedule_after_publish
 

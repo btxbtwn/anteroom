@@ -521,6 +521,17 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
     if revision is not before:
         # A reused revision saved nothing new, so there is nothing to record.
         listing_quality.record_revision(db, before, revision, seller_input=body.listing, restore=restore)
+        from anteroom.services import item_events
+
+        item_events.record_revision_event(
+            db,
+            identity,
+            before=before.listing_json if before is not None and isinstance(before.listing_json, dict) else {},
+            after=revision.listing_json if isinstance(revision.listing_json, dict) else payload,
+            previous_revision_id=before.id if before is not None else None,
+            revision_id=revision.id,
+            source='restore' if restore else 'user_form',
+        )
     db.commit()
     return {'ok': True, 'revision_id': revision_id, 'listing': stored,
             'validation': {'valid': not validation.errors, 'can_send': validation.can_send,
@@ -748,8 +759,18 @@ def delete_photo(identity: str, photo_id: str, request: Request, db=Depends(get_
             check_key(kept, db.user_id, identity)
             keys.add(kept)
     from anteroom.services.hosted_listing_contract import remove_photo_selections
+    from anteroom.services import item_events
     remove_photo_selections(db, identity, photo_id)
+    marketplace = row.marketplace
+    original_filename = row.original_filename
     db.delete(row)
+    item_events.record_event(
+        db,
+        identity,
+        "photo_removed",
+        marketplace=marketplace,
+        payload={"photo_id": photo_id, "original_filename": original_filename},
+    )
     from anteroom.services.draft_scheduling import unschedule_on_edit
     unschedule_on_edit(db, identity, reason="Photos changed after scheduling; review and reschedule before publishing.")
     db.commit()

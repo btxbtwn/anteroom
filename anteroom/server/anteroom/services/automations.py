@@ -775,11 +775,20 @@ def claim_approval(db: Session, row: AutomationApproval, *, review_token: str, a
     current, _targets = approval_snapshot(db, row.conversation_id, row.marketplaces)
     if current != row.review_basis:
         raise AutomationError("The item, its photos, marketplace links or pricing rules changed. Review a new proposal.", 409)
+    from anteroom.services import item_events
+
+    _actor_uid, _actor_type, actor_label, _surface = item_events.resolve_actor()
     result = db.execute(update(AutomationApproval).where(AutomationApproval.id == row.id, AutomationApproval.status == "pending")
-                        .values(status="executing", decided_at=_naive(utcnow())))
+                        .values(status="executing", decided_at=_naive(utcnow()), decided_by=actor_label))
     if type_cast(CursorResult, result).rowcount != 1:
         db.rollback()
         raise AutomationError("This action was already decided.", 409)
+    item_events.record_event(
+        db,
+        row.conversation_id,
+        "approval_decided",
+        payload={"approval_id": row.id, "decision": "executing", "marketplaces": row.marketplaces},
+    )
     db.commit()
 
 
@@ -808,8 +817,18 @@ def get_approval(db: Session, approval_id: str) -> AutomationApproval:
 
 
 def mark_approval(db: Session, row: AutomationApproval, status: str) -> dict:
+    from anteroom.services import item_events
+
+    _actor_uid, _actor_type, actor_label, _surface = item_events.resolve_actor()
     row.status = status
     row.decided_at = _naive(utcnow())
+    row.decided_by = actor_label
+    item_events.record_event(
+        db,
+        row.conversation_id,
+        "approval_decided",
+        payload={"approval_id": row.id, "decision": status, "marketplaces": row.marketplaces},
+    )
     db.commit()
     db.refresh(row)
     return _approval_view(row, db=db)
@@ -852,11 +871,14 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
     """Atomically move pending rows to dismissed so a concurrent claim cannot be overwritten."""
     if not approval_ids:
         raise AutomationError("Choose approvals to dismiss.", 422)
+    from anteroom.services import item_events
+
+    _actor_uid, _actor_type, actor_label, _surface = item_events.resolve_actor()
     now = _naive(utcnow())
     result = db.execute(
         update(AutomationApproval)
         .where(AutomationApproval.id.in_(approval_ids), AutomationApproval.status == "pending")
-        .values(status="dismissed", decided_at=now)
+        .values(status="dismissed", decided_at=now, decided_by=actor_label)
         .execution_options(synchronize_session=False)
     )
     if type_cast(CursorResult, result).rowcount != len(approval_ids):
@@ -872,6 +894,12 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
     ]
     for row in rows:
         _record_dismissal(db, row)
+        item_events.record_event(
+            db,
+            row.conversation_id,
+            "approval_decided",
+            payload={"approval_id": row.id, "decision": "dismissed", "marketplaces": row.marketplaces},
+        )
     db.commit()
     return rows
 

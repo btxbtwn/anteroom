@@ -174,6 +174,7 @@ class AutomationApproval(SellerOwned, Base):
     status: Mapped[str] = mapped_column(String, nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
 class ItemPriceBaseline(SellerOwned, Base):

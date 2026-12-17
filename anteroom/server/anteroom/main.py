@@ -21,6 +21,7 @@ from anteroom.routes import stock_locations
 from anteroom.version import app_version
 from anteroom.services.local_requests import LocalRequestMiddleware
 from anteroom.services.request_timing import RequestTimingMiddleware
+from anteroom.services.item_events import ClientSurfaceMiddleware
 from anteroom.routes import marketplace_listings, marketplace_schemas, native_marketplaces
 from anteroom.routes import listing_readiness as listing_readiness_route
 from anteroom.routes import listing_sheet as listing_sheet_route
@@ -264,6 +265,7 @@ app.add_middleware(
 # Live event streams and photos are left alone by the middleware's defaults.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(LocalRequestMiddleware)
+app.add_middleware(ClientSurfaceMiddleware)
 app.add_middleware(RequestTimingMiddleware)
 
 app.include_router(health.router)
