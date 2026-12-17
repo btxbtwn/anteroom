@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -136,6 +136,41 @@ class ListingPromotionsTest(unittest.TestCase):
         self.assertEqual(self.client.post("/api/promotions/preview", json={"conversation_ids": [self.conv.id], "marketplace": "mercari",
                                                                            "action": "share"}).status_code, 400)
         self.bridge.assert_not_called()
+
+    def test_floors_reads_a_fixed_number_of_queries_for_many_items(self):
+        ids = [self.conv.id]
+        for index in range(20):
+            post = f"{index + 1:024x}"
+            conv = ConversationRepo(self.db).create(title=f"Floor {index}")
+            conv.notes = merge_notes(conv.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Floor-{post}"}})
+            self.db.add(MarketplaceOfferFloor(marketplace="poshmark", listing_id=post, conversation_id=conv.id,
+                                              floor_cents=1000 + index))
+            ids.append(conv.id)
+        self.db.commit()
+        engine = self.db.get_bind()
+
+        def queries(items: list[str]) -> tuple[int, dict]:
+            count = [0]
+
+            def counted(*_args, **_kwargs):
+                count[0] += 1
+
+            event.listen(engine, "before_cursor_execute", counted)
+            try:
+                self.db.expire_all()
+                response = self.client.post("/api/promotions/floors",
+                                            json={"conversation_ids": items, "marketplace": "poshmark"})
+            finally:
+                event.remove(engine, "before_cursor_execute", counted)
+            self.assertEqual(response.status_code, 200, response.text)
+            return count[0], response.json()
+
+        few, _body = queries(ids[:2])
+        many, body = queries(ids)
+        self.assertEqual(many, few)
+        self.assertEqual(len(body), len(ids))
+        self.assertEqual(body[ids[1]]["floor"], "10.00")
+        self.assertEqual(body[ids[2]]["floor"], "10.01")
 
     def test_depop_offer_finishes_without_claiming_the_preview_count_was_delivered(self):
         self.enterContext(patch("anteroom.services.cloud_sessions.has_active_session", return_value=True))

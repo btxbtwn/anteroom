@@ -15,6 +15,7 @@ import { api } from "../api/client";
 import type { MissingField, NativeMarketplace } from "../api/nativeMarketplaces";
 import { useWorkspaceRuntime } from "../app/runtime";
 import { usePhoneLayout } from "../lib/usePhoneLayout";
+import { useListingIntent } from "../lib/useListingIntent";
 import { cn } from "../lib/utils";
 import { editorTabs } from "./editorTabs";
 import { formatMoney } from "./analyticsFormat";
@@ -479,6 +480,7 @@ const OverviewPhoneRow = memo(function OverviewPhoneRow({
   const title = listing.title || "Untitled";
   const name = (nameBySku && listing.sku?.trim()) || title;
   const warnings = hasRowWarnings(listing, warnMissingSku);
+  const listingIntent = useListingIntent(listing.id);
   return (
     <div
       ref={measureElement}
@@ -486,6 +488,7 @@ const OverviewPhoneRow = memo(function OverviewPhoneRow({
       role="listitem"
       className="absolute inset-x-0 flex flex-col gap-2 border-b border-border/40 px-3 py-3"
       style={{ transform: `translateY(${start}px)` }}
+      {...listingIntent}
     >
       <div className="flex items-start gap-2">
         <button
@@ -556,6 +559,7 @@ const OverviewDesktopRow = memo(function OverviewDesktopRow({
   const title = listing.title || "Untitled";
   const name = (nameBySku && listing.sku?.trim()) || title;
   const warnings = hasRowWarnings(listing, warnMissingSku);
+  const listingIntent = useListingIntent(listing.id);
   return (
     <div
       ref={measureElement}
@@ -564,6 +568,7 @@ const OverviewDesktopRow = memo(function OverviewDesktopRow({
       aria-rowindex={index + 2}
       className="group/row absolute inset-x-0 grid border-b border-border/40"
       style={{ ...columns, minHeight: ROW_HEIGHT, transform: `translateY(${start}px)` }}
+      {...listingIntent}
     >
       <div role="rowheader" className="sticky left-0 z-10 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] bg-background group-hover/row:bg-accent">
         <button

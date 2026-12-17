@@ -287,14 +287,39 @@ def likes_at_last_offer(db: Session, marketplace: str, listing_id: str) -> int |
 
 def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[str, dict]:
     """Each selected item's live listing and its saved offer floor."""
+    from anteroom.services.marketplace_delist import listings_for
+
+    ids = list(dict.fromkeys(conversation_ids[:MAX_ITEMS]))
+    if not ids:
+        return {}
+    convs = db.query(Conversation).filter(Conversation.id.in_(ids)).all()
+    by_id = {conv.id: conv for conv in convs}
+    ordered = [by_id[conv_id] for conv_id in ids if conv_id in by_id]
+    if not ordered:
+        return {}
+    known = listings_for(db, ordered)
+    chosen: dict[str, tuple[str | None, str | None]] = {}
+    listing_ids: set[str] = set()
+    for conv in ordered:
+        if conv.status == "sold":
+            listing_id, reason = None, "This item sold. Nothing is shared or offered."
+        else:
+            listing_id, reason = live_entry(known.get(conv.id, {}).get(marketplace) or {}, marketplace)
+        chosen[conv.id] = (listing_id, reason)
+        if listing_id:
+            listing_ids.add(listing_id)
+    saved_by_listing: dict[str, MarketplaceOfferFloor] = {}
+    if listing_ids:
+        for saved in db.query(MarketplaceOfferFloor).filter(
+            MarketplaceOfferFloor.marketplace == marketplace,
+            MarketplaceOfferFloor.listing_id.in_(listing_ids),
+        ):
+            saved_by_listing[saved.listing_id] = saved
     result = {}
-    for conv_id in conversation_ids[:MAX_ITEMS]:
-        conv = db.get(Conversation, conv_id)
-        if not conv:
-            continue
-        listing_id, reason = live_listing(db, conv, marketplace)
-        saved = db.query(MarketplaceOfferFloor).filter_by(marketplace=marketplace, listing_id=listing_id).first() if listing_id else None
-        result[conv_id] = {"title": conv.title, "listing_id": listing_id, "reason": reason,
+    for conv in ordered:
+        listing_id, reason = chosen[conv.id]
+        saved = saved_by_listing.get(listing_id) if listing_id else None
+        result[conv.id] = {"title": conv.title, "listing_id": listing_id, "reason": reason,
                            "floor": _money(saved.floor_cents) if saved else None}
     return result
 

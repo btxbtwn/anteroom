@@ -31,25 +31,33 @@ interface DraftPhotos {
 }
 
 async function readDraftPhotos(listings: Listing[], signal: AbortSignal): Promise<DraftPhotos[]> {
-  const schedules = listings.some(isDraft) ? await api.automations.scheduledDrafts({ signal }) : [];
-  const byId = new Map(schedules.map((schedule) => [schedule.conversation_id, schedule]));
-  return mapWithConcurrency(listings, BULK_READ_CONCURRENCY, async (item) => {
+  const schedulesPromise = listings.some(isDraft) ? api.automations.scheduledDrafts({ signal }) : Promise.resolve([]);
+  type LoadedRow = DraftPhotos & { photoReadFailed?: true };
+  const photoRowsPromise = mapWithConcurrency<Listing, LoadedRow>(listings, BULK_READ_CONCURRENCY, async (item) => {
     signal.throwIfAborted();
     const row = { id: item.id, title: item.title || "Untitled draft", photos: [], schedule: null };
     if (!isDraft(item)) return { ...row, skipped: "Only drafts can be edited in bulk." };
-    const schedule = byId.get(item.id);
-    if (schedule?.scheduled_status === "publishing") return { ...row, skipped: "This draft is publishing." };
     try {
       const photos = await api.conversations.photos(item.id, undefined, { signal });
       return {
         ...row, photos,
-        schedule: schedule?.scheduled_status === "scheduled" ? schedule.scheduled_confirmed_at : null,
         skipped: photos.some((photo) => EDITABLE_PHOTOS.has(photo.mime_type)) ? undefined : "No editable photos.",
       };
     } catch (error) {
       signal.throwIfAborted();
-      return { ...row, skipped: error instanceof Error ? error.message : "Couldn't load photos." };
+      return { ...row, photoReadFailed: true, skipped: error instanceof Error ? error.message : "Couldn't load photos." };
     }
+  });
+  const [schedules, rows] = await Promise.all([schedulesPromise, photoRowsPromise]);
+  const byId = new Map(schedules.map((schedule) => [schedule.conversation_id, schedule]));
+  return rows.map(({ photoReadFailed, ...row }) => {
+    if (photoReadFailed) return row;
+    const schedule = byId.get(row.id);
+    if (schedule?.scheduled_status === "publishing") return { ...row, photos: [], skipped: "This draft is publishing." };
+    return {
+      ...row,
+      schedule: schedule?.scheduled_status === "scheduled" ? schedule.scheduled_confirmed_at : null,
+    };
   });
 }
 

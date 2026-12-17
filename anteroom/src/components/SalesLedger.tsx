@@ -1,6 +1,6 @@
 import { cn } from "../lib/utils";
 import { usePageActive } from "../app/pageActive";
-import { useDeferredValue, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DownloadIcon, ListFilterIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "../api/client";
@@ -23,6 +23,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
 import { confirmDialog } from "../ui/confirmDialog";
+import { useDebouncedValue } from "../lib/useDebouncedValue";
 
 const MARKETS = ["ebay", "etsy", "poshmark", "mercari", "depop", "other"];
 
@@ -73,7 +74,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   const [end, setEnd] = useState(today);
   const [marketplace, setMarketplace] = useState("all");
   const [search, setSearch] = useState("");
-  const q = useDeferredValue(search.trim());
+  const q = useDebouncedValue(search.trim(), 300);
   const [attention, setAttention] = useState("all");
   const [sort, setSort] = useState("newest");
   const [period, setPeriod] = useState("30");
@@ -86,6 +87,7 @@ export function SalesLedger({ onOpenListing }: { onOpenListing: (id: string) => 
   const filters = { start, end, q, attention, sort, timezone, ...(marketplace !== "all" ? { marketplace } : {}) };
   const valid = Boolean(start && end && start >= "1970-01-01" && start <= end && end <= today);
   const query = useQuery({ ...salesLedgerQuery(filters, page),
+    placeholderData: keepPreviousData,
     enabled: pageActive && valid,
     refetchInterval: pageActive ? (ledger) => pollMs(15000, ledger) : false,
     refetchOnWindowFocus: pageActive });

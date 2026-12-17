@@ -4,7 +4,7 @@ import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from anteroom.routes.api_contract import (
@@ -275,10 +275,10 @@ class ActivityResponse(BaseModel):
     locked_fields: list[str] = []
 
 
-def _job_activity_label(job) -> str:
+def _job_activity_label(current_step: str | None) -> str:
     from anteroom.services.native_marketplaces import step_label
 
-    return step_label(str(job.current_step or "")) or "Working in Chrome…"
+    return step_label(str(current_step or "")) or "Working in Chrome…"
 
 
 @router.get("/{conv_id}/activity", response_model=ActivityResponse)
@@ -295,33 +295,31 @@ def get_activity(conv_id: str, db: Session = Depends(get_db)):
     if run is not None:
         items.append(run.last_status or "Generating listing…")
     items.extend(activity.running(conv_id))
-    # Polled about once a second per open listing: read only ids and statuses,
-    # and load a job (and its listing snapshot) only when it is still running.
+    # Polled about once a second per open listing: read only the columns named
+    # here and keep the statement count independent of how many jobs exist.
     writing = bool(items)
-    jobs = db.query(Job.id, Job.status).filter(Job.conversation_id == conv_id).all()
-    for job_id, status in jobs:
+    jobs = db.query(Job.status, Job.current_step).filter(Job.conversation_id == conv_id).all()
+    for status, current_step in jobs:
         if status in ACTIVE_JOB_STATUSES:
-            job = db.get(Job, job_id)
-            if job is not None:
-                items.append(_job_activity_label(job))
-                writing = writing or not is_direct_action(str(job.current_step or ""))
+            items.append(_job_activity_label(current_step))
+            writing = writing or not is_direct_action(str(current_step or ""))
     items = list(dict.fromkeys(items))
 
-    message_count = (
-        db.query(func.count(Message.id)).filter(Message.conversation_id == conv_id).scalar() or 0
-    )
-    last_id = (
-        db.query(Message.id)
-        .filter(Message.conversation_id == conv_id)
+    latest_id = (
+        select(Message.id)
+        .where(Message.conversation_id == conv_id)
         .order_by(Message.created_at.desc())
         .limit(1)
-        .scalar()
+        .scalar_subquery()
     )
+    message_count, last_id = db.execute(
+        select(func.count(Message.id), latest_id).where(Message.conversation_id == conv_id)
+    ).one()
     return ActivityResponse(
         busy=bool(items),
         writing=writing,
         items=items,
-        message_count=message_count,
+        message_count=message_count or 0,
         last_message_id=last_id,
         listing_revision_id=ConversationRepo(db).current_revision_id(conv_id),
         agents=activity.agents(conv_id),

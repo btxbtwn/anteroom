@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1600 — 2026-12-17
+
+- Sales records search now waits until you pause typing and keeps the current rows visible while matches load.
+- Bulk photo edits start loading draft photos immediately instead of waiting for schedules first.
+- Opening a listing from the inventory table starts preparing it on hover, and promotion floor prices load faster for multi-item selections.
+
 ## 0.1.1599 — 2026-12-17
 
 - Added deployment-wide `ANTEROOM_EBAY_ENV` host switching with fail-closed validation, relay environment verification at startup, sandbox multi-account eBay connection support, and an isolated `[env.sandbox]` webhook relay configuration.

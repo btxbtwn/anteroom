@@ -19,9 +19,9 @@ const photos: ListingPhoto[] = Array.from({ length: 21 }, (_, index) => ({
   size_bytes: 10, display_order: index, width: 100, height: 100, created_at: "", url: `/api/photos/p${index}?v=before`,
 }));
 
-async function openDialog() {
+async function openDialog(scheduledDrafts?: () => Promise<[]>) {
   vi.spyOn(api.settings, "photoroom").mockResolvedValue({ configured: true, masked_key: null, source: "sandbox", available: true });
-  vi.spyOn(api.automations, "scheduledDrafts").mockResolvedValue([]);
+  vi.spyOn(api.automations, "scheduledDrafts").mockImplementation(scheduledDrafts ?? (() => Promise.resolve([])));
   const client = new QueryClient();
   const host = document.createElement("div");
   document.body.append(host);
@@ -43,6 +43,18 @@ async function openDialog() {
   };
   return { click, host, close, render };
 }
+
+it("starts draft photo reads without waiting for the scheduled drafts read", async () => {
+  const photosCall = vi.spyOn(api.conversations, "photos").mockResolvedValue([]);
+  let resolveSchedules: (value: []) => void = () => {};
+  const { close } = await openDialog(() => new Promise((resolve) => { resolveSchedules = resolve; }));
+  try {
+    await vi.waitFor(() => expect(photosCall).toHaveBeenCalledWith("draft", undefined, expect.any(Object)));
+    await act(async () => resolveSchedules([]));
+  } finally {
+    await close();
+  }
+});
 
 it("splits a large selection and resumes failed or unsent photos without editing saved photos again", async () => {
   vi.spyOn(api.conversations, "photos").mockResolvedValue(photos);
