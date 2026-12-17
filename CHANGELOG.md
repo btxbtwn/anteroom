@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1598 — 2026-12-17
+
+- Discarding edits for one marketplace now keeps General and your other marketplace edits intact.
+- Retrying the same listing preparation or sold-comps lookup no longer charges Smart Credits twice.
+- Auto-Relist can now refresh listings after a full cycle at your price floor. Set daily limits and review items when sold prices are too low.
+
 ## 0.1.1597 — 2026-12-17
 
 - Keep the Mac app responsive after a sale by moving post-sale auto-delist database work off the main event loop.
