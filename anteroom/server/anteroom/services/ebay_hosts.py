@@ -84,7 +84,8 @@ async def verify_relay_environment(*, relay_url: str | None = None, timeout: flo
     try:
         async with http_client() as client:
             resp = await client.get(f"{base}/health", timeout=timeout, follow_redirects=False)
-    except Exception as exc:  # noqa: BLE001 - network errors tolerated on offline desktop/CI startup
+    except Exception as exc:
+        # Network errors are tolerated during offline desktop/CI startup in production mode.
         if expected == "sandbox":
             raise RuntimeError(
                 f"Cannot verify sandbox relay environment at {base}/health: {exc}"
