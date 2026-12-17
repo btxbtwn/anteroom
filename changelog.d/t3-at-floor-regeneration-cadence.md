@@ -1,0 +1,3 @@
+- Discarding edits for one marketplace now keeps General and your other marketplace edits intact.
+- Retrying the same listing preparation or sold-comps lookup no longer charges Smart Credits twice.
+- Auto-Relist can now refresh listings after a full cycle at your price floor. Set daily limits and review items when sold prices are too low.

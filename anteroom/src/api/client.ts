@@ -100,7 +100,7 @@ import type {
   BulkApprovalResult,
   AutoRelistLog, AutoRelistMarketplace, AutoRelistRule, AutoRelistRuleBody, BulkScheduleResult,
   DraftScheduleCadence, DraftScheduleCadenceBody, DraftScheduleState,
-  RelistGap, RelistScheduleCadence, RelistScheduleCadenceBody, ScheduledPublishLog, ScheduledRelistItem,
+  RelistGap, RelistRefresh, RelistScheduleCadence, RelistScheduleCadenceBody, ScheduledPublishLog, ScheduledRelistItem,
 } from "./automations";
 import type {
   AgentConnectionStatus,
@@ -847,6 +847,12 @@ export const api = {
       if (marketplace) params.set("marketplace", marketplace);
       return read<{ scheduled: ScheduledRelistItem[] }>(`/automations/auto-relist/scheduled?${params}`, options).then((r) => r.scheduled);
     },
+    autoRelistRefreshes: (options?: ReadOptions) =>
+      read<{ items: RelistRefresh[] }>("/automations/auto-relist/refreshes", options).then((r) => r.items),
+    keepRelistingAtFloor: (id: string) =>
+      postJson<{ ok: true }>(`/automations/auto-relist/refreshes/${seg(id)}/keep-at-floor`, { confirm: true }),
+    extraRelistCycle: (id: string) =>
+      postJson<{ ok: true }>(`/automations/auto-relist/refreshes/${seg(id)}/extra-cycle`, { confirm: true }),
     skipAutoRelistScheduled: (scheduleId: string) =>
       del<{ ok: boolean; id: string; marketplace: AutoRelistMarketplace; reflowed_count: number }>(`/automations/auto-relist/scheduled/${seg(scheduleId)}`),
     autoRelistLogs: (marketplace?: AutoRelistMarketplace, limit = 50) => {

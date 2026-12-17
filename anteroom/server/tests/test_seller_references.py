@@ -58,6 +58,8 @@ def values_for(table, seller, **overrides):
     for key in table.foreign_key_constraints:
         if len(key.columns) == 1:
             result[next(iter(key.columns)).name] = f"{key.referred_table.name}-{seller}"
+        elif key.referred_table.name == "listing_refreshes":
+            result["refresh_id"] = f"listing_refreshes-{seller}"
     return result | overrides
 
 
@@ -72,21 +74,30 @@ def seed_parents(engine):
 def test_every_existing_reference_requires_a_matching_owner(migrated_engine, subtests):
     engine = migrated_engine
     seed_parents(engine)
+    refreshes = Base.metadata.tables["listing_refreshes"]
     for table, column, parent in references():
         with subtests.test(table=table.name, reference=column):
-            good = values_for(table, ALICE)
-            bad = good | {column: f"{parent.name}-{BOB}"}
-            # Plain SQL proves the database itself enforces the rule, even for
-            # an administrative session which bypasses hosted row policies.
-            with pytest.raises(IntegrityError), engine.begin() as connection:
-                connection.execute(table.insert().values(**bad))
-            with engine.begin() as connection:
-                connection.execute(table.insert().values(**good))
-            with pytest.raises(IntegrityError), engine.begin() as connection:
-                connection.execute(table.update().where(table.c.user_id == ALICE).values({column: f"{parent.name}-{BOB}"}))
-            with engine.begin() as connection:
-                connection.execute(table.delete().where(sa.and_(
-                    *(key == good[key.name] for key in table.primary_key.columns))))
+            if table.name == "marketplace_refreshes":
+                with engine.begin() as connection:
+                    connection.execute(refreshes.insert().values(**values_for(refreshes, ALICE, id=f"listing_refreshes-{ALICE}")))
+            try:
+                good = values_for(table, ALICE)
+                bad = good | {column: f"{parent.name}-{BOB}"}
+                # Plain SQL proves the database itself enforces the rule, even for
+                # an administrative session which bypasses hosted row policies.
+                with pytest.raises(IntegrityError), engine.begin() as connection:
+                    connection.execute(table.insert().values(**bad))
+                with engine.begin() as connection:
+                    connection.execute(table.insert().values(**good))
+                with pytest.raises(IntegrityError), engine.begin() as connection:
+                    connection.execute(table.update().where(table.c.user_id == ALICE).values({column: f"{parent.name}-{BOB}"}))
+                with engine.begin() as connection:
+                    connection.execute(table.delete().where(sa.and_(
+                        *(key == good[key.name] for key in table.primary_key.columns))))
+            finally:
+                if table.name == "marketplace_refreshes":
+                    with engine.begin() as connection:
+                        connection.execute(refreshes.delete().where(refreshes.c.id == f"listing_refreshes-{ALICE}"))
 
 
 def test_parent_owner_change_cannot_strand_children(migrated_engine):
@@ -208,11 +219,20 @@ def test_hosted_raw_writes_cannot_link_to_another_seller(migrated_engine):
     if engine.dialect.name != "postgresql":
         pytest.skip("Hosted sessions require PostgreSQL")
     seed_parents(engine)
+    refreshes = Base.metadata.tables["listing_refreshes"]
     for table, column, parent in references():
-        bad = values_for(table, ALICE, **{column: f"{parent.name}-{BOB}"})
-        with SellerDatabaseSession(bind=engine, user_id=ALICE) as db:
-            with pytest.raises(IntegrityError):
-                db.execute(table.insert().values(**bad))
-                db.commit()
-            db.rollback()
-            assert db.scalar(sa.select(Conversation.id)) == f"conversations-{ALICE}"
+        if table.name == "marketplace_refreshes":
+            with engine.begin() as connection:
+                connection.execute(refreshes.insert().values(**values_for(refreshes, ALICE, id=f"listing_refreshes-{ALICE}")))
+        try:
+            bad = values_for(table, ALICE, **{column: f"{parent.name}-{BOB}"})
+            with SellerDatabaseSession(bind=engine, user_id=ALICE) as db:
+                with pytest.raises(IntegrityError):
+                    db.execute(table.insert().values(**bad))
+                    db.commit()
+                db.rollback()
+                assert db.scalar(sa.select(Conversation.id)) == f"conversations-{ALICE}"
+        finally:
+            if table.name == "marketplace_refreshes":
+                with engine.begin() as connection:
+                    connection.execute(refreshes.delete().where(refreshes.c.id == f"listing_refreshes-{ALICE}"))

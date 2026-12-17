@@ -121,11 +121,14 @@ def field_locked(listing: dict | None, marketplace: str, field: str) -> bool:
     return False
 
 
-def _write_locks(listing: dict, paths: set[str]) -> None:
+def write_locks(listing: dict, paths: set[str]) -> None:
     if paths:
         listing[SELLER_FIELDS] = sorted(paths)
     else:
         listing.pop(SELLER_FIELDS, None)
+
+
+_write_locks = write_locks
 
 
 def get_path(listing: dict, path: str) -> Any:

@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -227,6 +228,10 @@ class MarketplaceRelistRule(SellerOwned, Base):
     min_age_days: Mapped[int] = mapped_column(Integer, nullable=False, default=30, server_default="30")
     ebay_recreate_before_gtc_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     daily_cap: Mapped[int] = mapped_column(Integer, nullable=False, default=25, server_default="25")
+    refresh_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    replace_locked_copy: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    max_refresh_cycles: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    max_regenerations_per_day: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # None, "percent", or "amount"
     price_adjust_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     price_adjust_value: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -236,6 +241,65 @@ class MarketplaceRelistRule(SellerOwned, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class ListingRefresh(SellerOwned, Base):
+    __tablename__ = "listing_refreshes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "conversation_id", name="uq_listing_refreshes_item"),
+        ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
+            name="fk_listing_refreshes_seller_conversation_id", deferrable=True, initially="DEFERRED"),
+        UniqueConstraint("user_id", "conversation_id", "id", name="uq_listing_refreshes_source"),
+        CheckConstraint("attempts >= 0", name="ck_listing_refreshes_attempts"),
+        Index("ix_listing_refreshes_owner_status", "user_id", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(String, ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    source_revision_id: Mapped[str] = mapped_column(String)
+    input_fingerprint: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    copy_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    copy_at: Mapped[datetime | None] = mapped_column(DateTime)
+    midpoint: Mapped[float | None] = mapped_column(Float)
+    price: Mapped[float | None] = mapped_column(Float)
+    comps_at: Mapped[datetime | None] = mapped_column(DateTime)
+    task_id: Mapped[str | None] = mapped_column(String)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)
+    reason: Mapped[str | None] = mapped_column(Text)
+    published_revision_id: Mapped[str | None] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class MarketplaceRefresh(SellerOwned, Base):
+    __tablename__ = "marketplace_refreshes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "conversation_id", "marketplace", name="uq_marketplace_refreshes_item"),
+        ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
+            name="fk_marketplace_refreshes_seller_conversation_id", deferrable=True, initially="DEFERRED"),
+        ForeignKeyConstraint(["user_id", "conversation_id", "refresh_id"],
+            ["listing_refreshes.user_id", "listing_refreshes.conversation_id", "listing_refreshes.id"],
+            name="fk_marketplace_refreshes_source", ondelete="CASCADE"),
+        CheckConstraint("cycles >= 0 AND extra_cycles >= 0", name="ck_marketplace_refreshes_cycles"),
+        Index("ix_marketplace_refreshes_owner_status", "user_id", "marketplace", "status", "completed_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(String, ForeignKey("conversations.id", ondelete="CASCADE"), index=True)
+    marketplace: Mapped[str] = mapped_column(String(32))
+    listing_id: Mapped[str] = mapped_column(String)
+    refresh_id: Mapped[str] = mapped_column(String, index=True)
+    source_revision_id: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String)
+    reason: Mapped[str | None] = mapped_column(Text)
+    cycles: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    extra_cycles: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    attempt_id: Mapped[str | None] = mapped_column(String)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class MarketplaceRelistLog(SellerOwned, Base):
@@ -260,6 +324,8 @@ class MarketplaceRelistLog(SellerOwned, Base):
     # attempt puts back only its own price.
     price_revision_id: Mapped[str | None] = mapped_column(String, nullable=True)
     original_revision_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Frozen General listing and native preflight binding for a staged replacement.
+    candidate: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True, deferred=True)
     # completed, relist_pending, failed, down_needs_relist (older rows may say skipped_active_offer or skipped_offer_unverified)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -295,6 +361,7 @@ class RelistScheduleCadence(SellerOwned, Base):
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
+    preparation_daily_cap: Mapped[int] = mapped_column(Integer, default=10, server_default="10")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     window_start: Mapped[str] = mapped_column(String(5), nullable=False, default="09:00", server_default="09:00")
     window_end: Mapped[str] = mapped_column(String(5), nullable=False, default="17:00", server_default="17:00")

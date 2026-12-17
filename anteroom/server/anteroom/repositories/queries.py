@@ -639,6 +639,7 @@ class JobRepo:
         status: str = "queued",
         current_step: str | None = None,
         requested_by: str | None = None,
+        commit: bool = True,
     ) -> Job:
         # Saved native form catalogs belong to listing revisions, never to job
         # rows: no job consumer reads _native_forms and storing megabytes per
@@ -657,8 +658,11 @@ class JobRepo:
             requested_by=requested_by,
         )
         self.db.add(job)
-        self.db.commit()
-        self.db.refresh(job)
+        if commit:
+            self.db.commit()
+            self.db.refresh(job)
+        else:
+            self.db.flush()
         return job
 
     def get(self, job_id: str) -> Job | None:

@@ -292,6 +292,7 @@ class DraftScheduleCadenceBody(BaseModel):
 
 class RelistScheduleCadenceBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    preparation_daily_cap: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     enabled: bool = True
     window_start: str = Field(min_length=5, max_length=5)
     window_end: str = Field(min_length=5, max_length=5)
@@ -312,7 +313,11 @@ class AutoRelistFiltersBody(BaseModel):
 
 class AutoRelistRuleBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: bool = False
+    enabled: StrictBool = False
+    refresh_enabled: StrictBool = False
+    replace_locked_copy: StrictBool = True
+    max_refresh_cycles: int = Field(default=1, strict=True, ge=1, le=3)
+    max_regenerations_per_day: int = Field(default=1, strict=True, ge=1, le=100)
     confirm: StrictBool = False
     min_age_days: int = Field(default=30, ge=1, le=365)
     ebay_recreate_before_gtc_minutes: int | None = Field(default=30, ge=5, le=1440)
@@ -321,6 +326,11 @@ class AutoRelistRuleBody(BaseModel):
     price_adjust_value: float | None = None
     price_floor: float | None = Field(default=None, ge=0)
     filters: AutoRelistFiltersBody | None = None
+
+
+class ExtraCycleBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: StrictBool
 
 
 class AutoRelistRunBody(BaseModel):
@@ -429,6 +439,7 @@ def save_auto_relist_cadence(body: RelistScheduleCadenceBody, db: Session = Depe
     try:
         return auto_relist.save_cadence(
             db,
+            preparation_daily_cap=body.preparation_daily_cap,
             enabled=body.enabled,
             window_start=body.window_start,
             window_end=body.window_end,
@@ -462,6 +473,36 @@ def skip_auto_relist_scheduled(schedule_id: str, db: Session = Depends(get_db, s
 
     try:
         return auto_relist.skip_scheduled_relist(db, schedule_id)
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.get("/auto-relist/refreshes")
+def list_auto_relist_refreshes(db: Session = Depends(get_db, scope="function")):
+    from anteroom.services import auto_relist, listing_refresh
+
+    try:
+        return listing_refresh.list_refreshes(db)
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.post("/auto-relist/refreshes/{id}/keep-at-floor")
+def keep_relisting_at_floor(id: str, body: ExtraCycleBody, db: Session = Depends(get_db, scope="function")):
+    from anteroom.services import auto_relist, listing_refresh
+
+    try:
+        return listing_refresh.extra_cycle(db, id, confirm=body.confirm, keep=True)
+    except auto_relist.AutoRelistError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.post("/auto-relist/refreshes/{id}/extra-cycle")
+def extra_refresh_cycle(id: str, body: ExtraCycleBody, db: Session = Depends(get_db, scope="function")):
+    from anteroom.services import auto_relist, listing_refresh
+
+    try:
+        return listing_refresh.extra_cycle(db, id, confirm=body.confirm)
     except auto_relist.AutoRelistError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
 

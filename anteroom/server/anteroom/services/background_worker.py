@@ -52,7 +52,12 @@ def _claimed_task(db, task_id, token):
     if task is None:
         raise queue.TaskLeaseExpired()
     conversation_id, kind, payload = task.conversation_id, task.kind, task.payload
-    if (handler := _handlers.get(kind)) is not None:
+    handler = _handlers.get(kind)
+    if kind == "floor_refresh":
+        from anteroom.services.listing_refresh import hosted_handler
+
+        handler = hosted_handler
+    if handler is not None:
         # The handler runs after this session closes, with the row detached:
         # reading an attribute a rollback expired would check a connection
         # out again and hold it for the whole model answer.

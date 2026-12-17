@@ -41,6 +41,7 @@ describe("draftCadenceFormat", () => {
   it("formats a relist cadence summary when enabled and when off", () => {
     expect(
       formatRelistCadenceSummary({
+        preparation_daily_cap: 10,
         configured: true,
         enabled: true,
         window_start: "09:00",
@@ -55,6 +56,7 @@ describe("draftCadenceFormat", () => {
     ).toBe("9:00 AM–5:00 PM · Mon–Fri · Includes today");
     expect(
       formatRelistCadenceSummary({
+        preparation_daily_cap: 10,
         configured: false,
         enabled: false,
         window_start: "09:00",

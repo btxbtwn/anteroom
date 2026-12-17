@@ -84,6 +84,8 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "marketplace_relist_rules": "automations",
     "marketplace_relist_schedules": "automations",
     "marketplace_relist_logs": "automations",
+    "listing_refreshes": "automations",
+    "marketplace_refreshes": "automations",
     "ebay_actions": "automations",
     "ebay_offer_attempts": "automations",
     "ebay_offer_policies": "automations",

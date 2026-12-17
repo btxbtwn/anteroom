@@ -1,5 +1,92 @@
 import { expect, test } from "./fixtures";
 
+test("refresh at the price floor respects limits and asks before one extra cycle", async ({ page, phone }, info) => {
+  const endpoint = "**/api/automations/auto-relist";
+  const rule = {
+    marketplace: "poshmark", enabled: true, min_age_days: 30, daily_cap: 3, relisted_today: 0,
+    price_adjust_mode: "percent", price_adjust_value: 5, price_floor: null, filters: {},
+    refresh_enabled: false, replace_locked_copy: true, max_refresh_cycles: 1, max_regenerations_per_day: 1,
+  };
+  const cadence = {
+    enabled: false, preparation_daily_cap: 10, timezone: "America/Chicago", weekdays: [1, 3],
+    window_start: "10:00", window_end: "16:00", start_next_day: false,
+  };
+  let extra = false;
+  let retried = false;
+  await page.route(endpoint, (route) => route.fulfill({ json: { rules: [rule] } }));
+  await page.route(endpoint + "/poshmark", (route) => {
+    Object.assign(rule, route.request().postDataJSON());
+    return route.fulfill({ json: rule });
+  });
+  await page.route(endpoint + "/cadence*", (route) => {
+    if (route.request().method() === "PUT") Object.assign(cadence, route.request().postDataJSON());
+    return route.fulfill({ json: cadence });
+  });
+  await page.route(endpoint + "/refreshes", (route) => route.fulfill({ json: { items: [{
+    id: "job", conversation_id: "sample", title: "Linen chore coat", marketplace: "poshmark",
+    status: extra ? "queued" : "review_needed", cycles: 1, reason: extra ? null : "cycle_cap_reached",
+  }, {
+    id: "retry", conversation_id: "second", title: "Denim overshirt", marketplace: "poshmark",
+    status: retried ? "queued" : "review_needed", cycles: 0, reason: retried ? null : "comps_unavailable",
+  }] } }));
+  await page.route(endpoint + "/refreshes/retry/extra-cycle", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ confirm: true });
+    retried = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.route(endpoint + "/refreshes/job/extra-cycle", (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ confirm: true });
+    extra = true;
+    return route.fulfill({ json: { ok: true } });
+  });
+  await page.goto("/");
+  if (phone) await page.getByRole("button", { name: "Open navigation" }).first().click();
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Automations", exact: true }).click();
+  const section = page.getByRole("region", { name: "Auto-relist and eBay auto-recreate" });
+  await section.getByRole("button", { name: "Edit limit" }).click();
+  await section.getByLabel("Preparations per day").fill("8");
+  await section.getByRole("button", { name: "Save limit" }).click();
+  await expect(section.getByText("Daily preparation limit saved.")).toBeVisible();
+  expect(cadence).toMatchObject({ enabled: false, preparation_daily_cap: 8, weekdays: [1, 3], timezone: "America/Chicago" });
+  await section.getByRole("button", { name: "Configure" }).click();
+  const refresh = section.getByRole("switch", { name: "Regenerate before relisting" });
+  await expect(refresh).not.toBeChecked();
+  await expect(refresh).toBeDisabled();
+  await section.getByLabel(/Price floor/).fill("20");
+  await refresh.click();
+  const replace = section.getByRole("switch", { name: /Replace locked/ });
+  await expect(replace).toBeChecked();
+  await replace.click();
+  const save = section.getByRole("button", { name: "Save settings" });
+  const cycles = section.getByLabel(/Cycles per listing/);
+  await cycles.fill("4");
+  await expect(save).toBeDisabled();
+  await cycles.fill("2");
+  await section.getByLabel("Regenerations per day").fill("4");
+  await expect(save).toBeDisabled();
+  await section.getByLabel("Regenerations per day").fill("3");
+  await refresh.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.screenshot({ path: info.outputPath("refresh-settings.png") });
+  await save.click();
+  await expect(section.getByText(/Refresh at floor/)).toBeVisible();
+  expect(rule).toMatchObject({ refresh_enabled: true, replace_locked_copy: false, max_refresh_cycles: 2, max_regenerations_per_day: 3 });
+  const more = section.getByRole("button", { name: "Run one more refresh" });
+  await more.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.screenshot({ path: info.outputPath("refresh-review.png") });
+  await more.click();
+  const dialog = page.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  expect(extra).toBe(false);
+  await more.click();
+  await dialog.getByRole("button", { name: "Run one more refresh" }).click();
+  await expect(section.getByText(/Waiting to refresh/)).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await section.getByRole("button", { name: "Retry preparation" }).click();
+  await dialog.getByRole("button", { name: "Retry preparation" }).click();
+  await expect(section.getByText(/Waiting to refresh/)).toHaveCount(2);
+});
+
 test("auto-relist recovers from a failed load and distinguishes a saved rule from a pause", async ({ page, phone }, info) => {
   let fail = true;
   let release: () => void = () => {};

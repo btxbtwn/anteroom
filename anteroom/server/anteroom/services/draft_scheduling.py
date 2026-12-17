@@ -437,7 +437,7 @@ def _as_utc(value: Any) -> datetime | None:
         return None
 
 
-def _revision_quantity(revision: ListingRevision) -> int | None:
+def revision_quantity(revision: ListingRevision) -> int | None:
     from anteroom.services.ebay_variations import total_quantity
 
     if not isinstance(revision.listing_json, dict):
@@ -479,7 +479,7 @@ def _quantity_baseline(db: Session, conv_id: str) -> tuple[int | None, datetime 
         revision = parent
     if revision is None or not isinstance(revision.listing_json, dict):
         return None, None, False
-    qty = _revision_quantity(revision)
+    qty = revision_quantity(revision)
     effective_qty = qty if qty is not None else 1
     while (
         revision.source != "sale_quantity_sync"
@@ -489,7 +489,7 @@ def _quantity_baseline(db: Session, conv_id: str) -> tuple[int | None, datetime 
         parent = db.get(ListingRevision, revision.parent_revision_id)
         if parent is None:
             break
-        parent_qty = _revision_quantity(parent)
+        parent_qty = revision_quantity(parent)
         if (parent_qty if parent_qty is not None else 1) != effective_qty:
             break
         seen.add(revision.id)
