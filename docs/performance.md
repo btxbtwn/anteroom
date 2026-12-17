@@ -61,6 +61,41 @@ Retain our build checks and architecture constraints.
   marketplace actions as a performance shortcut. This is not a claim that
   all app features currently work offline.
 
+## Fast-feel checklist
+
+Adapted from [@vineerpasam's "Words that make AI build apps that feel
+instant"](https://x.com/vineerpasam/status/2132738956622254471) (2026-12-15).
+Use each phrase as a prompt for the affected journey; the constraints above
+and in [AGENTS.md](../AGENTS.md#engineering-principles) still apply.
+
+- **Request Waterfall — "Find request waterfalls and load them in
+  parallel."** Independent reads, remote calls and awaits on a screen or
+  handler must not run one after another. Start them together
+  (`Promise.all`/`asyncio.gather`) after releasing database sessions, and
+  keep per-call deadlines. Serialization that a marketplace, bridge or
+  protocol requires is not a waterfall to parallelize.
+- **N+1 Query — "Find N+1 queries and fetch it all at once."** Batch or join
+  related rows instead of querying once per item on lists, sheets,
+  dashboards and jobs. Add a query-count regression check around the
+  endpoint so the count cannot silently grow with the number of rows.
+- **Stale-While-Revalidate — "Use stale-while-revalidate on this page."**
+  Render cached or last-confirmed data immediately and revalidate in the
+  background instead of replacing the workspace with a spinner. Never let a
+  late response overwrite newer edits, cross seller or sign-out boundaries,
+  or mark an unconfirmed marketplace action as saved.
+- **Prefetching — "Prefetch pages when people hover a link."** Warm likely
+  next reads on hover or focus through the bounded background scheduler,
+  cancelling when the pointer leaves or navigation changes. Never prefetch
+  every possible form, another seller's data or speculative mutations.
+- **Debounce — "Debounce the search box by 300 ms."** Debounce search and
+  filter queries about 300 ms so a typed word issues one request, keep local
+  input feedback under the shared acknowledgement target, and cancel or
+  ignore superseded responses. Explicit submit actions still run immediately.
+- **p95 Latency — "Track p95 load time, not the average."** Report sample
+  counts and p50/p95 (plus errors and load) for changed journeys; an average
+  hides the slow seller, network or device that determines whether the app
+  feels instant. Small samples are observations, not tail-latency claims.
+
 ## Measure improvement and prevent regressions
 
 [AGENTS.md](../AGENTS.md#responsiveness-and-concurrent-work) owns the shared

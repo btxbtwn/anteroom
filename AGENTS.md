@@ -38,7 +38,7 @@ No other automatic publish or delist is allowed.
 
 ## Responsiveness and concurrent work
 
-- Apply [docs/performance.md](docs/performance.md) across web, Mac, iPhone, and backend; recorded measurements and gaps live in [docs/responsiveness.md](docs/responsiveness.md).
+- Apply [docs/performance.md](docs/performance.md) across web, Mac, iPhone, and backend—including its fast-feel checklist (parallel requests, batched N+1 queries, stale-while-revalidate, bounded hover prefetch, search debounce, p95 not average); recorded measurements and gaps live in [docs/responsiveness.md](docs/responsiveness.md).
 - Keep independent drafts and accounts running concurrently—no product quotas, global single-job gates, or fixed batch limits. **Exception (approved 2026-11-26):** hosted plans meter per-account monthly Smart Credits and Free-tier first-time listed items (`services/subscriptions.py`), with `PLAN_LIMITS_ENFORCED = False` by default until an explicitly approved release ships with an upgrade path (`deploy/fly/README.md`).
 - Keep operations scoped to their draft, account, and task; preserve atomic saves, stale-edit protection, cancellation, row security, and explicit marketplace confirmation.
 - Target `<100 ms` visible input acknowledgement and `<200 ms` cached navigation; verify latency and reads/writes under concurrent multi-seller load (report p50/p95, errors, and load—an idle smoke test is insufficient).

@@ -112,4 +112,11 @@ describe("local sales records", () => {
     expect(html).not.toContain("sm:w-56 sm:flex-none");
     expect(html).not.toContain("sm:w-44");
   });
+  it("keeps the last sales rows visible while a changed filter reads in the background", () => {
+    renderToStaticMarkup(<SalesLedger onOpenListing={vi.fn()} />);
+    const ledger = useQuery.mock.calls
+      .map((call) => call[0] as { queryKey: string[]; placeholderData?: unknown })
+      .find((options) => options.queryKey[0] === "sales-ledger");
+    expect(ledger?.placeholderData).toEqual(expect.any(Function));
+  });
 });

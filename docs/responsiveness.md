@@ -11,6 +11,41 @@ and accounts must overlap; long work must leave navigation, input and unrelated
 drafts usable. This is a product requirement, not a promise of infinite hardware
 capacity or zero model/network latency.
 
+## Fast-feel follow-ups, 2026-12-17
+
+Applied the six [fast-feel checklist](performance.md#fast-feel-checklist)
+items to current gaps:
+
+- **Bulk photo studio (`BulkPhotoStudioDialog.tsx`):** `readDraftPhotos` starts
+  the scheduled-drafts request and per-draft photo reads together instead of
+  awaiting schedules first, removing a serial round trip from opening the
+  review. A regression test holds the schedule response open and verifies
+  photo reads start immediately.
+- **Sales records (`SalesLedger.tsx`):** the search box debounces its server
+  filter by 300 ms, and the ledger query keeps previous rows visible while the
+  changed filter loads (`keepPreviousData`). Local input remains immediate;
+  explicit paging and exports are unchanged.
+- **Listing activity (`routes/conversations.py`):**
+  `GET /api/conversations/{id}/activity` selects job status and current step
+  in one query (no per-active-job `db.get`) and reads message count and latest
+  message id in one statement. The regression test asserts a constant query
+  count with zero or five active jobs.
+- **Promotion floors (`services/listing_promotions.py`):** `floors` batches
+  conversation, live-listing and saved-floor reads through `listings_for` and
+  one `MarketplaceOfferFloor` query; the query count no longer scales with
+  selected items. `POST /api/promotions/floors` keeps the same rows and floor
+  formatting.
+- **Inventory table hover (`useListingIntent.ts`, `InventoryTablePage.tsx`):**
+  hovering or focusing a row warms the listing's code and bounded background
+  reads with the same cancellable intent prefetch already used by the sidebar
+  and item pager.
+- **Tail latency (`benchmark-hotpaths.py`):** before/after comparison prints
+  p95 alongside p50 and its speedup, so a median win that worsens the tail is
+  visible. Response-digest parity still gates verification.
+
+These are deterministic unit and query-count checks; no production latency
+measurement is claimed here.
+
 ## Analytics cached navigation (#2485), 2026-12-16
 
 **Root cause:** `App` unmounted `AnalyticsPage` whenever another rail page
@@ -100,6 +135,7 @@ full-`listing_json` baseline; previously 947 KB / 4,207 rows / 10 queries).
 These are local shared-machine observations, not a hosted production latency
 guarantee; the SQLite and Postgres 16 correctness tests cover the filters,
 pagination, ordering, missing rows/photos and seller isolation.
+
 
 ## Slowest API hotpaths & web page responsiveness (#2798), 2026-12-07
 
