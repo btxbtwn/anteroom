@@ -384,7 +384,17 @@ def test_etsy_write_clears_pending_marker_when_canceled_during_journal(monkeypat
 
     from anteroom.services import etsy_listings, marketplace_accounts, marketplace_connections
 
-    monkeypatch.setattr(marketplace_connections, "verify_active_account", lambda _db, _m, _a: True)
+    class Conn:
+        id = "conn-1"
+        account_id = "shop-1"
+        connected_at = None
+
+    monkeypatch.setattr(marketplace_connections, "verify_connection", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        etsy_listings,
+        "_resolve_etsy_connection",
+        lambda **kwargs: (Conn(), {"accessToken": "tok", "connectedAt": "1"}),
+    )
 
     recorded: list[dict] = []
     dispatched: list[tuple] = []
@@ -403,7 +413,6 @@ def test_etsy_write_clears_pending_marker_when_canceled_during_journal(monkeypat
         dispatched.append((method, path))
         return {"listing_id": 123456}
 
-    monkeypatch.setattr(etsy_listings, "connected_shop_id", lambda: "shop-1")
     monkeypatch.setattr(marketplace_accounts, "etsy_api", fake_etsy_api)
     monkeypatch.setattr(etsy_listings, "draft_fields", lambda *_args, **_kwargs: {"title": "Tee", "taxonomy_id": ""})
     monkeypatch.setattr(etsy_listings, "_sync_photos", AsyncMock())
@@ -428,7 +437,12 @@ def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failin
 
     from anteroom.services import etsy_listings, marketplace_accounts, marketplace_connections
 
-    monkeypatch.setattr(marketplace_connections, "verify_active_account", lambda _db, _m, _a: True)
+    class Conn:
+        id = "conn-1"
+        account_id = "shop-1"
+        connected_at = None
+
+    monkeypatch.setattr(marketplace_connections, "verify_connection", lambda *args, **kwargs: True)
 
     recorded = []
     journaled = False
@@ -439,10 +453,10 @@ def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failin
         if updates.get("etsy_pending_write"):
             journaled = True
 
-    def shop():
+    def resolve(*, connection=None, connection_id=None):
         if journaled and failing_guard == "shop":
             raise ValueError("Shop disconnected")
-        return "shop-1"
+        return Conn(), {"accessToken": "tok", "connectedAt": "1"}
 
     async def active():
         if journaled and failing_guard == "active":
@@ -450,7 +464,7 @@ def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failin
         return True
 
     api = AsyncMock()
-    monkeypatch.setattr(etsy_listings, "connected_shop_id", shop)
+    monkeypatch.setattr(etsy_listings, "_resolve_etsy_connection", resolve)
     monkeypatch.setattr(marketplace_accounts, "etsy_api", api)
     monkeypatch.setattr(etsy_listings, "draft_fields", lambda *_args, **_kwargs: {"title": "Tee", "taxonomy_id": ""})
     result = asyncio.run(etsy_listings.execute("save_draft", {"title": "Tee", "price": 20}, [], {}, record, active))

@@ -23,7 +23,7 @@ from functools import partial
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from anteroom.database import SessionLocal, claim_in_worker_session, in_worker_session
@@ -464,7 +464,7 @@ def _store_refresh(
 
             try:
                 update_marketplace_accounts(mirror_legacy)
-            except Exception:  # noqa: BLE001 - connection slot already saved
+            except (RuntimeError, OSError):
                 log.debug("could not mirror refreshed tokens for %s to legacy slot", connection_id, exc_info=True)
         return bool(outcome["stored"])
 
@@ -551,7 +551,7 @@ def _mark_sign_in_required(
 
         try:
             update_marketplace_accounts(mark_legacy)
-        except Exception:  # noqa: BLE001 - best-effort mirror
+        except (RuntimeError, OSError):
             log.debug("could not mirror authError for %s to legacy slot", connection_id, exc_info=True)
         return
 
@@ -580,7 +580,7 @@ def _resolve_active_connection_slot(marketplace: str) -> tuple[str | None, dict 
     try:
         with SessionLocal() as db:
             conn = marketplace_connections.resolve_connection(db, marketplace)
-    except Exception:  # noqa: BLE001 - offline unit tests without initialized DB
+    except (SQLAlchemyError, OSError):
         return None, None
     if conn is None:
         return None, None

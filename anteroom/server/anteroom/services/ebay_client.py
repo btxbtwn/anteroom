@@ -416,18 +416,23 @@ class EbayClient:
         )
         return cls(token, seller, connection_id=conn.id, connected_at=conn.connected_at)
 
+    def _assert_current_identity(self) -> None:
+        if self.connection_id is None:
+            assert_identity(self.seller)
+        else:
+            assert_identity(
+                self.seller,
+                connection_id=self.connection_id,
+                expected_connected_at=self.connected_at,
+            )
+
     @marketplace_call("ebay")
     async def request(self, method: str, path: str, *, params: dict | None = None, body: dict | None = None,
                       app: bool = False, xml: str | None = None, call: str | None = None, upload: dict | None = None,
                       raw: bool = False, binary: bytes | Path | None = None) -> dict:
         if not path.startswith(("/sell/", "/commerce/", "/buy/", "/ws/")) or ".." in path:
             raise EbayFailure("Invalid eBay operation.", 422)
-        await asyncio.to_thread(
-            assert_identity,
-            self.seller,
-            connection_id=self.connection_id,
-            expected_connected_at=self.connected_at,
-        )
+        await asyncio.to_thread(self._assert_current_identity)
         token = self.token
         response: httpx.Response | None = None
         if app:
@@ -458,12 +463,7 @@ class EbayClient:
             response = await relay_request("POST", "/studio/ebay/research", json_body={
                 "operation": operation, "params": research_params, **regional, **({"image": body["image"]} if operation == "image" and body is not None else {}),
             })
-            await asyncio.to_thread(
-            assert_identity,
-            self.seller,
-            connection_id=self.connection_id,
-            expected_connected_at=self.connected_at,
-        )
+            await asyncio.to_thread(self._assert_current_identity)
         host = api_host(path)
 
         async def _stream_file(file_path: Path, chunk_size: int = 1024 * 1024):
@@ -512,12 +512,7 @@ class EbayClient:
                     self.token = await access_token("ebay", rejected=token)
                 else:
                     self.token = await access_token("ebay", rejected=token, connection_id=self.connection_id)
-                await asyncio.to_thread(
-            assert_identity,
-            self.seller,
-            connection_id=self.connection_id,
-            expected_connected_at=self.connected_at,
-        )
+                await asyncio.to_thread(self._assert_current_identity)
                 response = await send(self.token)
         assert response is not None
         # Never put response bodies in our own words: eBay errors can echo private
@@ -531,12 +526,7 @@ class EbayClient:
         if not response.is_success:
             raise _failure_for(response)
         try:
-            await asyncio.to_thread(
-            assert_identity,
-            self.seller,
-            connection_id=self.connection_id,
-            expected_connected_at=self.connected_at,
-        )
+            await asyncio.to_thread(self._assert_current_identity)
         except (SignInRequired, EbayFailure) as exc:
             # A successful HTTP write may already have taken effect. A changed
             # connection after its response is uncertain, never a safe failure.

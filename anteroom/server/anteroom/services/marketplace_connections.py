@@ -143,7 +143,7 @@ def load_connection_tokens(conn: MarketplaceConnection) -> dict:
         migrated = {**legacy, "connectionId": conn.id}
         try:
             keychain.set_connection_tokens(conn.id, migrated)
-        except Exception:  # noqa: BLE001 - best-effort one-time copy
+        except (RuntimeError, OSError):
             log.debug("could not copy legacy tokens into connection slot %s", conn.id, exc_info=True)
         return migrated
     return tokens if isinstance(tokens, dict) else {}

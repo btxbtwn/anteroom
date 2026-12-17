@@ -154,13 +154,13 @@ def test_older_etsy_sales_are_filled_newest_first_and_not_reread(recovery, monke
     reads = []
     original = marketplace_accounts.etsy_api
 
-    async def read(method, path, *, params=None):
+    async def read(method, path, *, params=None, **kwargs):
         if path.startswith("shops/42/receipts/"):
             assert method == "GET"
             receipt_id = path.rsplit("/", 1)[1]
             reads.append(receipt_id)
             return money_receipt(receipt_id=int(receipt_id))
-        return await original(method, path, params=params)
+        return await original(method, path, params=params, **kwargs)
 
     monkeypatch.setattr(marketplace_accounts, "etsy_api", read)
     assert asyncio.run(order_amounts.backfill("etsy", lambda: nullcontext(db), limit=1)) == 1
@@ -206,4 +206,3 @@ def test_checked_orders_wait_before_being_read_again(monkeypatch):
     assert order_amounts._due("etsy", "1") is False
     clock[0] += order_amounts.RECHECK_S
     assert order_amounts._due("etsy", "1") is True
-
