@@ -1069,9 +1069,18 @@ def effective_price_floor(rule: MarketplaceRelistRule) -> float | None:
     return floor
 
 
+def _whole_dollar_relist_price(price: float) -> float:
+    """Round a Poshmark/Mercari price down to whole dollars without raising it."""
+    return float(max(math.floor(round(price, 2) + 1e-9), 1))
+
+
 def compute_relist_price(current_price: float | None, rule: MarketplaceRelistRule) -> float | None:
     """Compute adjusted price respecting the seller's floor without ever raising the price."""
-    if current_price is None or current_price <= 0 or not rule.price_adjust_mode or not rule.price_adjust_value:
+    if current_price is None or current_price <= 0:
+        return current_price
+    if rule.marketplace in WHOLE_DOLLAR_RELIST:
+        return _compute_whole_dollar_relist_price(current_price, rule)
+    if not rule.price_adjust_mode or not rule.price_adjust_value:
         return current_price
     floor = float(rule.price_floor) if rule.price_floor is not None else 1.0
     floor = max(floor, 1.0)
@@ -1082,13 +1091,26 @@ def compute_relist_price(current_price: float | None, rule: MarketplaceRelistRul
     else:
         next_price = current_price - float(rule.price_adjust_value)
     next_price = round(min(max(next_price, floor), current_price), 2)
-    if rule.marketplace in WHOLE_DOLLAR_RELIST:
-        # Round the drop down so it is still a drop, but never under the floor.
-        whole = math.floor(next_price)
-        if whole < floor:
-            whole = math.ceil(floor)
-        return float(min(whole, current_price))
     return next_price
+
+
+def _compute_whole_dollar_relist_price(current_price: float, rule: MarketplaceRelistRule) -> float:
+    """Whole-dollar drop for Poshmark/Mercari, including legacy fractional prices at/below the floor."""
+    if not rule.price_adjust_mode or not rule.price_adjust_value:
+        return _whole_dollar_relist_price(current_price)
+    floor = max(float(rule.price_floor), 1.0) if rule.price_floor is not None else 1.0
+    if current_price < floor:
+        return _whole_dollar_relist_price(current_price)
+    if rule.price_adjust_mode == "percent":
+        next_price = current_price * (1.0 - float(rule.price_adjust_value) / 100.0)
+    else:
+        next_price = current_price - float(rule.price_adjust_value)
+    next_price = round(min(max(next_price, floor), current_price), 2)
+    # Round the drop down so it is still a drop, but never under the floor.
+    whole = math.floor(next_price)
+    if whole < floor:
+        whole = math.ceil(floor)
+    return float(min(whole, current_price))
 
 
 def is_due_for_relist(marketplace: str, listed_at: datetime | None, rule: MarketplaceRelistRule, now: datetime) -> bool:

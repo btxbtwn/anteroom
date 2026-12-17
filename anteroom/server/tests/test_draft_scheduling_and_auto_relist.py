@@ -1688,6 +1688,18 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         posh_pct.price_floor = 7.5
         self.assertEqual(auto_relist.compute_relist_price(8.0, posh_pct), 8.0)
         self.assertEqual(auto_relist.compute_relist_price(9.0, posh_pct), 8.0)
+        # A legacy fractional price at or below the floor still lands on whole dollars and never rises.
+        posh_pct.price_floor = 8.0
+        self.assertEqual(auto_relist.compute_relist_price(5.4, posh_pct), 5.0)
+        self.assertEqual(auto_relist.compute_relist_price(7.2, posh_pct), 7.0)
+        # A fractional floor is never crossed: when no whole-dollar price fits between
+        # the floor and the current price, keep the price unchanged so preflight blocks it.
+        posh_pct.price_floor = 7.2
+        self.assertEqual(auto_relist.compute_relist_price(7.5, posh_pct), 7.5)
+        self.assertEqual(auto_relist.compute_relist_price(7.2, posh_pct), 7.2)
+        self.assertEqual(auto_relist.compute_relist_price(8.5, posh_pct), 8.0)
+        posh_pct.price_adjust_mode = None
+        self.assertEqual(auto_relist.compute_relist_price(5.4, posh_pct), 5.0)
         # Mercari's form takes whole dollars too.
         mercari_pct = MarketplaceRelistRule(
             id=new_id(), marketplace="mercari", enabled=True,
@@ -1695,12 +1707,18 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         )
         self.assertEqual(auto_relist.compute_relist_price(6.0, mercari_pct), 5.0)
         self.assertEqual(auto_relist.compute_relist_price(30.0, mercari_pct), 27.0)
+        mercari_pct.price_floor = 8.0
+        self.assertEqual(auto_relist.compute_relist_price(7.2, mercari_pct), 7.0)
+        mercari_pct.price_adjust_mode = None
+        self.assertEqual(auto_relist.compute_relist_price(5.4, mercari_pct), 5.0)
         # Marketplaces that take cents keep them.
         ebay_pct = MarketplaceRelistRule(
             id=new_id(), marketplace="ebay", enabled=True,
             price_adjust_mode="percent", price_adjust_value=10.0, price_floor=None,
         )
         self.assertEqual(auto_relist.compute_relist_price(9.0, ebay_pct), 8.1)
+        ebay_pct.price_floor = 8.0
+        self.assertEqual(auto_relist.compute_relist_price(5.4, ebay_pct), 5.4)
 
         # M5: eBay GTC 30-day cycle triggers near end of cycle 1 (29d23h30m) and cycle 2 (59d23h30m), not day 31.
         ebay_rule = MarketplaceRelistRule(
@@ -1901,6 +1919,41 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(price_for(published.listing_json, "poshmark"), 11)
         # General saves the same whole-dollar price.
         self.assertEqual(published.listing_json["price"], 11)
+
+    def test_poshmark_fractional_price_below_floor_relists_on_a_whole_dollar(self):
+        from anteroom.services.seller_overrides import price_for
+
+        self._stale_poshmark_draft(general=5.4, listed_price=5.4, drop=None)
+        auto_relist.save_rule(self.db, "poshmark", {
+            "enabled": True, "min_age_days": 30, "daily_cap": 5,
+            "price_adjust_mode": "percent", "price_adjust_value": 10, "price_floor": 8.0,
+        }, confirm=True)
+        preview = auto_relist.preview_status(self.db, marketplace="poshmark")["rules"][0]["candidates"][0]
+        self.assertEqual(preview["proposed_price"], 5.0)
+        self.assertNotIn("price", [gap["field"] for gap in preview["listing_gaps"]])
+
+        outcomes, listed = self._relist()
+
+        self.assertEqual([o["status"] for o in outcomes], ["completed"])
+        published = self.db.get(ListingRevision, listed[0])
+        assert published is not None
+        self.assertEqual(price_for(published.listing_json, "poshmark"), 5.0)
+
+    def test_poshmark_fractional_floor_never_drops_below_it(self):
+        self._stale_poshmark_draft(general=7.5, listed_price=7.5, drop=None)
+        auto_relist.save_rule(self.db, "poshmark", {
+            "enabled": True, "min_age_days": 30, "daily_cap": 5,
+            "price_adjust_mode": "percent", "price_adjust_value": 10, "price_floor": 7.2,
+        }, confirm=True)
+        preview = auto_relist.preview_status(self.db, marketplace="poshmark")["rules"][0]["candidates"][0]
+        self.assertEqual(preview["proposed_price"], 7.5)
+        self.assertIn("price", [gap["field"] for gap in preview["listing_gaps"]])
+
+        outcomes, listed = self._relist()
+
+        self.assertEqual([o["status"] for o in outcomes], ["failed"])
+        self.assertIn("whole-dollar price for Poshmark", outcomes[0]["reason"])
+        self.assertEqual(listed, [])
 
     def test_relist_with_pricing_rules_keeps_the_live_price(self):
         from anteroom.services.seller_overrides import price_for
