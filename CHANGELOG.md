@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1599 — 2026-12-17
+
+- Added deployment-wide `ANTEROOM_EBAY_ENV` host switching with fail-closed validation, relay environment verification at startup, sandbox multi-account eBay connection support, and an isolated `[env.sandbox]` webhook relay configuration.
+
 ## 0.1.1598 — 2026-12-17
 
 - Discarding edits for one marketplace now keeps General and your other marketplace edits intact.

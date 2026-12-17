@@ -1,1 +1,0 @@
-- Added deployment-wide `ANTEROOM_EBAY_ENV` host switching with fail-closed validation, relay environment verification at startup, sandbox multi-account eBay connection support, and an isolated `[env.sandbox]` webhook relay configuration.
