@@ -410,6 +410,20 @@ def _delist_resolved(current_step: str | None, last_error: str | None, raw_notes
     return True
 
 
+_LISTING_JOB_STEPS = frozenset({"save_draft", "publish", "list", "update", "check"})
+_PROMOTION_JOB_STEP = "native_promote"
+
+
+def _listing_job_marketplace(current_step: str | None) -> str | None:
+    """The marketplace a direct List/Update/Check job acted on, if any."""
+    from anteroom.domain.marketplaces import DIRECT_MARKETPLACE_SET
+
+    parts = str(current_step or "").split("_", 2)
+    if len(parts) != 3 or parts[0] != "native" or parts[1] not in DIRECT_MARKETPLACE_SET:
+        return None
+    return parts[1] if parts[2] in _LISTING_JOB_STEPS else None
+
+
 def _duplicate_key(first: str, second: str) -> str:
     a, b = sorted((first, second))
     return f"duplicate:{a}:{b}"
@@ -1049,7 +1063,9 @@ def _collect_attention_items(
     # unconfirmed marketplace listing first so one failure never hides another
     # marketplace's error on the same item; then include any latest failed Job
     # not already covered by a marketplace publish-error alert, never reading
-    # listing_snapshot or historical jobs.
+    # listing_snapshot or historical jobs. Promotion jobs are not listing
+    # publishes, and a direct listing job whose listing is now live and healthy
+    # was corrected and needs no alert.
     failed_listings = (
         db.query(MarketplaceListing)
         .filter(
@@ -1120,12 +1136,35 @@ def _collect_attention_items(
         .join(Conversation, Conversation.id == ranked_jobs.c.conversation_id)
         .where(ranked_jobs.c.position == 1, ranked_jobs.c.status == "failed")
     ).all()
+    job_conv_ids = {job.conversation_id for job in failed_latest_jobs if job.conversation_id}
+    live_ok_pairs: set[tuple[str, str]] = set()
+    if job_conv_ids:
+        live_rows = db.query(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.error,
+            MarketplaceListing.error_code,
+        ).filter(
+            MarketplaceListing.conversation_id.in_(job_conv_ids),
+            MarketplaceListing.state.in_(LIVE_STATES),
+        ).all()
+        for conv_id, marketplace, error, error_code in live_rows:
+            if error and error_code not in NON_FAILURE_WARNING_CODES:
+                continue
+            live_ok_pairs.add((conv_id, marketplace))
     for job in failed_latest_jobs:
         if job.id in covered_failed_job_ids:
+            continue
+        # Share, offer, and bundle jobs are promotions, not listing publishes.
+        if job.current_step == _PROMOTION_JOB_STEP:
             continue
         conv_id = job.conversation_id
         conv = conv_by_id.get(conv_id)
         if conv is None:
+            continue
+        marketplace = _listing_job_marketplace(job.current_step)
+        if marketplace is not None and (conv_id, marketplace) in live_ok_pairs:
+            # The listing is now live and healthy; the failed attempt was corrected.
             continue
         if _delist_resolved(job.current_step, job.last_error, job.notes):
             continue
