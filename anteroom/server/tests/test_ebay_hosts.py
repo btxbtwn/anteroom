@@ -81,7 +81,7 @@ def test_verify_relay_environment_refuses_mismatch(monkeypatch):
     assert asyncio.run(ebay_hosts.verify_relay_environment(relay_url="https://relay.example")) == "sandbox"
 
 
-def test_second_ebay_connection_refused_in_production_allowed_in_sandbox(monkeypatch, tmp_path):
+def test_second_ebay_connection_refused_in_both_environments(monkeypatch, tmp_path):
     load_models()
     engine = create_engine(f"sqlite:///{tmp_path / 'ebay_env.db'}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
@@ -99,12 +99,12 @@ def test_second_ebay_connection_refused_in_production_allowed_in_sandbox(monkeyp
                     db, "ebay", {"accountId": "prod-seller-2", "label": "Seller 2", "connectedAt": 200},
                 )
 
-            # Sandbox: second distinct eBay test seller is permitted in one login.
+            # Sandbox: still refuses a second active distinct seller until per-account routing exists.
             monkeypatch.setenv("ANTEROOM_EBAY_ENV", "sandbox")
-            second = marketplace_connections.record_sign_in(
-                db, "ebay", {"accountId": "sandbox-seller-2", "label": "Sandbox 2", "connectedAt": 300},
-            )
-            assert second.status == "active"
+            with pytest.raises(marketplace_connections.DifferentSellerError):
+                marketplace_connections.record_sign_in(
+                    db, "ebay", {"accountId": "sandbox-seller-2", "label": "Sandbox 2", "connectedAt": 300},
+                )
             active_ids = {
                 row.account_id
                 for row in db.query(MarketplaceConnection).filter(
@@ -112,7 +112,7 @@ def test_second_ebay_connection_refused_in_production_allowed_in_sandbox(monkeyp
                     MarketplaceConnection.status == "active",
                 )
             }
-            assert active_ids == {"prod-seller-1", "sandbox-seller-2"}
+            assert active_ids == {"prod-seller-1"}
 
             # Etsy remains single-connection even in eBay sandbox mode.
             marketplace_connections.record_sign_in(

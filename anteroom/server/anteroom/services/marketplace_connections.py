@@ -336,17 +336,14 @@ def record_sign_in(db: Session, marketplace: str, account: dict) -> MarketplaceC
     owner = _owner(db)
     existing_active = active_connection(db, marketplace)
     if existing_active is not None and existing_active.account_id != account_id:
-        from anteroom.services import ebay_hosts
-
-        if not (marketplace == "ebay" and ebay_hosts.is_sandbox()):
-            label = existing_active.label or existing_active.account_id
-            pretty = NAMES.get(marketplace, marketplace)
-            raise DifferentSellerError(
-                f"Signed in to a different {pretty} account. Currently connected as {label}. "
-                f"Sign in as {label}, or disconnect {pretty} first.",
-                expected_account_id=existing_active.account_id,
-                actual_account_id=account_id,
-            )
+        label = existing_active.label or existing_active.account_id
+        pretty = NAMES.get(marketplace, marketplace)
+        raise DifferentSellerError(
+            f"Signed in to a different {pretty} account. Currently connected as {label}. "
+            f"Sign in as {label}, or disconnect {pretty} first.",
+            expected_account_id=existing_active.account_id,
+            actual_account_id=account_id,
+        )
     conn = connection_for_account(db, marketplace, account_id)
     now = _connected_at(account.get("connectedAt"))
     label = str(account.get("label")) if account.get("label") else None
