@@ -1,2 +1,0 @@
-- Match wholesale sourcing lots by garment type so t-shirts and blank tops use tee/top comps instead of flannels, and flag when a projection falls back to the store-wide average.
-- Extract walkthrough video keyframes for wholesale sourcing lots on hosted Anteroom so agents and sellers can visually audit lot condition and piece mix.

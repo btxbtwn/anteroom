@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1610 — 2026-12-17
+
+- Match wholesale sourcing lots by garment type so t-shirts and blank tops use tee/top comps instead of flannels, and flag when a projection falls back to the store-wide average.
+- Extract walkthrough video keyframes for wholesale sourcing lots on hosted Anteroom so agents and sellers can visually audit lot condition and piece mix.
+
 ## 0.1.1609 — 2026-12-17
 
 - Accept, decline or counter incoming buyer offers directly from the Buyer Inbox on eBay, Poshmark, Mercari and Depop, with explicit confirmation naming the item, marketplace and amount.
