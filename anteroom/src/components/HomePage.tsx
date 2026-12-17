@@ -929,7 +929,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
 
         {goals.length === 0 ? (
           <EmptyRow>
-            No goals set yet. Add a weekly, monthly, quarterly, or yearly target to track pacing here.
+            No goals set yet. Use Add goal to set a target.
           </EmptyRow>
         ) : (
           <div className="grid grid-cols-1 gap-3 @2xl/page:grid-cols-2">

@@ -21,6 +21,17 @@ describe("marketplace choice controls", () => {
   });
 
   it.each([
+    ["condition", ["New With Tags/Box", "Pre-Owned - Good"]],
+    ["size", ["S", "M", "L"]],
+    ["primaryColor", ["Black", "White"]],
+  ])("shows the empty meaning on an empty %s select instead of Search", (fieldKey, options) => {
+    const html = renderToStaticMarkup(<SearchableSelect id={fieldKey} fieldKey={fieldKey} value=""
+      options={options} onChange={() => {}} />);
+    expect(html).toContain('placeholder="Choose…"');
+    expect(html).not.toContain('placeholder="Search"');
+  });
+
+  it.each([
     { fieldKey: "condition", value: "Pre-Owned - Good", options: ["Pre-owned"] },
     { fieldKey: "depop_specifics.size", value: "M", options: ["S / 8", "M / 10", "L / 12"] },
   ])("preserves $fieldKey without a warning when a reference list omits its saved value", ({ fieldKey, value, options }) => {

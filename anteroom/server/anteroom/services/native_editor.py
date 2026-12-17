@@ -379,7 +379,7 @@ async def ebay_form(snapshot: dict, *, fresh_choices: bool = False, refresh_prom
             safe_category = category if re.fullmatch(r"[1-9][0-9]{0,14}", category) else "invalid"
             _log.error("eBay category schema load failed (category_id=%s; exception_types=%s)",
                        safe_category, _category_failure_types(exc))
-            raise NativeMarketplaceError(502, "eBay’s category fields could not be loaded. Check its connection and refresh choices.") from None
+            raise NativeMarketplaceError(502, "eBay’s category fields could not be loaded. Press Reload fields to try again.") from None
 
     details = snapshot.get("ebay_specifics") or {}
     # Read eBay's category fields and account choices concurrently.

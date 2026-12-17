@@ -1,0 +1,1 @@
+- Point the eBay form error at **Reload fields**, explain Goals once on Today, and show "Choose…" on empty Condition, Size, and Color fields instead of "Search".
