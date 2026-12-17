@@ -48,6 +48,10 @@ function rebase(saved: unknown, before: unknown, after: unknown, conflictMessage
 const saveConflictMessage = (path: string) =>
   `The field ${path || "listing"} also changed in the saved listing. Your edits are kept. Copy them before using Discard and reload.`;
 const transformConflictMessage = () => "The listing changed while this action was running. Review your edits and apply it again.";
+const DRAFT_BUSY_TIMEOUT_MS = 60_000;
+const DRAFT_BUSY_POLL_MS = 1000;
+const draftBusyTimeoutMessage = () =>
+  "A background task is still updating this listing. Your edits are kept — try again once it finishes, or discard them.";
 
 class ListingEdits {
   private state: { draft: ListingData | null; saving: boolean; error: string | null } = { draft: null, saving: false, error: null };
@@ -139,15 +143,26 @@ class ListingEdits {
         this.base = latest.listing;
         this.update({ ...this.state, draft: merged });
       }
+      let busyDeadline: number | null = null;
       while (this.state.draft) {
         const submitted = this.state.draft;
         const result = await api.listings.update(this.id, submitted, this.revisionId).catch(async error => {
           if (!(error instanceof ApiRequestError) || error.status !== 409 || error.reason !== "draft_busy") throw error;
-          // Keep typing locally until the worker releases this draft, then
-          // merge against its result without overwriting concurrent changes.
-          while ((await api.conversations.activity(this.id)).busy) {
-            await new Promise(resolve => setTimeout(resolve, 1000));
+          const firstWait = busyDeadline === null;
+          busyDeadline ??= Date.now() + DRAFT_BUSY_TIMEOUT_MS;
+          // Keep typing locally until the draft-writing worker releases this draft,
+          // bounded by an overall deadline so Retry/Discard stays reachable.
+          let waited = false;
+          while ((await api.conversations.activity(this.id)).writing) {
+            if (Date.now() >= busyDeadline) throw new Error(draftBusyTimeoutMessage());
+            waited = true;
+            await new Promise(resolve => setTimeout(resolve, DRAFT_BUSY_POLL_MS));
           }
+          if (!waited && !firstWait) {
+            if (Date.now() >= busyDeadline) throw new Error(draftBusyTimeoutMessage());
+            await new Promise(resolve => setTimeout(resolve, DRAFT_BUSY_POLL_MS));
+          }
+          if (Date.now() >= busyDeadline) throw new Error(draftBusyTimeoutMessage());
           const latest = await api.listings.get(this.id);
           const merged = rebase(latest.listing, this.base, this.state.draft, saveConflictMessage) as ListingData;
           this.revisionId = latest.current_revision_id ?? "";
@@ -156,6 +171,7 @@ class ListingEdits {
           return null;
         });
         if (!result) continue;
+        busyDeadline = null;
         this.revisionId = result.revision_id;
         this.base = result.listing;
         const pending = this.state.draft === submitted ? null : rebase(result.listing, submitted, this.state.draft) as ListingData;

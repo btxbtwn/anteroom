@@ -99,6 +99,40 @@ def test_mcp_protocol_handshake_sse_and_errors():
     assert init_latest.status_code == 200
     assert init_latest.json()["result"]["protocolVersion"] == mcp_http.LATEST_PROTOCOL_VERSION
 
+
+def test_mcp_content_type_and_session_id_validation():
+    client = TestClient(app)
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+
+    # Missing or non-JSON Content-Type is rejected with 415 and Cache-Control: no-store
+    for bad_headers in ({}, {"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}):
+        resp = client.post("/api/mcp", content=payload, headers=bad_headers)
+        assert resp.status_code == 415
+        assert resp.headers.get("cache-control") == "no-store"
+
+    # application/json with parameters (e.g., charset=utf-8) is accepted
+    ok = client.post("/api/mcp", content=payload, headers={"Content-Type": "application/json; charset=utf-8"})
+    assert ok.status_code == 200
+
+    # Valid Mcp-Session-Id is echoed back
+    valid_sid = "sess_01.AB-cd"
+    echoed = _rpc(client, "ping", extra_headers={"Mcp-Session-Id": valid_sid})
+    assert echoed.status_code == 200
+    assert echoed.headers.get("mcp-session-id") == valid_sid
+
+    # Malformed or oversized Mcp-Session-Id is never echoed back
+    for bad_sid in ("has space", "bad/slash", "a" * 129, "semi;colon", "bad:colon"):
+        resp = _rpc(client, "ping", extra_headers={"Mcp-Session-Id": bad_sid})
+        assert resp.status_code == 200
+        assert "mcp-session-id" not in resp.headers
+
+    # On initialize with a malformed Mcp-Session-Id, a fresh valid session ID is generated instead
+    init = _rpc(client, "initialize", {"clientInfo": {"name": "pytest"}}, extra_headers={"Mcp-Session-Id": "bad/id"})
+    assert init.status_code == 200
+    returned_sid = init.headers.get("mcp-session-id")
+    assert returned_sid is not None and returned_sid != "bad/id"
+    assert len(returned_sid) == 32
+
     # Ping
     ping = _rpc(client, "ping")
     assert ping.status_code == 200
@@ -1502,7 +1536,7 @@ def test_mcp_deferred_delete_survives_abnormal_completion(monkeypatch, ending):
         if ending == "timeout":
             monkeypatch.setattr(mcp_route, "_MCP_RPC_TIMEOUT_SECONDS", 0.01)
         request = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace()),
-                                  headers={}, client=None, base_url="http://127.0.0.1:4318/")
+                                  headers={"content-type": "application/json"}, client=None, base_url="http://127.0.0.1:4318/")
         call = asyncio.create_task(mcp_route.mcp_post(request))
         await asyncio.wait_for(entered.wait(), 2)
         if ending == "timeout":

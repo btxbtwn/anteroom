@@ -494,6 +494,7 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
         return {"ok": False, "error": "The marketplace returned sales Anteroom can't read. Nothing was saved."}
     unreadable = raw.get("unreadable") if type(raw.get("unreadable")) is int else 0
     more = raw.get("more") is True
+    partial = raw.get("partial") is True
     raw_parser_version = raw.get("parser_version")
     fee_parser_version = (
         raw_parser_version
@@ -512,7 +513,7 @@ async def sync(marketplace: str, *, session_factory=None) -> dict:
                 result = save_orders(db, marketplace, orders, observed, fee_parser_version=fee_parser_version)
                 if fee_parser_version is not None:
                     release_legacy_poshmark_reads(db)
-                if not more and not unreadable:
+                if not more and not unreadable and not partial:
                     result["cleared"] = clear_listing_reports(db, marketplace)
             result["matched"] = reconcile_unmatched(db, marketplace=marketplace)
             if not unreadable:

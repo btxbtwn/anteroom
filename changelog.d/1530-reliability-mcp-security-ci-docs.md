@@ -1,0 +1,5 @@
+- Keep the Mac app responsive after a sale by moving post-sale auto-delist database work off the main event loop.
+- Prevent listing edits from staying stuck at "Saving…" indefinitely when a long-running task is active, surfacing Retry and Discard instead.
+- Preserve existing listing-only sale records during partial incremental order-history syncs.
+- Require `application/json` Content-Type and validate `Mcp-Session-Id` headers on the `/api/mcp` endpoint.
+- Remove the retired "Other" US shipping option from Depop dropdown reference docs.

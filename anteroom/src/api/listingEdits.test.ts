@@ -349,3 +349,44 @@ it("checks a delayed preset against edits after reopening the listing", async ()
     expect(update).toHaveBeenCalledTimes(1);
   } finally { client.clear(); }
 });
+
+it("waits on activity.writing rather than activity.busy so a live List does not stall edits", async () => {
+  const { client, edits } = setup();
+  const update = vi.spyOn(api.listings, "update")
+    .mockRejectedValueOnce(new ApiRequestError("Draft busy", 409, false, null, "draft_busy"))
+    .mockImplementationOnce(async (_id, listing) => result("r2", listing));
+  vi.spyOn(api.conversations, "activity").mockResolvedValue({
+    busy: true, writing: false, items: ["Listing on eBay"], message_count: 0, last_message_id: null,
+  });
+  vi.spyOn(api.listings, "get").mockResolvedValue({
+    ...client.getQueryData<ListingDocument>(["listing", "item"])!,
+    current_revision_id: "r1", listing: { title: "Original", price: 10 },
+  });
+  try {
+    edits.save({ title: "Updated during List", price: 10 });
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+    expect(edits.getSnapshot()).toEqual({ draft: null, saving: false, error: null });
+  } finally { client.clear(); }
+});
+
+it("stops waiting after the draft_busy deadline and surfaces the retry/discard error state", async () => {
+  vi.useFakeTimers();
+  const { client, edits } = setup();
+  vi.spyOn(api.listings, "update")
+    .mockRejectedValue(new ApiRequestError("Draft busy", 409, false, null, "draft_busy"));
+  vi.spyOn(api.conversations, "activity").mockResolvedValue({
+    busy: true, writing: true, items: ["Generating listing"], message_count: 0, last_message_id: null,
+  });
+  try {
+    edits.save({ title: "Stuck edit", price: 10 });
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(edits.getSnapshot().saving).toBe(false);
+    expect(edits.getSnapshot().error).toBeTruthy();
+    expect(edits.getSnapshot().draft?.title).toBe("Stuck edit");
+    edits.discard();
+    expect(edits.getSnapshot()).toEqual({ draft: null, saving: false, error: null });
+  } finally {
+    vi.useRealTimers();
+    client.clear();
+  }
+});

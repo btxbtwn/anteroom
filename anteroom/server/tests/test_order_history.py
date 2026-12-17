@@ -370,3 +370,38 @@ def test_older_parser_amounts_replace_a_verified_poshmark_stamp(history_db):
         assert sale.financials["fee_parser_version"] == 1
         assert order_history.release_legacy_poshmark_reads(db) == 1
         assert order_id not in order_history.settled_orders(db, "poshmark")
+
+
+def test_partial_order_history_pass_keeps_listing_only_reports(history_db, monkeypatch):
+    with history_db() as db:
+        db.add(MarketplaceSale(
+            marketplace="depop", order_id="shop-jacket-1", line_id="shop-jacket-1", listing_id="shop-jacket-1",
+            source="marketplace", order_status="paid",
+        ))
+        db.commit()
+
+    monkeypatch.setattr(
+        "anteroom.services.service_context.current",
+        lambda: type("Ctx", (), {"seller_id": "seller", "acting_user_id": "seller"})(),
+    )
+    monkeypatch.setattr("anteroom.services.vendoo_sales_archive.ensure_archived", lambda _db: None)
+    monkeypatch.setattr("anteroom.services.cloud_sessions.has_active_session", lambda _m: False)
+    monkeypatch.setattr(order_history, "bridge_can_read", lambda _m=None: True)
+    relay = type("Relay", (), {})()
+    monkeypatch.setattr("anteroom.services.hosted_browser_relay.relay_for", lambda _seller: relay)
+
+    # An incremental (partial) pass stops early with more=False, unreadable=0: must keep listing-only reports.
+    relay.read = AsyncMock(return_value={"ok": True, "orders": [], "more": False, "unreadable": 0, "partial": True})
+    res = asyncio.run(order_history.sync("depop", session_factory=history_db))
+    assert res["ok"] is True
+    assert "cleared" not in res
+    with history_db() as db:
+        assert db.query(MarketplaceSale).filter_by(marketplace="depop", listing_id="shop-jacket-1").count() == 1
+
+    # A full pass (partial=False) with more=False and unreadable=0 clears the stale listing-only report.
+    relay.read = AsyncMock(return_value={"ok": True, "orders": [], "more": False, "unreadable": 0, "partial": False})
+    res = asyncio.run(order_history.sync("depop", session_factory=history_db))
+    assert res["ok"] is True
+    assert res["cleared"] == 1
+    with history_db() as db:
+        assert db.query(MarketplaceSale).filter_by(marketplace="depop", listing_id="shop-jacket-1").count() == 0

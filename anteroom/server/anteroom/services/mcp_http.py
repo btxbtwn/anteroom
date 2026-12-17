@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -448,6 +449,9 @@ def tool_definitions() -> list[dict[str, Any]]:
 MAX_RPC_BATCH_SIZE = 20
 
 
+_MCP_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
 def handle_rpc_payload(
     db: Session,
     payload: Any,
@@ -477,7 +481,7 @@ def handle_rpc_payload(
         protocol_version if protocol_version in SUPPORTED_PROTOCOL_VERSIONS else LATEST_PROTOCOL_VERSION
     )
     headers: dict[str, str] = {"MCP-Protocol-Version": active_version}
-    if session_id:
+    if session_id and _MCP_SESSION_ID_RE.fullmatch(session_id):
         headers["Mcp-Session-Id"] = session_id
 
     if isinstance(payload, list):

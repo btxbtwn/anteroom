@@ -378,7 +378,7 @@ async function readMarketplaceOrderHistory(marketplace, settledIds, region) {
     const { orders, more = false, unreadable = 0 } = await read(settled, !full, region);
     await recordHistoryWalk(walkKey, full, more);
     return {
-      ok: true, orders, more, unreadable,
+      ok: true, orders, more, unreadable, partial: !full,
       ...(marketplace === 'poshmark' ? { parser_version: POSHMARK_FEE_PARSER_VERSION } : {}),
     };
   } catch (error) {
