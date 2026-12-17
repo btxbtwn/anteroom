@@ -5,7 +5,7 @@ import re
 from collections.abc import Iterable
 from typing import cast
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -61,9 +61,17 @@ def unregister_device(db: Session, *, token: str) -> bool:
     normalized = normalize_device_token(token)
     if normalized is None:
         return False
+    if db.get_bind().dialect.name == "postgresql":
+        removed = db.scalar(
+            text("SELECT anteroom_private.unregister_seller_push_device(:token)"),
+            {"token": normalized},
+        )
+        db.commit()
+        return bool(removed)
     owner = getattr(db, "user_id", LOCAL_USER_ID)
     result = db.execute(delete(SellerPushDevice).where(
-        SellerPushDevice.user_id == owner, SellerPushDevice.token == normalized,
+        SellerPushDevice.token == normalized,
+        or_(SellerPushDevice.user_id == owner, SellerPushDevice.user_id == LOCAL_USER_ID),
     ))
     db.commit()
     return bool(cast(CursorResult[tuple[()]], result).rowcount)

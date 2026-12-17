@@ -289,6 +289,7 @@ ALLOWED_SELLER_SECURITY_DEFINER_FUNCS: frozenset[str] = frozenset({
     "seller_email_address",
     "seller_email_budget_used",
     "stage_account_deletion",
+    "unregister_seller_push_device",
 })
 
 ALLOWED_PUBLIC_SECURITY_DEFINER_FUNCS: frozenset[str] = frozenset({

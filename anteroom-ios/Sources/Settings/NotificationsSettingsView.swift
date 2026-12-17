@@ -57,6 +57,8 @@ struct NotificationsSettingsView: View {
         case pendingApproval = "pending_approval"
         case priceFloorHit = "price_floor_hit"
         case returnReview = "return_review"
+        case buyerOffer = "buyer_offer"
+        case buyerMessage = "buyer_message"
 
         var id: Self { self }
 
@@ -70,6 +72,8 @@ struct NotificationsSettingsView: View {
             case .pendingApproval: "Approval waiting"
             case .priceFloorHit: "Listing at offer floor"
             case .returnReview: "Return needs restock"
+            case .buyerOffer: "New buyer offer"
+            case .buyerMessage: "New buyer message"
             }
         }
     }

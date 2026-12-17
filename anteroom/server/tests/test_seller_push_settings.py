@@ -58,7 +58,9 @@ def test_push_settings_default_to_off_and_validate_kinds(client, signing_keys, m
             "sending_available": False,
         }
 
-        opted_in = {"enabled": True, "kinds": {"item_sold": True, "return_review": True}}
+        opted_in = {"enabled": True, "kinds": {
+            "item_sold": True, "return_review": True, "buyer_offer": True, "buyer_message": True,
+        }}
         response = client.put(path, headers=headers, json=opted_in)
         assert response.status_code == 200, response.text
         saved = client.get(path, headers=headers).json()["preferences"]
@@ -122,6 +124,34 @@ def test_device_registration_is_seller_scoped_and_never_returns_tokens(client, s
         assert response.status_code == 200, response.text
         assert response.json() == {"registered": False, "device_count": 2, "removed": True}
         assert client.request("DELETE", path, headers=headers, json={"token": TOKEN}).json()["removed"] is False
+        # A stale registration left by a signed-out seller is removed when the
+        # next signed-in account on this phone cleans up the same device token.
+        with Session(engine) as db:
+            db.add(SellerPushDevice(
+                user_id="00000000-0000-0000-0000-000000000000", token="aa" * 32, platform="ios",
+                created_at=datetime.now(UTC), last_seen_at=datetime.now(UTC),
+            ))
+            db.commit()
+        stale = client.request("DELETE", path, headers=headers, json={"token": "aa" * 32})
+        assert stale.status_code == 200, stale.text
+        assert stale.json()["removed"] is True
+        with Session(engine) as db:
+            db.add(SellerPushDevice(
+                user_id="22222222-2222-4222-8222-222222222222", token="bb" * 32, platform="ios",
+                created_at=datetime.now(UTC), last_seen_at=datetime.now(UTC),
+            ))
+            db.commit()
+        other_seller = client.request("DELETE", path, headers=headers, json={"token": "bb" * 32})
+        assert other_seller.status_code == 200, other_seller.text
+        assert other_seller.json()["removed"] is False
+        with Session(engine) as db:
+            assert db.scalar(select(SellerPushDevice.user_id).where(
+                SellerPushDevice.token == "bb" * 32)) == "22222222-2222-4222-8222-222222222222"
+        claimed = client.post(path, headers=headers, json={"token": "bb" * 32})
+        assert claimed.status_code == 200, claimed.text
+        with Session(engine) as db:
+            assert db.scalar(select(SellerPushDevice.user_id).where(
+                SellerPushDevice.token == "bb" * 32)) == USER_ID
         with Session(engine) as db:
             assert TOKEN not in set(db.scalars(select(SellerPushDevice.token)))
     finally:

@@ -11,11 +11,14 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
+from anteroom.models.buyer_inbox import BuyerInboxMessage, BuyerInboxThread
 from anteroom.models.conversation import Conversation, utcnow
+from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
+from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
 from anteroom.models.push_notification import SellerPushDelivery, SellerPushPreference
-from anteroom.services import home_dashboard, inventory_analytics
+from anteroom.services import home_dashboard, marketplace_delist
 from anteroom.services.apns_sender import APNsSender, PushMessage, PushSendResult
 from anteroom.services.hosted_context import for_seller
 from anteroom.services.push_preferences import (
@@ -46,9 +49,13 @@ ATTENTION_COPY = {
     "return_review": ("Return needs restock", "Record the return and choose whether to relist."),
 }
 PRICE_FLOOR_COPY = ("Listing at offer floor", "An active listing is priced at or below your saved offer floor.")
+BUYER_COPY = {
+    "buyer_offer": ("New buyer offer", "Open Anteroom to review the offer."),
+    "buyer_message": ("New buyer message", "Open Anteroom to read and reply."),
+}
 ATTENTION_KINDS = frozenset(ATTENTION_COPY)
 CLEARABLE_KINDS = frozenset((*ATTENTION_COPY, "price_floor_hit"))
-SAFE_VIEWS = frozenset(("listings", "automations", "settings", "today"))
+SAFE_VIEWS = frozenset(("listings", "automations", "settings", "today", "inbox"))
 
 
 @dataclass(frozen=True)
@@ -87,12 +94,14 @@ def _target(
     conversation_id: str | None = None,
     settings_section: str | None = None,
     approval_id: str | None = None,
+    thread_id: str | None = None,
 ) -> tuple[tuple[str, str], ...]:
     pairs: list[tuple[str, str]] = [("view", view if view in SAFE_VIEWS else "today")]
     for key, value in (
         ("conversation_id", conversation_id),
         ("settings_section", settings_section),
         ("approval_id", approval_id),
+        ("thread_id", thread_id),
     ):
         if value:
             pairs.append((key, str(value)))
@@ -219,28 +228,76 @@ def _cents(raw: object) -> int:
 
 
 def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[tuple[str, str]]]:
-    floors = list(db.execute(select(
-        MarketplaceOfferFloor.conversation_id, MarketplaceOfferFloor.floor_cents,
-    ).where(
+    floors = list(db.scalars(select(MarketplaceOfferFloor).where(
         MarketplaceOfferFloor.user_id == owner,
         MarketplaceOfferFloor.conversation_id.isnot(None),
-    )).all())
+    )))
     if not floors:
         return [], set()
-    inputs = inventory_analytics.read_analytics_inputs(db)
-    rows = {
-        row.conversation_id: row
-        for row in inventory_analytics.rows_from_inputs(inputs)
-        if row.status == "active" and row.stock
+    conv_ids = {str(floor.conversation_id) for floor in floors}
+    conversations = {
+        conv.id: conv for conv in db.scalars(select(Conversation).where(
+            Conversation.user_id == owner, Conversation.id.in_(conv_ids),
+        ))
     }
-    hits: dict[str, int] = {}
-    for conv_id, floor_cents in floors:
-        if conv_id is None:
+    if not conversations:
+        return [], set()
+    known = marketplace_delist.listings_for(db, list(conversations.values()))
+    revisions = {
+        str(conv_id): listing_json
+        for conv_id, listing_json in db.execute(select(
+            Listing.conversation_id, ListingRevision.listing_json,
+        ).join(ListingRevision, (ListingRevision.id == Listing.current_revision_id)
+                             & (ListingRevision.conversation_id == Listing.conversation_id)).join(
+            Conversation, Conversation.id == Listing.conversation_id,
+        ).where(
+            Conversation.user_id == owner, Listing.conversation_id.in_(conv_ids),
+        )).all()
+        if isinstance(listing_json, dict)
+    }
+    live_rows = db.execute(select(
+        MarketplaceListing.marketplace, MarketplaceListing.conversation_id,
+        MarketplaceListing.listing_id, MarketplaceListing.listed_price, MarketplaceListing.state,
+    ).where(
+            MarketplaceListing.user_id == owner,
+            MarketplaceListing.conversation_id.in_(conv_ids),
+    )).all()
+    live_prices: dict[tuple[str, str, str], float | None] = {}
+    native_live: dict[tuple[str, str], tuple[str, float | None]] = {}
+    for marketplace, conv_id, listing_id, listed_price, state in live_rows:
+        if not listing_id or state not in ("published", "pending_review", "live"):
             continue
-        conv_id = str(conv_id)
-        row = rows.get(conv_id)
-        if row is not None and floor_cents >= _cents(row.price):
-            hits[conv_id] = max(hits.get(conv_id, floor_cents), floor_cents)
+        key = (str(marketplace), str(conv_id), str(listing_id))
+        live_prices[key] = listed_price
+        native_live.setdefault((str(marketplace), str(conv_id)), (str(listing_id), listed_price))
+    from anteroom.services.listing_promotions import live_entry
+    from anteroom.services.seller_overrides import price_for
+
+    hits: dict[str, int] = {}
+    titles: dict[str, str] = {}
+    for floor in floors:
+        conv_id = str(floor.conversation_id)
+        conv = conversations.get(conv_id)
+        if conv is None or conv.status == "sold":
+            continue
+        entry = (known.get(conv_id) or {}).get(floor.marketplace)
+        if entry is not None:
+            listing_id, _reason = live_entry(entry, floor.marketplace)
+        else:
+            native = native_live.get((floor.marketplace, conv_id))
+            listing_id = native[0] if native is not None else None
+        if not listing_id or listing_id != str(floor.listing_id):
+            continue
+        listed_price = live_prices.get((floor.marketplace, conv_id, listing_id))
+        price = listed_price if listed_price is not None else price_for(
+            revisions.get(conv_id), floor.marketplace, rules=None,
+        )
+        price_cents = _cents(price)
+        if price_cents <= 0:
+            continue
+        if floor.floor_cents >= price_cents:
+            hits[conv_id] = max(hits.get(conv_id, floor.floor_cents), floor.floor_cents)
+            titles[conv_id] = (conv.title or "Untitled listing").strip() or "Untitled listing"
     active = {("price_floor_hit", f"price-floor:{conv_id}") for conv_id in hits}
     if not active:
         return [], set()
@@ -254,7 +311,7 @@ def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[t
         key = f"price-floor:{conv_id}"
         if key in known:
             continue
-        title = (rows[conv_id].title or "Untitled listing").strip() or "Untitled listing"
+        title = titles.get(conv_id, "Untitled listing")
         alerts.append(PushAlert(
             "price_floor_hit",
             key,
@@ -263,6 +320,54 @@ def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[t
             _target(view="listings", conversation_id=conv_id),
         ))
     return alerts, active
+
+
+def _buyer_alerts(
+    db: Session, owner: str, kinds: set[str], started_at: datetime, now: datetime,
+) -> list[PushAlert]:
+    if not kinds:
+        return []
+    since = max(started_at, now - timedelta(days=2))
+    delivered = select(SellerPushDelivery.id).where(
+        SellerPushDelivery.user_id == owner,
+        SellerPushDelivery.kind.in_(kinds),
+        SellerPushDelivery.dedup_key == BuyerInboxMessage.id,
+        SellerPushDelivery.cleared_at.is_(None),
+    ).exists()
+    rows = db.execute(select(BuyerInboxMessage, BuyerInboxThread).join(
+        BuyerInboxThread,
+        (BuyerInboxThread.id == BuyerInboxMessage.thread_id)
+        & (BuyerInboxThread.user_id == BuyerInboxMessage.user_id),
+    ).where(
+        BuyerInboxMessage.user_id == owner,
+        BuyerInboxMessage.direction == "buyer",
+        BuyerInboxMessage.unread.is_(True),
+        BuyerInboxMessage.created_at >= since,
+        ~delivered,
+    ).order_by(BuyerInboxMessage.created_at, BuyerInboxMessage.id).limit(50)).all()
+    conversation_ids = {str(thread.conversation_id) for _message, thread in rows if thread.conversation_id}
+    titles = {
+        str(conv_id): (title or "Untitled listing").strip() or "Untitled listing"
+        for conv_id, title in db.execute(select(Conversation.id, Conversation.title).where(
+            Conversation.user_id == owner, Conversation.id.in_(conversation_ids),
+        )).all()
+    } if conversation_ids else {}
+    alerts = []
+    for message, thread in rows:
+        kind = "buyer_offer" if message.kind == "offer" else "buyer_message"
+        if kind not in kinds:
+            continue
+        title = titles.get(str(thread.conversation_id)) if thread.conversation_id else None
+        title = title or (thread.listing_title or "your item").strip() or "your item"
+        copy = BUYER_COPY[kind]
+        alerts.append(PushAlert(
+            kind,
+            message.id,
+            copy[0],
+            f"{title} — {copy[1]}",
+            _target(view="inbox", conversation_id=thread.conversation_id, thread_id=thread.id),
+        ))
+    return alerts
 
 
 def _clear_resolved(
@@ -311,12 +416,15 @@ def _collect(db: Session, owner: str, now: datetime) -> SellerPushCheck | None:
     sales = _sale_alerts(db, owner, now, row.sales_started_at) if (
         "item_sold" in active_modes and row.sales_started_at is not None
     ) else []
+    buyer_alerts = _buyer_alerts(
+        db, owner, active_modes & {"buyer_offer", "buyer_message"}, revision, now,
+    )
     _clear_resolved(db, owner, attention_active | price_active, now)
     db.commit()
     return SellerPushCheck(
         values,
         revision,
-        tuple([*sales, *attention_alerts, *price_alerts]),
+        tuple([*sales, *attention_alerts, *price_alerts, *buyer_alerts]),
     )
 
 

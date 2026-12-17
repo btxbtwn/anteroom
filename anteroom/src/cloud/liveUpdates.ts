@@ -49,6 +49,7 @@ export const TOPIC_QUERY_KEYS: Record<string, readonly string[]> = {
   promotions: [
     "promotion-automations", "promotions", "promotion-floors", "offer-analytics", "offer-log", "home",
   ],
+  inbox: ["buyer-inbox"],
 };
 
 export function queryKeyMatchesTopic(topic: string, queryKey: QueryKey): boolean {

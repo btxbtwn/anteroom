@@ -1,0 +1,6 @@
+- See buyer messages and incoming offers from your connected marketplaces in one seller-scoped Buyer Inbox, grouped by item with unread counts, offer floor and estimated fees/profit, and a link to the listing.
+- Reply to buyers from the inbox with optional quick replies or an AI draft grounded in listing facts and seller notes. Every reply needs confirmation, is journaled before sending, and is never retried automatically.
+- Buyer names, messages and offers stay seller-scoped and never appear in logs, analytics, exports or MCP responses.
+- iPhone push alerts tell you about new buyer offers and messages without including buyer names, message text or offer amounts.
+- Signing out with an expired session no longer counts an unconfirmed push-device cleanup as done; the next signed-in account on that phone removes the stale registration.
+- Listing-at-offer-floor push alerts compare each saved floor with its matching live marketplace listing and that marketplace's own price.

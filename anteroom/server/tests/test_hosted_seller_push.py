@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from anteroom.database import Base, load_models
+from anteroom.models.buyer_inbox import BuyerInboxMessage, BuyerInboxThread
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import MarketplaceListing
@@ -260,6 +261,106 @@ def test_price_floor_hit_alerts_once_and_clears_when_price_rises(push_db):
         }, "test", commit=True)
     calls, _ = _send(push_db, [NOW + timedelta(minutes=9)], sender)
     assert len(calls) == 2
+
+
+def test_price_floor_matches_the_current_marketplace_listing_and_price(push_db):
+    _device(push_db)
+    _set_preferences(push_db, enabled=True, kinds={"price_floor_hit": True})
+    with push_db() as db:
+        db.add(Conversation(id="floor-item", user_id=OWNER, title="Floor coat", status="active"))
+        db.flush()
+        listing_persistence.save_revision(db, "floor-item", {
+            "title": "Floor coat", "price": 100, "quantity": 1,
+            "poshmark_specifics": {"poshmarkPrice": 40},
+            "seller_fields": ["poshmark_specifics.poshmarkPrice"],
+        }, "test", commit=False)
+        db.add(MarketplaceListing(
+            id="ml-poshmark", user_id=OWNER, conversation_id="floor-item", marketplace="poshmark",
+            state="published", listing_id="a" * 24, listed_price=40,
+        ))
+        # A saved floor for a listing that is no longer live on eBay must not alert
+        # just because the shared revision price is at or below it.
+        db.add(MarketplaceOfferFloor(
+            user_id=OWNER, marketplace="ebay", listing_id="123456789012",
+            conversation_id="floor-item", floor_cents=12000, updated_at=NOW,
+        ))
+        db.add(MarketplaceOfferFloor(
+            user_id=OWNER, marketplace="poshmark", listing_id="a" * 24,
+            conversation_id="floor-item", floor_cents=4500, updated_at=NOW,
+        ))
+        db.commit()
+    sender = FakeSender()
+    calls, deliveries = _send(push_db, [NOW], sender)
+    # The Poshmark price is $40, so the $45 floor is hit even though the shared
+    # revision price is $100; the delisted eBay $120 floor is ignored.
+    assert len(calls) == 1
+    assert calls[0].message.kind == "price_floor_hit"
+    assert [row.dedup_key for row in deliveries] == ["price-floor:floor-item"]
+
+    with push_db() as db:
+        listing = db.get(MarketplaceListing, "ml-poshmark")
+        assert listing is not None
+        listing.listed_price = 50
+        db.commit()
+    _send(push_db, [NOW + timedelta(minutes=3)], sender)
+    with push_db() as db:
+        assert db.scalar(select(SellerPushDelivery.cleared_at)) is not None
+
+
+def test_buyer_offer_and_message_alerts_keep_buyer_pii_out_of_push(push_db):
+    _device(push_db)
+    _set_preferences(push_db, enabled=True, kinds={"buyer_offer": True, "buyer_message": True})
+    with push_db() as db:
+        db.add(Conversation(id="inbox-item", user_id=OWNER, title="Wool coat", status="active"))
+        db.flush()
+        db.add(BuyerInboxThread(
+            id="thread-1", user_id=OWNER, marketplace="poshmark", external_thread_id="external-1",
+            conversation_id="inbox-item", listing_title="Wool coat", buyer_name="Private Buyer",
+            unread_count=4, last_activity_at=NOW,
+        ))
+        db.flush()
+        db.add_all([
+            BuyerInboxMessage(
+                id="msg-offer", user_id=OWNER, thread_id="thread-1", external_message_id="ext-offer",
+                direction="buyer", kind="offer", body="secret offer note", offer_amount_cents=2000,
+                currency="USD", unread=True, created_at=NOW - timedelta(minutes=5),
+            ),
+            BuyerInboxMessage(
+                id="msg-question", user_id=OWNER, thread_id="thread-1", external_message_id="ext-question",
+                direction="buyer", kind="message", body="private buyer question", unread=True,
+                created_at=NOW - timedelta(minutes=4),
+            ),
+            BuyerInboxMessage(
+                id="msg-read", user_id=OWNER, thread_id="thread-1", external_message_id="ext-read",
+                direction="buyer", kind="message", body="already read", unread=False,
+                created_at=NOW - timedelta(minutes=3),
+            ),
+            BuyerInboxMessage(
+                id="msg-seller", user_id=OWNER, thread_id="thread-1", external_message_id="ext-seller",
+                direction="seller", kind="message", body="our reply", unread=True,
+                created_at=NOW - timedelta(minutes=2),
+            ),
+            BuyerInboxMessage(
+                id="msg-old", user_id=OWNER, thread_id="thread-1", external_message_id="ext-old",
+                direction="buyer", kind="message", body="old question", unread=True,
+                created_at=NOW - timedelta(days=3),
+            ),
+        ])
+        db.commit()
+    sender = FakeSender()
+    calls, deliveries = _send(push_db, [NOW, NOW + timedelta(minutes=3)], sender)
+    assert sorted(call.message.kind for call in calls) == ["buyer_message", "buyer_offer"]
+    assert sorted(row.dedup_key for row in deliveries) == ["msg-offer", "msg-question"]
+    for call in calls:
+        message = call.message
+        assert message.title in ("New buyer offer", "New buyer message")
+        assert "Wool coat" in message.body
+        serialized = f"{message.title} {message.body} {message.payload()}"
+        for secret in ("Private Buyer", "secret offer note", "private buyer question", "2000"):
+            assert secret not in serialized
+        assert message.target == {
+            "view": "inbox", "conversation_id": "inbox-item", "thread_id": "thread-1",
+        }
 
 
 def test_invalid_tokens_are_removed_once_and_failed_delivery_is_not_retried(push_db, monkeypatch):

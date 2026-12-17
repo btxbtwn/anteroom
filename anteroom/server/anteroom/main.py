@@ -36,6 +36,7 @@ from anteroom.routes import errors as errors_route
 from anteroom.routes import listing_videos
 from anteroom.routes import home as home_route
 from anteroom.routes import mcp as mcp_route
+from anteroom.routes import buyer_inbox as buyer_inbox_route
 
 
 @asynccontextmanager
@@ -320,6 +321,7 @@ app.include_router(changelog.router)
 app.include_router(desktop.router)
 app.include_router(error_reports_router)
 app.include_router(home_route.router)
+app.include_router(buyer_inbox_route.router)
 app.include_router(mcp_route.router)
 
 dist_dir = frontend_dist_dir()

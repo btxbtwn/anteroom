@@ -805,6 +805,18 @@ def _run_cloud_promotions_idle(ctx: IdleContext) -> None:
     )
 
 
+def _run_cloud_buyer_inbox_idle(ctx: IdleContext) -> None:
+    from anteroom.services import hosted_buyer_inbox
+
+    asyncio.run(hosted_buyer_inbox.check_cloud_sellers(ctx.engine))
+
+
+def _run_chrome_buyer_inbox_idle(_ctx: IdleContext) -> None:
+    from anteroom.services import hosted_buyer_inbox
+
+    asyncio.run(hosted_buyer_inbox.check_ready_sellers())
+
+
 def _run_chrome_sales_idle(_ctx: IdleContext) -> None:
     from anteroom.services import hosted_sale_checks
 
@@ -892,8 +904,10 @@ COVERED_SCHEDULERS: dict[str, Callable[[IdleContext], None]] = {
     "anteroom-plaid": _run_plaid_idle,
     "anteroom-cloud-sales": _run_cloud_sales_idle,
     "anteroom-cloud-promotions": _run_cloud_promotions_idle,
+    "anteroom-cloud-buyer-inbox": _run_cloud_buyer_inbox_idle,
     "anteroom-chrome-sales": _run_chrome_sales_idle,
     "anteroom-promotions": _run_chrome_promotions_idle,
+    "anteroom-buyer-inbox": _run_chrome_buyer_inbox_idle,
     "anteroom-drafts": _run_drafts_idle,
     "anteroom-handoff": _run_handoff_idle,
     "anteroom-invariant-auditor": _run_invariant_auditor_idle,
@@ -1056,6 +1070,8 @@ def test_full_idle_cycle_stays_within_egress_budget(cloud, signing_keys, monkeyp
         if command["type"] == "marketplace.sales_history":
             settled = set(command.get("payload", {}).get("settled") or ())
             return {"ok": True, "orders": [o for o in steady_orders if o["order_id"] not in settled]}
+        if command["type"] == "marketplace.buyer_inbox":
+            return {"ok": True, "threads": []}
         raise AssertionError(f"Unexpected cloud marketplace command during idle cycle: {command}")
 
     async def fake_relay_request(_method, _path, **_kwargs):
@@ -1136,6 +1152,7 @@ def test_full_idle_cycle_stays_within_egress_budget(cloud, signing_keys, monkeyp
     for active_phase in (
         "scheduler:anteroom-cloud-sales",
         "scheduler:anteroom-cloud-promotions",
+        "scheduler:anteroom-cloud-buyer-inbox",
         "scheduler:anteroom-handoff",
     ):
         assert guard.phase_stats[active_phase].queries > 0, f"{active_phase} ran 0 queries"

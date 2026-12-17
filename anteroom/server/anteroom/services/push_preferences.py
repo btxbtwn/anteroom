@@ -22,6 +22,8 @@ PushAlertKind = Literal[
     "pending_approval",
     "price_floor_hit",
     "return_review",
+    "buyer_offer",
+    "buyer_message",
 ]
 
 

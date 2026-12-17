@@ -141,21 +141,24 @@ final class PushNotificationManager {
         tokenTask?.cancel()
         tokenTask = nil
         if let token = storedToken {
-            var status: Int?
             if let api {
+                var status: Int?
+                var confirmed = false
                 do {
-                    _ = try await api.unregisterPushDevice(token: token)
+                    confirmed = try await removeTokenForServer(token, api: api)
                 } catch let error as APIError {
                     status = error.status
                 } catch {
                     status = 0
                 }
-            }
-            guard PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: status) else {
-                lastError = "Could not remove this iPhone from push notifications. Check your connection, then sign out again."
-                return false
+                guard confirmed || (status != nil && PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: status)) else {
+                    UIApplication.shared.unregisterForRemoteNotifications()
+                    lastError = "Could not remove this iPhone from push notifications. Check your connection, then sign out again."
+                    return false
+                }
             }
         }
+        UIApplication.shared.unregisterForRemoteNotifications()
         UserDefaults.standard.removeObject(forKey: Self.tokenKey)
         serverEnabled = false
         registeredDeviceCount = 0
@@ -168,11 +171,15 @@ final class PushNotificationManager {
         guard let token = storedToken else { return true }
         if let api {
             do {
-                let result = try await api.unregisterPushDevice(token: token)
-                registeredDeviceCount = result.deviceCount
+                guard try await removeTokenForServer(token, api: api) else {
+                    lastError = "Could not remove this iPhone from push notifications."
+                    return false
+                }
+                UIApplication.shared.unregisterForRemoteNotifications()
                 UserDefaults.standard.removeObject(forKey: Self.tokenKey)
                 return true
             } catch let error as APIError where PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: error.status) {
+                UIApplication.shared.unregisterForRemoteNotifications()
                 UserDefaults.standard.removeObject(forKey: Self.tokenKey)
                 return true
             } catch {
@@ -180,7 +187,21 @@ final class PushNotificationManager {
                 return false
             }
         }
+        UIApplication.shared.unregisterForRemoteNotifications()
         UserDefaults.standard.removeObject(forKey: Self.tokenKey)
         return true
+    }
+
+    /// Confirms server-side removal. A stale token from an earlier signed-out
+    /// account on this phone is first claimed for the current seller (the same
+    /// ownership takeover registration uses) and then removed.
+    private func removeTokenForServer(_ token: String, api: AnteroomAPI) async throws -> Bool {
+        let result = try await api.unregisterPushDevice(token: token)
+        registeredDeviceCount = result.deviceCount
+        if result.removed { return true }
+        _ = try await api.registerPushDevice(token: token)
+        let confirmed = try await api.unregisterPushDevice(token: token)
+        registeredDeviceCount = confirmed.deviceCount
+        return confirmed.removed
     }
 }

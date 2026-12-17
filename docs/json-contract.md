@@ -74,6 +74,8 @@ hosted API to Anteroom Bridge (`services/hosted_browser_relay.py`,
 | `marketplace.connect` | `marketplace.sessions` | `null` | `marketplace`, one of depop, poshmark, mercari | `{ok, signed_in, state, expires_at, label, expiring}` or `{ok: false, error}` |
 | `marketplace.import.page` | `marketplace.import` | `null` | `marketplace`, one of poshmark, mercari, depop; optional `cursor` (≤300) | `{ok, rows, next_cursor}` or `{ok: false, error, error_code}` |
 | `marketplace.import.listing` | `marketplace.import` | `null` | `marketplace`, as above; `listing_id` (lowercase letters, digits and dashes, ≤201) | `{ok, listing}` or `{ok: false, error, error_code}` |
+| `marketplace.buyer_inbox` | `marketplace.buyer_inbox` | `null` | `marketplace` (poshmark, mercari, depop, etsy); optional `seller_region` (`CA` for Poshmark) | `{ok, threads}` or `{ok: false, error_code}` |
+| `marketplace.buyer_inbox.reply` | `marketplace.buyer_inbox` | a reply job | `marketplace`, `action: "buyer_inbox_reply"`, `listing_id`, `thread_id`, `message` (≤4,000), `confirm: true`, `client_request_id`; optional Poshmark CA `seller_region` | `{ok}` or `{ok: false, error_code}` |
 
 A read's `error_code` is one of `signed_out`, `challenge`, `rate_limited`,
 `schema_drift` or `network`; the marketplace's own words stay in Chrome.
@@ -91,6 +93,11 @@ share and offer; Mercari and Depop permit offer only.
 | `marketplace.like_events` | `marketplace`: poshmark or depop | Reads bounded recent likes |
 | `marketplace.promotion_result` | `action_id` | Reads the Bridge's stored result; never retries |
 | `marketplace.promote` | `marketplace`, `action`, `listing_id`, `action_id`, `confirm: true`, positive integer `price_cents`, nullable `offer_price_cents`, `floor_cents`, `shipping_discount_id`; shares may include `gap_ms` (4,000–30,000) | Sends one reviewed share or offer, journaled before the write |
+
+Buyer inbox reads return buyer names, messages and offers to the server only;
+the Bridge returns fixed error codes and never marketplace response text.
+Replies require `confirm: true`, are journaled by the server before the one
+send, and are never retried automatically. A lost reply stays unconfirmed.
 
 Offers require positive integer offer and floor amounts, with offer at least
 the floor. Shares require both amounts to be null. Shipping choices are null

@@ -128,6 +128,128 @@ export interface Border {
   color?: string;
 }
 
+export interface BuyerInboxDraftInput {
+  tone?: string;
+}
+
+export interface BuyerInboxDraftResult {
+  draft: string;
+}
+
+export interface BuyerInboxList {
+  sources: BuyerInboxSource[];
+  threads: BuyerInboxThreadSummary[];
+  unread_total: number;
+}
+
+export interface BuyerInboxListing {
+  conversation_id?: string | null;
+  listing_id?: string | null;
+  title: string;
+  price_cents?: number | null;
+  cost_cents?: number | null;
+  floor_cents?: number | null;
+  notes?: string;
+}
+
+export interface BuyerInboxMessage {
+  id: string;
+  external_message_id: string;
+  direction: string;
+  kind: string;
+  body?: string | null;
+  offer_amount_cents?: number | null;
+  currency?: string | null;
+  unread?: boolean;
+  created_at: string;
+  offer?: BuyerInboxOffer | null;
+}
+
+export interface BuyerInboxOffer {
+  listing_price_cents?: number | null;
+  offer_amount_cents: number;
+  floor_cents?: number | null;
+  cost_cents?: number | null;
+  estimated_fees_cents: number;
+  estimated_net_cents: number;
+  estimated_profit_cents?: number | null;
+  below_floor?: boolean;
+  currency?: string;
+}
+
+export interface BuyerInboxReply {
+  id: string;
+  client_request_id: string;
+  body: string;
+  status: string;
+  error_class?: string | null;
+  external_message_id?: string | null;
+  created_at: string;
+  sent_at?: string | null;
+}
+
+export interface BuyerInboxReplyInput {
+  message: string;
+  client_request_id: string;
+  confirm?: boolean;
+}
+
+export interface BuyerInboxReplyResult {
+  id: string;
+  status: string;
+  error_class?: string | null;
+  external_message_id?: string | null;
+  sent?: boolean;
+}
+
+export interface BuyerInboxSource {
+  marketplace: string;
+  state: string;
+  error_code?: string | null;
+  last_success_at?: string | null;
+  last_attempt_at?: string | null;
+}
+
+export interface BuyerInboxSyncResult {
+  marketplace: string;
+  ok: boolean;
+  threads?: number;
+  messages?: number;
+  state?: string | null;
+  error_code?: string | null;
+}
+
+export interface BuyerInboxThreadDetail {
+  thread: BuyerInboxThreadInfo;
+  messages: BuyerInboxMessage[];
+  replies: BuyerInboxReply[];
+  listing: BuyerInboxListing;
+}
+
+export interface BuyerInboxThreadInfo {
+  id: string;
+  marketplace: string;
+  buyer?: string | null;
+  conversation_id?: string | null;
+  listing_id?: string | null;
+  listing_title?: string | null;
+  unread_count?: number;
+  last_activity_at?: string | null;
+}
+
+export interface BuyerInboxThreadSummary {
+  id: string;
+  marketplace: string;
+  buyer?: string | null;
+  conversation_id?: string | null;
+  listing_id?: string | null;
+  listing_title?: string | null;
+  unread_count?: number;
+  last_activity_at?: string | null;
+  latest_message?: BuyerInboxMessage | null;
+  latest_offer?: BuyerInboxOffer | null;
+}
+
 export interface ConnectionStatus {
   id: string;
   institution_name: string;

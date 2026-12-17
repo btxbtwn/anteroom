@@ -50,9 +50,10 @@ enum PushNotificationPolicy {
         return PushDeviceToken.normalized(token ?? "") != nil
     }
 
-    /// A cleanup request counts as removed when the server confirmed it, the
-    /// device was already gone, or the seller's session is no longer valid.
+    /// A cleanup request counts as removed only when the server confirmed it or
+    /// the device was already gone. An expired session cannot confirm removal,
+    /// so the local token stays for the next signed-in cleanup attempt.
     static func tokenCleanupSucceeded(errorStatus: Int?) -> Bool {
-        errorStatus == nil || errorStatus == 401 || errorStatus == 404
+        errorStatus == nil || errorStatus == 404
     }
 }
