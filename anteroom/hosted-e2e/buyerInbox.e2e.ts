@@ -62,7 +62,8 @@ const detail = {
     offer: {
       listing_price_cents: 5000, offer_amount_cents: 2000, floor_cents: 2500, cost_cents: 1000,
       estimated_fees_cents: 400, estimated_net_cents: 1600, estimated_profit_cents: 600,
-      below_floor: true, currency: "USD",
+      below_floor: true, currency: "USD", can_accept: true, can_decline: true, can_counter: true,
+      counter_min_cents: 2500, counter_max_cents: 5000, action_note: null,
     },
   }],
   replies: [],
@@ -128,6 +129,9 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByText("Is this still available?")).toBeVisible();
       await expect(page.getByText("$20.00").first()).toBeVisible();
       await expect(page.getByText("Estimated profit")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Decline", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Counter", exact: true })).toBeVisible();
       await shot("buyer-inbox-thread");
 
       await page.getByRole("button", { name: /^Thanks for your interest!/ }).click();

@@ -64,6 +64,7 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "buyer_inbox_threads": "inbox",
     "buyer_inbox_messages": "inbox",
     "buyer_inbox_replies": "inbox",
+    "buyer_inbox_offer_actions": "inbox",
     "buyer_inbox_sources": None,
     "attention_dismissals": "settings",
     "listing_templates": "settings",

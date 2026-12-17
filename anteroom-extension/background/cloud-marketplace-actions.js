@@ -42,6 +42,13 @@ async function runCloudMarketplaceCommand(command, photos) {
       return { ok: false, error_code: CLOUD_READ_ERRORS.has(error?.code) ? error.code : 'network' };
     }
   }
+  if (command.type === 'marketplace.buyer_offer_action') {
+    try {
+      return await actMarketplaceBuyerOffer(command.payload || {});
+    } catch (error) {
+      return { ok: false, error_code: CLOUD_READ_ERRORS.has(error?.code) ? error.code : 'network' };
+    }
+  }
   if (['marketplace.promotion_check', 'marketplace.promote', 'marketplace.promotion_result'].includes(command.type)) {
     let result = null;
     await handleMarketplacePromotion(command, value => { result = value; });

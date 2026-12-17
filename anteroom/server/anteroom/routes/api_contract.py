@@ -102,6 +102,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("get", "/api/buyer-inbox/threads/{thread_id}"),
     ("post", "/api/buyer-inbox/threads/{thread_id}/read"),
     ("post", "/api/buyer-inbox/threads/{thread_id}/reply"),
+    ("post", "/api/buyer-inbox/threads/{thread_id}/offers/{message_id}/action"),
     ("post", "/api/buyer-inbox/threads/{thread_id}/draft"),
 )
 HOSTED_ONLY_OPERATIONS = {
@@ -1126,6 +1127,12 @@ class BuyerInboxOffer(ContractModel):
     estimated_profit_cents: int | None = None
     below_floor: bool = False
     currency: str = "USD"
+    can_accept: bool = False
+    can_decline: bool = False
+    can_counter: bool = False
+    counter_min_cents: int | None = None
+    counter_max_cents: int | None = None
+    action_note: str | None = None
 
 
 class BuyerInboxMessage(ContractModel):
@@ -1200,11 +1207,44 @@ class BuyerInboxListing(ContractModel):
     notes: str = ""
 
 
+class BuyerInboxOfferAction(ContractModel):
+    id: str
+    thread_id: str
+    message_id: str
+    marketplace: str
+    action: str
+    offer_amount_cents: int
+    counter_amount_cents: int | None = None
+    floor_cents: int | None = None
+    listing_price_cents: int | None = None
+    currency: str | None = None
+    client_request_id: str
+    status: str
+    error_class: str | None = None
+    external_receipt_id: str | None = None
+    created_at: str
+    finished_at: str | None = None
+
+
 class BuyerInboxThreadDetail(ContractModel):
     thread: BuyerInboxThreadInfo
     messages: list[BuyerInboxMessage]
     replies: list[BuyerInboxReply]
+    offer_actions: list[BuyerInboxOfferAction] = []
     listing: BuyerInboxListing
+
+
+class BuyerInboxOfferActionInput(ContractModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["accept", "decline", "counter"]
+    counter_amount_cents: int | None = Field(default=None, ge=1, le=100_000_000)
+    client_request_id: str = Field(min_length=8, max_length=64)
+    confirm: StrictBool = False
+
+
+class BuyerInboxOfferActionResult(ContractModel):
+    action: BuyerInboxOfferAction
+    sent: bool = False
 
 
 class BuyerInboxReplyInput(ContractModel):

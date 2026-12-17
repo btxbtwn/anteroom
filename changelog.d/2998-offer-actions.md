@@ -1,0 +1,3 @@
+- Accept, decline or counter incoming buyer offers directly from the Buyer Inbox on eBay, Poshmark, Mercari and Depop, with explicit confirmation naming the item, marketplace and amount.
+- Counter offers must stay at or above the saved offer floor, above the buyer's offer and no higher than the listing price; invalid counters are refused before anything is sent to the marketplace.
+- Each offer action is journaled before the marketplace call, sent at most once, and unknown outcomes ask you to check the marketplace instead of retrying automatically.

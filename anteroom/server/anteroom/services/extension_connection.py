@@ -55,7 +55,8 @@ MARKETPLACE_REGIONS = "marketplace.regions"
 def needs_regional_bridge(command: str, payload: dict) -> bool:
     marketplace = payload.get("marketplace")
     if command in {"marketplace.delete", "marketplace.sales", "marketplace.sales_history",
-                   "marketplace.buyer_inbox", "marketplace.buyer_inbox.reply"}:
+                   "marketplace.buyer_inbox", "marketplace.buyer_inbox.reply",
+                   "marketplace.buyer_offer_action"}:
         return marketplace == "poshmark" and payload.get("seller_region") == "CA"
     if command not in {"marketplace.execute", "marketplace.result"}:
         return False

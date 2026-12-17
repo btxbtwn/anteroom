@@ -12,6 +12,7 @@ const { api, confirmDialog } = vi.hoisted(() => ({
     thread: vi.fn(),
     markRead: vi.fn(),
     reply: vi.fn(),
+    respondOffer: vi.fn(),
     draft: vi.fn(),
   },
   confirmDialog: vi.fn(),
@@ -38,7 +39,8 @@ const listData: BuyerInboxList = {
       offer: {
         listing_price_cents: 5000, offer_amount_cents: 2000, floor_cents: 2500, cost_cents: null,
         estimated_fees_cents: 400, estimated_net_cents: 1600, estimated_profit_cents: null,
-        below_floor: true, currency: "USD",
+        below_floor: true, currency: "USD", can_accept: true, can_decline: true, can_counter: true,
+        counter_min_cents: 2500, counter_max_cents: 5000, action_note: null,
       },
     },
     latest_offer: {
@@ -81,7 +83,8 @@ const detailData: BuyerInboxThreadDetail = {
       offer: {
         listing_price_cents: 5000, offer_amount_cents: 2000, floor_cents: 2500, cost_cents: null,
         estimated_fees_cents: 400, estimated_net_cents: 1600, estimated_profit_cents: null,
-        below_floor: true, currency: "USD",
+        below_floor: true, currency: "USD", can_accept: true, can_decline: true, can_counter: true,
+        counter_min_cents: 2500, counter_max_cents: 5000, action_note: null,
       },
     },
   ],
@@ -121,6 +124,16 @@ describe("BuyerInboxPage", () => {
     api.thread.mockResolvedValue(detailData);
     api.markRead.mockResolvedValue({ ...detailData, thread: { ...detailData.thread, unread_count: 0 } });
     api.reply.mockResolvedValue({ id: "reply-1", status: "sent", sent: true, error_class: null, external_message_id: "sent-1" });
+    api.respondOffer.mockResolvedValue({
+      action: {
+        id: "action-1", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+        action: "accept", offer_amount_cents: 2000, counter_amount_cents: null, floor_cents: 2500,
+        listing_price_cents: 5000, currency: "USD", client_request_id: "request-0001",
+        status: "sent", error_class: null, external_receipt_id: "receipt-1",
+        created_at: "2026-12-17T12:00:00", finished_at: "2026-12-17T12:00:01",
+      },
+      sent: true,
+    });
     api.draft.mockResolvedValue({ draft: "Thanks for asking! It is in great condition." });
     confirmDialog.mockResolvedValue(true);
   });
@@ -207,5 +220,89 @@ describe("BuyerInboxPage", () => {
     await settle(10);
     expect(container.textContent).toContain("Unconfirmed reply:");
     expect(container.textContent).toContain("Check the marketplace before sending again.");
+  });
+
+  it("accepts a confirmed offer and counters only within the saved floor", async () => {
+    api.respondOffer
+      .mockResolvedValueOnce({
+        action: {
+          id: "action-accept", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+          action: "accept", offer_amount_cents: 2000, counter_amount_cents: null, floor_cents: 2500,
+          listing_price_cents: 5000, currency: "USD", client_request_id: "request-0001",
+          status: "sent", error_class: null, external_receipt_id: "receipt-1",
+          created_at: "2026-12-17T12:00:00", finished_at: "2026-12-17T12:00:01",
+        },
+        sent: true,
+      })
+      .mockResolvedValueOnce({
+        action: {
+          id: "action-counter", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+          action: "counter", offer_amount_cents: 2000, counter_amount_cents: 3000, floor_cents: 2500,
+          listing_price_cents: 5000, currency: "USD", client_request_id: "request-0002",
+          status: "sent", error_class: null, external_receipt_id: "receipt-2",
+          created_at: "2026-12-17T12:05:00", finished_at: "2026-12-17T12:05:01",
+        },
+        sent: true,
+      });
+    await renderPage();
+    const acceptButton = [...container.querySelectorAll("button")].find((button) => button.textContent === "Accept");
+    await act(async () => acceptButton!.click());
+    await settle(10);
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.stringContaining("Accept Ada's $20.00 offer on Poshmark for \"Wool coat\""),
+      expect.objectContaining({ confirmLabel: "Accept offer" }),
+    );
+    expect(api.respondOffer).toHaveBeenCalledWith("thread-1", "m-2", expect.objectContaining({
+      action: "accept", counter_amount_cents: null, confirm: true, client_request_id: expect.any(String),
+    }));
+    expect(container.textContent).toContain("Offer accepted on Poshmark.");
+
+    const counterButton = [...container.querySelectorAll("button")].find((button) => button.textContent === "Counter");
+    await act(async () => counterButton!.click());
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Counter amount"]')!;
+    expect(input.value).toBe("25.00");
+    const setValue = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => setValue("20.00"));
+    let sendCounter = [...container.querySelectorAll("button")].find((button) => button.textContent === "Send counter");
+    await act(async () => sendCounter!.click());
+    await settle(10);
+    expect(container.textContent).toContain("Counter must be at least $25.00.");
+    expect(api.respondOffer).toHaveBeenCalledTimes(1);
+    await act(async () => setValue("30.00"));
+    sendCounter = [...container.querySelectorAll("button")].find((button) => button.textContent === "Send counter");
+    await act(async () => sendCounter!.click());
+    await settle(10);
+    expect(confirmDialog).toHaveBeenLastCalledWith(
+      expect.stringContaining("Counter Ada's $20.00 offer on Poshmark for \"Wool coat\" with $30.00"),
+      expect.objectContaining({ confirmLabel: "Send counter" }),
+    );
+    expect(api.respondOffer).toHaveBeenLastCalledWith("thread-1", "m-2", expect.objectContaining({
+      action: "counter", counter_amount_cents: 3000, confirm: true,
+    }));
+    expect(container.textContent).toContain("Counter sent on Poshmark.");
+  });
+
+  it("warns when an offer action outcome is unconfirmed", async () => {
+    api.respondOffer.mockResolvedValue({
+      action: {
+        id: "action-unconfirmed", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+        action: "decline", offer_amount_cents: 2000, counter_amount_cents: null, floor_cents: 2500,
+        listing_price_cents: 5000, currency: "USD", client_request_id: "request-0003",
+        status: "unconfirmed", error_class: "unconfirmed", external_receipt_id: null,
+        created_at: "2026-12-17T12:10:00", finished_at: "2026-12-17T12:10:01",
+      },
+      sent: false,
+    });
+    await renderPage();
+    const declineButton = [...container.querySelectorAll("button")].find((button) => button.textContent === "Decline");
+    await act(async () => declineButton!.click());
+    await settle(10);
+    expect(api.respondOffer).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("didn't confirm this offer action");
+    expect(container.textContent).toContain("Check the marketplace before acting again.");
   });
 });

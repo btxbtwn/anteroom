@@ -1,7 +1,8 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type {
-  BuyerInboxDraftInput, BuyerInboxDraftResult, BuyerInboxList, BuyerInboxReplyInput, BuyerInboxReplyResult,
+  BuyerInboxDraftInput, BuyerInboxDraftResult, BuyerInboxList, BuyerInboxOfferActionInput,
+  BuyerInboxOfferActionResult, BuyerInboxReplyInput, BuyerInboxReplyResult,
   BuyerInboxSyncResult, BuyerInboxThreadDetail, FormRefreshInput, FormRefreshResult, ListRequest,
 } from "./contract.gen";
 import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftHoldInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
@@ -1828,6 +1829,10 @@ export const api = {
       postJson<BuyerInboxThreadDetail>(`/buyer-inbox/threads/${seg(threadId)}/read`),
     reply: (threadId: string, body: BuyerInboxReplyInput) =>
       postJson<BuyerInboxReplyResult>(`/buyer-inbox/threads/${seg(threadId)}/reply`, body),
+    respondOffer: (threadId: string, messageId: string, body: BuyerInboxOfferActionInput) =>
+      postJson<BuyerInboxOfferActionResult>(
+        `/buyer-inbox/threads/${seg(threadId)}/offers/${seg(messageId)}/action`, body,
+      ),
     draft: (threadId: string, body: BuyerInboxDraftInput, signal?: AbortSignal) =>
       postJson<BuyerInboxDraftResult>(`/buyer-inbox/threads/${seg(threadId)}/draft`, body, { signal }),
   },

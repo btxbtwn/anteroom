@@ -175,6 +175,43 @@ export interface BuyerInboxOffer {
   estimated_profit_cents?: number | null;
   below_floor?: boolean;
   currency?: string;
+  can_accept?: boolean;
+  can_decline?: boolean;
+  can_counter?: boolean;
+  counter_min_cents?: number | null;
+  counter_max_cents?: number | null;
+  action_note?: string | null;
+}
+
+export interface BuyerInboxOfferAction {
+  id: string;
+  thread_id: string;
+  message_id: string;
+  marketplace: string;
+  action: string;
+  offer_amount_cents: number;
+  counter_amount_cents?: number | null;
+  floor_cents?: number | null;
+  listing_price_cents?: number | null;
+  currency?: string | null;
+  client_request_id: string;
+  status: string;
+  error_class?: string | null;
+  external_receipt_id?: string | null;
+  created_at: string;
+  finished_at?: string | null;
+}
+
+export interface BuyerInboxOfferActionInput {
+  action: "accept" | "decline" | "counter";
+  counter_amount_cents?: number | null;
+  client_request_id: string;
+  confirm?: boolean;
+}
+
+export interface BuyerInboxOfferActionResult {
+  action: BuyerInboxOfferAction;
+  sent?: boolean;
 }
 
 export interface BuyerInboxReply {
@@ -223,6 +260,7 @@ export interface BuyerInboxThreadDetail {
   thread: BuyerInboxThreadInfo;
   messages: BuyerInboxMessage[];
   replies: BuyerInboxReply[];
+  offer_actions?: BuyerInboxOfferAction[];
   listing: BuyerInboxListing;
 }
 
