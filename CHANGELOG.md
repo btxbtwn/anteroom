@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1604 — 2026-12-17
+
+- Keep long lists on the Automations page compact and scrollable instead of stretching the page.
+
 ## 0.1.1603 — 2026-12-17
 
 - Stop failed Poshmark share and bundle attempts from showing as “Publish error” in Needs attention, and clear corrected listing errors automatically.
