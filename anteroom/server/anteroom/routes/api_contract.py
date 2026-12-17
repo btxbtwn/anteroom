@@ -104,6 +104,11 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("post", "/api/buyer-inbox/threads/{thread_id}/reply"),
     ("post", "/api/buyer-inbox/threads/{thread_id}/offers/{message_id}/action"),
     ("post", "/api/buyer-inbox/threads/{thread_id}/draft"),
+    ("get", "/api/buyer-inbox/offer-rules"),
+    ("put", "/api/buyer-inbox/offer-rules/{marketplace}"),
+    ("get", "/api/buyer-inbox/offer-approvals"),
+    ("post", "/api/buyer-inbox/offer-approvals/{approval_id}/execute"),
+    ("post", "/api/buyer-inbox/offer-approvals/{approval_id}/dismiss"),
 )
 HOSTED_ONLY_OPERATIONS = {
     ("get", "/api/runtime"),
@@ -1226,11 +1231,97 @@ class BuyerInboxOfferAction(ContractModel):
     finished_at: str | None = None
 
 
+class BuyerOfferRuleView(ContractModel):
+    marketplace: str
+    configured: bool = False
+    enabled: bool = False
+    floor_cents: int | None = None
+    counter_band_min_cents: int | None = None
+    counter_band_max_cents: int | None = None
+    below_band_action: Literal["decline", "leave_unanswered"] = "decline"
+    confirmed_at: str | None = None
+    updated_at: str | None = None
+
+
+class BuyerOfferRuleList(ContractModel):
+    rules: list[BuyerOfferRuleView]
+
+
+class BuyerOfferRuleInput(ContractModel):
+    model_config = ConfigDict(extra="forbid")
+    floor_cents: int | None = Field(default=None, ge=1, le=100_000_000)
+    counter_band_min_cents: int = Field(ge=1, le=100_000_000)
+    counter_band_max_cents: int = Field(ge=1, le=100_000_000)
+    below_band_action: Literal["decline", "leave_unanswered"] = "decline"
+    enabled: StrictBool = False
+    confirm: StrictBool = False
+
+
+class BuyerOfferDecision(ContractModel):
+    id: str
+    rule_id: str
+    thread_id: str
+    message_id: str
+    marketplace: str
+    listing_id: str | None = None
+    offer_amount_cents: int
+    counter_amount_cents: int | None = None
+    floor_cents: int | None = None
+    listing_price_cents: int | None = None
+    currency: str = "USD"
+    recommendation: str
+    reason: str
+    detail: str | None = None
+    created_at: str
+
+
+class BuyerOfferApproval(ContractModel):
+    id: str
+    rule_id: str
+    decision_id: str
+    thread_id: str
+    message_id: str
+    marketplace: str
+    conversation_id: str | None = None
+    listing_id: str | None = None
+    title: str | None = None
+    action: str
+    offer_amount_cents: int
+    counter_amount_cents: int | None = None
+    floor_cents: int | None = None
+    listing_price_cents: int | None = None
+    currency: str = "USD"
+    reason: str
+    detail: str | None = None
+    status: str
+    action_id: str | None = None
+    linked_action: BuyerInboxOfferAction | None = None
+    created_at: str
+    decided_at: str | None = None
+
+
+class BuyerOfferApprovalList(ContractModel):
+    approvals: list[BuyerOfferApproval]
+
+
+class BuyerOfferApprovalExecuteInput(ContractModel):
+    model_config = ConfigDict(extra="forbid")
+    client_request_id: str = Field(min_length=8, max_length=64)
+    confirm: StrictBool = False
+
+
+class BuyerOfferApprovalResult(ContractModel):
+    approval: BuyerOfferApproval
+    action: BuyerInboxOfferAction | None = None
+    sent: bool = False
+
+
 class BuyerInboxThreadDetail(ContractModel):
     thread: BuyerInboxThreadInfo
     messages: list[BuyerInboxMessage]
     replies: list[BuyerInboxReply]
     offer_actions: list[BuyerInboxOfferAction] = []
+    offer_decisions: list[BuyerOfferDecision] = []
     listing: BuyerInboxListing
 
 

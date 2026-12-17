@@ -10,6 +10,13 @@ from sqlalchemy.orm import Session
 
 from anteroom.database import get_db, in_worker_session
 from anteroom.routes.api_contract import (
+    BuyerOfferApproval,
+    BuyerOfferApprovalExecuteInput,
+    BuyerOfferApprovalList,
+    BuyerOfferApprovalResult,
+    BuyerOfferRuleInput,
+    BuyerOfferRuleList,
+    BuyerOfferRuleView,
     BuyerInboxOfferActionInput,
     BuyerInboxOfferActionResult,
     BuyerInboxDraftInput,
@@ -72,6 +79,96 @@ def mark_thread_read(thread_id: str, response: Response, db: Session = Depends(g
 
 def _prepare(db: Session, thread_id: str, message: str, client_request_id: str):
     return buyer_inbox.prepare_reply(db, thread_id, message=message, client_request_id=client_request_id)
+
+
+@router.get("/offer-rules", response_model=BuyerOfferRuleList)
+def get_offer_rules(response: Response, db: Session = Depends(get_db, scope="function")):
+    response.headers["Cache-Control"] = "no-store"
+    return buyer_inbox.offer_rules(db)
+
+
+@router.put("/offer-rules/{marketplace}", response_model=BuyerOfferRuleView)
+def put_offer_rule(
+    marketplace: str, body: BuyerOfferRuleInput, response: Response,
+    db: Session = Depends(get_db, scope="function"),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return buyer_inbox.save_offer_rule(
+            db, marketplace, floor_cents=body.floor_cents,
+            counter_band_min_cents=body.counter_band_min_cents,
+            counter_band_max_cents=body.counter_band_max_cents,
+            below_band_action=body.below_band_action,
+            enabled=body.enabled, confirm=body.confirm,
+        )
+    except buyer_inbox.OfferRuleError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/offer-approvals", response_model=BuyerOfferApprovalList)
+def get_offer_approvals(
+    response: Response, status: str = "pending",
+    db: Session = Depends(get_db, scope="function"),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return buyer_inbox.offer_approvals(db, status=status)
+    except buyer_inbox.OfferRuleError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _prepare_approval(db: Session, approval_id: str, client_request_id: str):
+    return buyer_inbox.prepare_approval_action(db, approval_id, client_request_id)
+
+
+@router.post("/offer-approvals/{approval_id}/execute", response_model=BuyerOfferApprovalResult)
+async def execute_offer_approval(
+    approval_id: str, body: BuyerOfferApprovalExecuteInput, response: Response,
+):
+    if body.confirm is not True:
+        raise HTTPException(409, "Confirm this offer action before sending it.")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        prepared = await in_worker_session(
+            _prepare_approval, approval_id, body.client_request_id,
+        )
+    except buyer_inbox.OfferActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if prepared is None:
+        raise HTTPException(404, "Offer approval not found.")
+    if prepared.get("existing"):
+        action = prepared.get("action")
+        return BuyerOfferApprovalResult(
+            approval=prepared["approval"], action=action,
+            sent=bool(action and action.get("status") == "sent"),
+        )
+    outcome = buyer_inbox.OfferActionOutcome("unconfirmed", "unconfirmed")
+    try:
+        outcome = await buyer_inbox.deliver_offer_action(prepared)
+    finally:
+        settled = await in_worker_session(
+            buyer_inbox.settle_offer_approval, approval_id, prepared["action_id"],
+            outcome.status, outcome.error_class, outcome.external_receipt_id,
+        )
+    if settled is None:
+        raise HTTPException(404, "Offer approval not found.")
+    return BuyerOfferApprovalResult(
+        approval=settled["approval"], action=settled.get("action"), sent=settled["sent"],
+    )
+
+
+@router.post("/offer-approvals/{approval_id}/dismiss", response_model=BuyerOfferApproval)
+def dismiss_offer_approval(
+    approval_id: str, response: Response, db: Session = Depends(get_db, scope="function"),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = buyer_inbox.dismiss_offer_approval(db, approval_id)
+    except buyer_inbox.OfferActionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if result is None:
+        raise HTTPException(404, "Offer approval not found.")
+    return result
 
 
 def _prepare_offer_action(

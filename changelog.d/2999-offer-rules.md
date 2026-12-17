@@ -1,0 +1,3 @@
+- Add opt-in per-marketplace offer rules for incoming buyer offers on eBay, Poshmark, Mercari and Depop, saved paused by default and turned on only after you confirm what the rule will do.
+- Matching offers create a waiting approval card with a recommended Accept, Counter at your floor, or Decline action and the reason for it; nothing is sent to the marketplace until you confirm.
+- Offers below your counter band follow your decline or leave-unanswered choice, missing or invalid floors create no recommendation, and every rule decision is recorded quietly in the item conversation.

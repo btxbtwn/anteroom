@@ -73,12 +73,53 @@ const detail = {
   },
 };
 
+const offerRules = {
+  rules: [
+    { marketplace: "ebay", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+    { marketplace: "poshmark", configured: true, enabled: true, floor_cents: 2500, counter_band_min_cents: 1500, counter_band_max_cents: 2400, below_band_action: "decline", confirmed_at: "2026-12-17T11:00:00", updated_at: "2026-12-17T11:00:00" },
+    { marketplace: "mercari", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+    { marketplace: "depop", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+  ],
+};
+
+const pendingApproval = {
+  id: "approval-1", rule_id: "rule-1", decision_id: "decision-1", thread_id: "thread-1",
+  message_id: "m-2", marketplace: "poshmark", conversation_id: "item-1",
+  listing_id: "a".repeat(24), title: "Wool coat", action: "counter",
+  offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+  listing_price_cents: 5000, currency: "USD", reason: "inside_counter_band",
+  detail: "Offer is inside your counter band; counter at the $25.00 floor.",
+  status: "pending", action_id: null, linked_action: null,
+  created_at: "2026-12-17T11:06:00", decided_at: null,
+};
+
 async function mockInbox(page: Page) {
+  let pendingApprovals = [pendingApproval];
   await page.route(/\/api\/buyer-inbox(\/.*)?$/, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (path === "/api/buyer-inbox/sync") return route.fulfill({ json: [] });
     if (path === "/api/buyer-inbox") return route.fulfill({ json: threads });
+    if (path === "/api/buyer-inbox/offer-rules") return route.fulfill({ json: offerRules });
+    if (path === "/api/buyer-inbox/offer-approvals") {
+      return route.fulfill({ json: { approvals: pendingApprovals } });
+    }
+    if (path.endsWith("/execute")) {
+      pendingApprovals = [];
+      return route.fulfill({
+        json: {
+          approval: { ...pendingApproval, status: "approved", action_id: "action-1", decided_at: "2026-12-17T11:10:00" },
+          action: {
+            id: "action-1", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+            action: "counter", offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+            listing_price_cents: 5000, currency: "USD", client_request_id: "request-1",
+            status: "sent", error_class: null, external_receipt_id: "receipt-1",
+            created_at: "2026-12-17T11:10:00", finished_at: "2026-12-17T11:10:01",
+          },
+          sent: true,
+        },
+      });
+    }
     if (path.endsWith("/reply")) {
       return route.fulfill({ json: { id: "reply-1", status: "sent", sent: true, error_class: null, external_message_id: "sent-1" } });
     }
@@ -123,6 +164,9 @@ for (const scheme of ["light", "dark"] as const) {
       await openInbox(page, phone);
       await expect(page.getByText("Mercari needs to be reconnected.")).toBeVisible();
       await expect(page.getByText("Below your floor").first()).toBeVisible();
+      await expect(page.getByText("Offer approvals")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Approve counter $25.00", exact: true })).toBeVisible();
+      await expect(page.getByText("Offer rules")).toBeVisible();
       await shot("buyer-inbox-list");
 
       await page.getByRole("button", { name: /^Ada/ }).click();
@@ -142,6 +186,10 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(page.getByText(/Send this reply to Ada on Poshmark/)).toBeVisible();
       await page.getByRole("button", { name: "Send reply", exact: true }).last().click();
       await expect(page.getByText("Reply sent.")).toBeVisible();
+      await page.getByRole("button", { name: "Approve counter $25.00", exact: true }).click();
+      await expect(page.getByText(/Counter the buyer's \$20\.00 offer on Poshmark/)).toBeVisible();
+      await page.getByRole("button", { name: "Approve counter $25.00", exact: true }).last().click();
+      await expect(page.getByText("Counter sent on Poshmark.")).toBeVisible();
       expect(errors).toEqual([]);
     });
   });
