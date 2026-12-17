@@ -26,6 +26,7 @@ describe("inventory table state", () => {
     setInventoryTableStatus("sold");
     setInventoryTableFilters({
       favorites: true,
+      flaggedForEdit: true,
       marketplaces: ["ebay"],
       notListedMarketplaces: ["mercari"],
       notListed: false,
@@ -49,6 +50,7 @@ describe("inventory table state", () => {
       sort: "title_asc",
       filters: {
         favorites: true,
+        flaggedForEdit: true,
         marketplaces: ["ebay"],
         notListedMarketplaces: ["mercari"],
         notListed: false,

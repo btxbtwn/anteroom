@@ -453,6 +453,8 @@ export interface Conversation {
   missing_sale_data?: string[];
   /** Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was. */
   favorite?: boolean;
+  /** Null means unflagged. An empty string is a flag with no reason. */
+  edit_flag_reason?: string | null;
   /** Bundle conversation ID when this item is linked as a component of a bundle. */
   bundle_id?: string | null;
   /** Title of the bundle containing this component item. */
@@ -554,6 +556,8 @@ export interface ConversationSummary {
   missing_sale_data?: string[];
   /** Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was. */
   favorite?: boolean;
+  /** Null means unflagged. An empty string is a flag with no reason. */
+  edit_flag_reason?: string | null;
   /** Bundle conversation ID when this item is linked as a component of a bundle. */
   bundle_id?: string | null;
   /** Title of the bundle containing this component item. */
@@ -681,6 +685,18 @@ export interface DraftScheduleInput {
   mode?: "specific" | "cadence";
   /** Optional IANA timezone used to initialize default cadence settings when none are saved yet. */
   timezone?: string | null;
+}
+
+export interface EditFlagResult {
+  id: string;
+  edit_flag_reason: string | null;
+}
+
+/** Flag selected items for edit, optionally setting their reason. */
+export interface EditFlagsInput {
+  ids: string[];
+  flagged: boolean;
+  reason?: string | null;
 }
 
 /** What a refused request answers: one sentence for the seller. */

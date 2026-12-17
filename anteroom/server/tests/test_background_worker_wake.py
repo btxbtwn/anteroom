@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text, update
+from sqlalchemy import MetaData, Table, select, text, update
 from sqlalchemy.orm import Session
 
 from test_seller_ownership import migration_config, migration_engine  # noqa: F401
@@ -15,7 +15,7 @@ from test_task_signals import ALICE, BOB, hosted, running_task, wait_until  # no
 from anteroom.database import Base, load_models, make_engine
 from anteroom.models.assistant import AssistantThread
 from anteroom.models.background_task import BackgroundTask
-from anteroom.models.conversation import Conversation
+from anteroom.models.conversation import Conversation, new_id
 from anteroom.models.seller_change import SellerChange
 from anteroom.services import background_tasks as queue, background_worker, schema_migrations, task_signals
 from anteroom.services.hosted_database import SellerDatabaseSession
@@ -190,7 +190,18 @@ def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(engine_at_revisi
     if application_engine.dialect.name != 'postgresql':
         pytest.skip('Task notices need Postgres')
     engine = engine_at_revision('b4e2d9c71a05')
-    interrupted_id, _ = running_task(engine, BOB)
+    # Seed through the historical tables: the current Conversation model names
+    # columns added by later revisions (edit_flag_reason).
+    with Session(engine) as db:
+        conversations = Table("conversations", MetaData(), autoload_with=db.connection())
+        draft_id = db.execute(
+            conversations.insert().values(id=new_id(), title="Coat", status="draft", user_id=BOB)
+            .returning(conversations.c.id)
+        ).scalar_one()
+        db.add(BackgroundTask(user_id=BOB, conversation_id=draft_id, kind="generate"))
+        db.commit()
+    interrupted_id, claimed_owner, _token = queue.claim(engine)
+    assert claimed_owner == BOB
     listings_changed = select(SellerChange.changed_at).where(
         SellerChange.user_id == BOB, SellerChange.topic == 'listings',
     )
@@ -198,12 +209,11 @@ def test_a_queue_notice_sweeps_an_expired_lease_after_upgrading(engine_at_revisi
     # added since is not installed yet; prepare the task as the owner, as running_task does.
     changed_before = datetime(2026, 1, 1, tzinfo=UTC)
     with Session(engine) as db:
-        draft_id = db.scalar(select(BackgroundTask.conversation_id).where(
-            BackgroundTask.id == interrupted_id, BackgroundTask.user_id == BOB,
-        ))
-        draft = db.scalar(select(Conversation).where(Conversation.id == draft_id, Conversation.user_id == BOB))
-        assert draft is not None
-        draft.status = 'in_progress'
+        assert db.execute(
+            update(conversations)
+            .where(conversations.c.id == draft_id, conversations.c.user_id == BOB)
+            .values(status="in_progress")
+        ).rowcount == 1
         db.add(SellerChange(user_id=BOB, topic='listings', changed_at=changed_before))
         db.commit()
         assert db.scalar(listings_changed) == changed_before

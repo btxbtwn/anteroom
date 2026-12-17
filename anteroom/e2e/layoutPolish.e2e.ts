@@ -32,8 +32,8 @@ test.describe("layout", () => {
     const rename = page.getByRole("button", { name: `Rename ${LONG_TITLE}` });
     await expect(rename).toBeVisible();
     // Let the padding settle before measuring.
-    await expect.poll(() => link.evaluate((element) => getComputedStyle(element).paddingRight)).not.toBe("0px");
-    const textRight = await link.evaluate((element) => element.getBoundingClientRect().right - parseFloat(getComputedStyle(element).paddingRight));
+    await expect.poll(() => link.evaluate((element) => getComputedStyle(element.parentElement!).paddingRight)).not.toBe("0px");
+    const textRight = await link.evaluate((element) => element.getBoundingClientRect().right);
     const actionsLeft = (await rename.boundingBox())!.x;
     expect(textRight).toBeLessThanOrEqual(actionsLeft);
     await page.screenshot({ path: info.outputPath("sidebar-row-hover-desktop.png"), clip: { x: 0, y: 0, width: 360, height: 900 } });

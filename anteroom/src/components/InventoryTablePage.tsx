@@ -53,6 +53,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./u
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { useInventoryReadiness } from "./useInventoryReadiness";
 import { FavoriteToggle } from "./favorites";
+import { ListingEditFlag } from "./listingEditFlags";
 import { InventoryTableFilters, NO_TABLE_FILTERS } from "./InventoryTableFilters";
 import {
   flushInventoryTableScroll,
@@ -508,6 +509,7 @@ const OverviewPhoneRow = memo(function OverviewPhoneRow({
             {listing.sku && !nameBySku ? <span className="truncate font-mono text-2xs text-muted-foreground">{listing.sku}</span> : null}
           </span>
         </button>
+        {listing.edit_flag_reason != null ? <span className="self-center"><ListingEditFlag reason={listing.edit_flag_reason} /></span> : null}
         <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)} className="shrink-0 self-center" />
       </div>
       {warnings || listing.scheduled_publish_at || listing.draft_hold_reason ? (
@@ -585,8 +587,11 @@ const OverviewDesktopRow = memo(function OverviewDesktopRow({
           </span>
         </button>
         {/* A favorite keeps its star in view; the others offer one on hover, as Gmail's rows do. */}
-        <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)}
-          className={cn("me-2 self-center", !listing.favorite && "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100")} />
+        <span className="flex items-center gap-1">
+          {listing.edit_flag_reason != null ? <ListingEditFlag reason={listing.edit_flag_reason} /> : null}
+          <FavoriteToggle id={listing.id} title={title} favorite={Boolean(listing.favorite)}
+            className={cn("me-2 self-center", !listing.favorite && "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100")} />
+        </span>
         {warnings ? (
           <div className="col-span-2 ps-16 pe-2 pb-1.5">
             <RowWarnings listing={listing} warnMissingSku={warnMissingSku} />

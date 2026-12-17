@@ -45,6 +45,7 @@ export type Listing = {
   price_floor_hits?: PriceFloorHit[];
   /** Starred by the seller. */
   favorite?: boolean;
+  edit_flag_reason?: string | null;
 };
 
 function timestampMs(value?: string | null): number {

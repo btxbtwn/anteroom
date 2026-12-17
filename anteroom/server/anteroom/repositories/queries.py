@@ -273,6 +273,25 @@ class ConversationRepo:
         self.db.commit()
         return [conv_id for conv_id in wanted if conv_id in found]
 
+    def set_edit_flags(self, ids: list[str], flagged: bool, reason: str | None) -> list[dict[str, str | None]]:
+        """Return the updated items visible in this seller session in selection order."""
+        wanted = list(dict.fromkeys(ids))
+        saved: dict[str, str | None] = {}
+        # Leaving the reason out when flagging keeps an existing note.
+        value = None
+        if flagged:
+            value = func.coalesce(Conversation.edit_flag_reason, "") if reason is None else reason.strip()
+        for offset in range(0, len(wanted), 500):
+            statement = (
+                update(Conversation).where(Conversation.id.in_(wanted[offset:offset + 500]))
+                .values(edit_flag_reason=value, updated_at=Conversation.updated_at)
+                .returning(Conversation.id, Conversation.edit_flag_reason)
+                .execution_options(synchronize_session=False)
+            )
+            saved.update((item_id, note) for item_id, note in self.db.execute(statement))
+        self.db.commit()
+        return [{"id": item_id, "edit_flag_reason": saved[item_id]} for item_id in wanted if item_id in saved]
+
     def unsettle(self, conv_id: str) -> Conversation | None:
         conv = self.get(conv_id)
         if not conv:

@@ -58,6 +58,7 @@ function sanitizeFilters(value: unknown): ListingFilters {
       ? raw.status as ListingStatusFilter
       : defaults.status,
     favorites: bool(raw.favorites, defaults.favorites),
+    flaggedForEdit: bool(raw.flaggedForEdit, defaults.flaggedForEdit),
     marketplaces: stringList(raw.marketplaces, defaults.marketplaces),
     notListedMarketplaces: stringList(raw.notListedMarketplaces, defaults.notListedMarketplaces),
     labels: stringList(raw.labels, defaults.labels),

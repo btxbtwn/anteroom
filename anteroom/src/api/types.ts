@@ -10,6 +10,8 @@ export type {
   CropBox,
   DeleteConversationResult,
   DirectRecord,
+  EditFlagResult,
+  EditFlagsInput,
   ErrorDetail,
   FavoriteInput,
   FavoriteResult,

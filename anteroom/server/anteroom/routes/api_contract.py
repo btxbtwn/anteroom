@@ -58,6 +58,7 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("patch", "/api/conversations/{identity}"),
     ("delete", "/api/conversations/{identity}"),
     ("put", "/api/conversations/{identity}/favorite"),
+    ("put", "/api/conversations/edit-flags"),
     ("get", "/api/conversations/{identity}/listing"),
     ("put", "/api/conversations/{identity}/listing"),
     ("post", "/api/conversations/{conv_id}/native-marketplaces/{marketplace}/list"),
@@ -561,6 +562,8 @@ class ConversationSummary(ContractModel):
     """Sale details the sales ledger still needs from the seller."""
     favorite: bool = False
     """Starred by the seller. Starring is not an edit and leaves ``updated_at`` as it was."""
+    edit_flag_reason: str | None = None
+    """Null means unflagged. An empty string is a flag with no reason."""
     bundle_id: str | None = None
     """Bundle conversation ID when this item is linked as a component of a bundle."""
     bundle_title: str | None = None
@@ -604,6 +607,21 @@ class FavoriteInput(ContractModel):
 class FavoriteResult(ContractModel):
     id: str
     favorite: bool
+
+
+class EditFlagsInput(ContractModel):
+    """Flag selected items for edit, optionally setting their reason."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ids: list[str] = Field(min_length=1)
+    flagged: bool
+    reason: str | None = Field(None, max_length=500, pattern=r"^[^\x00]*$")
+
+
+class EditFlagResult(ContractModel):
+    id: str
+    edit_flag_reason: str | None
 
 
 class DeleteConversationResult(ContractModel):

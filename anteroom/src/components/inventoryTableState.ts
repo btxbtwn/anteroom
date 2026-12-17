@@ -77,6 +77,7 @@ export function sanitizeInventoryTableFilters(value: unknown): TableFilters {
   const raw = value && typeof value === "object" ? value as Record<string, unknown> : {};
   return {
     favorites: bool(raw.favorites, NO_TABLE_FILTERS.favorites),
+    flaggedForEdit: bool(raw.flaggedForEdit, NO_TABLE_FILTERS.flaggedForEdit),
     marketplaces: stringList(raw.marketplaces, NO_TABLE_FILTERS.marketplaces),
     notListedMarketplaces: stringList(raw.notListedMarketplaces, NO_TABLE_FILTERS.notListedMarketplaces),
     notListed: bool(raw.notListed, NO_TABLE_FILTERS.notListed),
