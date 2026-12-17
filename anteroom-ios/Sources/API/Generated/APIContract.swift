@@ -595,11 +595,13 @@ struct BuyerInboxThreadDetail: Codable, Hashable, Sendable {
     var messages: [BuyerInboxMessage]
     var replies: [BuyerInboxReply]
     var offerActions: [BuyerInboxOfferAction] = []
+    var offerDecisions: [BuyerOfferDecision] = []
     var listing: BuyerInboxListing
 
     enum CodingKeys: String, CodingKey {
         case thread, messages, replies, listing
         case offerActions = "offer_actions"
+        case offerDecisions = "offer_decisions"
     }
 }
 
@@ -610,6 +612,7 @@ extension BuyerInboxThreadDetail {
         messages = try values.decode([BuyerInboxMessage].self, forKey: .messages)
         replies = try values.decode([BuyerInboxReply].self, forKey: .replies)
         offerActions = try values.decodeIfPresent([BuyerInboxOfferAction].self, forKey: .offerActions) ?? []
+        offerDecisions = try values.decodeIfPresent([BuyerOfferDecision].self, forKey: .offerDecisions) ?? []
         listing = try values.decode(BuyerInboxListing.self, forKey: .listing)
     }
 }
@@ -685,6 +688,238 @@ extension BuyerInboxThreadSummary {
         lastActivityAt = try values.decodeIfPresent(String.self, forKey: .lastActivityAt)
         latestMessage = try values.decodeIfPresent(BuyerInboxMessage.self, forKey: .latestMessage)
         latestOffer = try values.decodeIfPresent(BuyerInboxOffer.self, forKey: .latestOffer)
+    }
+}
+
+struct BuyerOfferApproval: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var ruleID: String
+    var decisionID: String
+    var threadID: String
+    var messageID: String
+    var marketplace: String
+    var conversationID: String?
+    var listingID: String?
+    var title: String?
+    var action: String
+    var offerAmountCents: Int
+    var counterAmountCents: Int?
+    var floorCents: Int?
+    var listingPriceCents: Int?
+    var currency: String = "USD"
+    var reason: String
+    var detail: String?
+    var status: String
+    var actionID: String?
+    var linkedAction: BuyerInboxOfferAction?
+    var createdAt: String
+    var decidedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, marketplace, title, action, currency, reason, detail, status
+        case ruleID = "rule_id"
+        case decisionID = "decision_id"
+        case threadID = "thread_id"
+        case messageID = "message_id"
+        case conversationID = "conversation_id"
+        case listingID = "listing_id"
+        case offerAmountCents = "offer_amount_cents"
+        case counterAmountCents = "counter_amount_cents"
+        case floorCents = "floor_cents"
+        case listingPriceCents = "listing_price_cents"
+        case actionID = "action_id"
+        case linkedAction = "linked_action"
+        case createdAt = "created_at"
+        case decidedAt = "decided_at"
+    }
+}
+
+extension BuyerOfferApproval {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        ruleID = try values.decode(String.self, forKey: .ruleID)
+        decisionID = try values.decode(String.self, forKey: .decisionID)
+        threadID = try values.decode(String.self, forKey: .threadID)
+        messageID = try values.decode(String.self, forKey: .messageID)
+        marketplace = try values.decode(String.self, forKey: .marketplace)
+        conversationID = try values.decodeIfPresent(String.self, forKey: .conversationID)
+        listingID = try values.decodeIfPresent(String.self, forKey: .listingID)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        action = try values.decode(String.self, forKey: .action)
+        offerAmountCents = try values.decode(Int.self, forKey: .offerAmountCents)
+        counterAmountCents = try values.decodeIfPresent(Int.self, forKey: .counterAmountCents)
+        floorCents = try values.decodeIfPresent(Int.self, forKey: .floorCents)
+        listingPriceCents = try values.decodeIfPresent(Int.self, forKey: .listingPriceCents)
+        currency = try values.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
+        reason = try values.decode(String.self, forKey: .reason)
+        detail = try values.decodeIfPresent(String.self, forKey: .detail)
+        status = try values.decode(String.self, forKey: .status)
+        actionID = try values.decodeIfPresent(String.self, forKey: .actionID)
+        linkedAction = try values.decodeIfPresent(BuyerInboxOfferAction.self, forKey: .linkedAction)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        decidedAt = try values.decodeIfPresent(String.self, forKey: .decidedAt)
+    }
+}
+
+struct BuyerOfferApprovalExecuteInput: Codable, Hashable, Sendable {
+    var clientRequestID: String
+    var confirm: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case confirm
+        case clientRequestID = "client_request_id"
+    }
+}
+
+extension BuyerOfferApprovalExecuteInput {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        clientRequestID = try values.decode(String.self, forKey: .clientRequestID)
+        confirm = try values.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
+    }
+}
+
+struct BuyerOfferApprovalList: Codable, Hashable, Sendable {
+    var approvals: [BuyerOfferApproval]
+}
+
+struct BuyerOfferApprovalResult: Codable, Hashable, Sendable {
+    var approval: BuyerOfferApproval
+    var action: BuyerInboxOfferAction?
+    var sent: Bool = false
+}
+
+extension BuyerOfferApprovalResult {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        approval = try values.decode(BuyerOfferApproval.self, forKey: .approval)
+        action = try values.decodeIfPresent(BuyerInboxOfferAction.self, forKey: .action)
+        sent = try values.decodeIfPresent(Bool.self, forKey: .sent) ?? false
+    }
+}
+
+struct BuyerOfferDecision: Identifiable, Codable, Hashable, Sendable {
+    var id: String
+    var ruleID: String
+    var threadID: String
+    var messageID: String
+    var marketplace: String
+    var listingID: String?
+    var offerAmountCents: Int
+    var counterAmountCents: Int?
+    var floorCents: Int?
+    var listingPriceCents: Int?
+    var currency: String = "USD"
+    var recommendation: String
+    var reason: String
+    var detail: String?
+    var createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, marketplace, currency, recommendation, reason, detail
+        case ruleID = "rule_id"
+        case threadID = "thread_id"
+        case messageID = "message_id"
+        case listingID = "listing_id"
+        case offerAmountCents = "offer_amount_cents"
+        case counterAmountCents = "counter_amount_cents"
+        case floorCents = "floor_cents"
+        case listingPriceCents = "listing_price_cents"
+        case createdAt = "created_at"
+    }
+}
+
+extension BuyerOfferDecision {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        ruleID = try values.decode(String.self, forKey: .ruleID)
+        threadID = try values.decode(String.self, forKey: .threadID)
+        messageID = try values.decode(String.self, forKey: .messageID)
+        marketplace = try values.decode(String.self, forKey: .marketplace)
+        listingID = try values.decodeIfPresent(String.self, forKey: .listingID)
+        offerAmountCents = try values.decode(Int.self, forKey: .offerAmountCents)
+        counterAmountCents = try values.decodeIfPresent(Int.self, forKey: .counterAmountCents)
+        floorCents = try values.decodeIfPresent(Int.self, forKey: .floorCents)
+        listingPriceCents = try values.decodeIfPresent(Int.self, forKey: .listingPriceCents)
+        currency = try values.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
+        recommendation = try values.decode(String.self, forKey: .recommendation)
+        reason = try values.decode(String.self, forKey: .reason)
+        detail = try values.decodeIfPresent(String.self, forKey: .detail)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+    }
+}
+
+struct BuyerOfferRuleInput: Codable, Hashable, Sendable {
+    var floorCents: Int?
+    var counterBandMinCents: Int
+    var counterBandMaxCents: Int
+    /// One of: decline, leave_unanswered.
+    var belowBandAction: String = "decline"
+    var enabled: Bool = false
+    var confirm: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, confirm
+        case floorCents = "floor_cents"
+        case counterBandMinCents = "counter_band_min_cents"
+        case counterBandMaxCents = "counter_band_max_cents"
+        case belowBandAction = "below_band_action"
+    }
+}
+
+extension BuyerOfferRuleInput {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        floorCents = try values.decodeIfPresent(Int.self, forKey: .floorCents)
+        counterBandMinCents = try values.decode(Int.self, forKey: .counterBandMinCents)
+        counterBandMaxCents = try values.decode(Int.self, forKey: .counterBandMaxCents)
+        belowBandAction = try values.decodeIfPresent(String.self, forKey: .belowBandAction) ?? "decline"
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        confirm = try values.decodeIfPresent(Bool.self, forKey: .confirm) ?? false
+    }
+}
+
+struct BuyerOfferRuleList: Codable, Hashable, Sendable {
+    var rules: [BuyerOfferRuleView]
+}
+
+struct BuyerOfferRuleView: Codable, Hashable, Sendable {
+    var marketplace: String
+    var configured: Bool = false
+    var enabled: Bool = false
+    var floorCents: Int?
+    var counterBandMinCents: Int?
+    var counterBandMaxCents: Int?
+    /// One of: decline, leave_unanswered.
+    var belowBandAction: String = "decline"
+    var confirmedAt: String?
+    var updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case marketplace, configured, enabled
+        case floorCents = "floor_cents"
+        case counterBandMinCents = "counter_band_min_cents"
+        case counterBandMaxCents = "counter_band_max_cents"
+        case belowBandAction = "below_band_action"
+        case confirmedAt = "confirmed_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+extension BuyerOfferRuleView {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        marketplace = try values.decode(String.self, forKey: .marketplace)
+        configured = try values.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        floorCents = try values.decodeIfPresent(Int.self, forKey: .floorCents)
+        counterBandMinCents = try values.decodeIfPresent(Int.self, forKey: .counterBandMinCents)
+        counterBandMaxCents = try values.decodeIfPresent(Int.self, forKey: .counterBandMaxCents)
+        belowBandAction = try values.decodeIfPresent(String.self, forKey: .belowBandAction) ?? "decline"
+        confirmedAt = try values.decodeIfPresent(String.self, forKey: .confirmedAt)
+        updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt)
     }
 }
 

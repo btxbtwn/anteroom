@@ -261,6 +261,7 @@ export interface BuyerInboxThreadDetail {
   messages: BuyerInboxMessage[];
   replies: BuyerInboxReply[];
   offer_actions?: BuyerInboxOfferAction[];
+  offer_decisions?: BuyerOfferDecision[];
   listing: BuyerInboxListing;
 }
 
@@ -286,6 +287,89 @@ export interface BuyerInboxThreadSummary {
   last_activity_at?: string | null;
   latest_message?: BuyerInboxMessage | null;
   latest_offer?: BuyerInboxOffer | null;
+}
+
+export interface BuyerOfferApproval {
+  id: string;
+  rule_id: string;
+  decision_id: string;
+  thread_id: string;
+  message_id: string;
+  marketplace: string;
+  conversation_id?: string | null;
+  listing_id?: string | null;
+  title?: string | null;
+  action: string;
+  offer_amount_cents: number;
+  counter_amount_cents?: number | null;
+  floor_cents?: number | null;
+  listing_price_cents?: number | null;
+  currency?: string;
+  reason: string;
+  detail?: string | null;
+  status: string;
+  action_id?: string | null;
+  linked_action?: BuyerInboxOfferAction | null;
+  created_at: string;
+  decided_at?: string | null;
+}
+
+export interface BuyerOfferApprovalExecuteInput {
+  client_request_id: string;
+  confirm?: boolean;
+}
+
+export interface BuyerOfferApprovalList {
+  approvals: BuyerOfferApproval[];
+}
+
+export interface BuyerOfferApprovalResult {
+  approval: BuyerOfferApproval;
+  action?: BuyerInboxOfferAction | null;
+  sent?: boolean;
+}
+
+export interface BuyerOfferDecision {
+  id: string;
+  rule_id: string;
+  thread_id: string;
+  message_id: string;
+  marketplace: string;
+  listing_id?: string | null;
+  offer_amount_cents: number;
+  counter_amount_cents?: number | null;
+  floor_cents?: number | null;
+  listing_price_cents?: number | null;
+  currency?: string;
+  recommendation: string;
+  reason: string;
+  detail?: string | null;
+  created_at: string;
+}
+
+export interface BuyerOfferRuleInput {
+  floor_cents?: number | null;
+  counter_band_min_cents: number;
+  counter_band_max_cents: number;
+  below_band_action?: "decline" | "leave_unanswered";
+  enabled?: boolean;
+  confirm?: boolean;
+}
+
+export interface BuyerOfferRuleList {
+  rules: BuyerOfferRuleView[];
+}
+
+export interface BuyerOfferRuleView {
+  marketplace: string;
+  configured?: boolean;
+  enabled?: boolean;
+  floor_cents?: number | null;
+  counter_band_min_cents?: number | null;
+  counter_band_max_cents?: number | null;
+  below_band_action?: "decline" | "leave_unanswered";
+  confirmed_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface ConnectionStatus {

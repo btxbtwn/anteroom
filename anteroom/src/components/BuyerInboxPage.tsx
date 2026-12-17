@@ -5,12 +5,13 @@ import { RefreshCwIcon, SendIcon, SparklesIcon } from "lucide-react";
 import { api } from "../api/client";
 import type {
   BuyerInboxMessage, BuyerInboxOffer, BuyerInboxOfferAction, BuyerInboxSource, BuyerInboxThreadDetail,
-  BuyerInboxThreadSummary,
+  BuyerInboxThreadSummary, BuyerOfferApproval, BuyerOfferDecision, BuyerOfferRuleInput, BuyerOfferRuleView,
 } from "../api/contract.gen";
 import { confirmDialog } from "../ui/confirmDialog";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Textarea } from "./ui/textarea";
 import { EmptyRow, PageError, PageHeader, PageNote, Panel, WorkspacePage } from "./WorkspacePage";
 import { marketplaceName } from "./marketplaceNames";
@@ -67,13 +68,234 @@ function sourceLabel(source: BuyerInboxSource): string {
   return `${marketplaceName(source.marketplace)} couldn't be read. Try refreshing.`;
 }
 
+function dollarsToCents(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const amount = Number(trimmed);
+  if (!Number.isFinite(amount) || amount <= 0) return Number.NaN;
+  return Math.round(amount * 100);
+}
+
+function centsToDollars(cents: number | null | undefined): string {
+  return cents == null ? "" : (cents / 100).toFixed(2);
+}
+
+function ruleSummary(rule: BuyerOfferRuleView): string {
+  if (!rule.configured || rule.counter_band_min_cents == null || rule.counter_band_max_cents == null) {
+    return "Not set up yet. Add a counter band to recommend accept, counter or decline actions.";
+  }
+  const floor = rule.floor_cents == null
+    ? "each item's saved floor"
+    : `the ${money(rule.floor_cents)} shared floor`;
+  const below = rule.below_band_action === "decline" ? "decline it" : "leave it unanswered";
+  return `Accept at or above ${floor}; counter offers from ${money(rule.counter_band_min_cents)} to ${money(rule.counter_band_max_cents)} at the floor; below that ${below}.`;
+}
+
+function ruleExplanation(marketplace: string, floorCents: number | null, minCents: number, maxCents: number, below: string): string {
+  const where = marketplaceName(marketplace);
+  const floor = floorCents == null ? "each item's saved floor" : `the ${money(floorCents)} shared floor`;
+  const belowText = below === "decline" ? `create a Decline approval` : "leave the offer unanswered";
+  return `When you turn this rule on for ${where}: offers at or above ${floor} create an Accept approval; offers from ${money(minCents)} to ${money(maxCents)} create a Counter approval at the floor; lower offers ${belowText}. Nothing is sent to ${where} until you confirm an approval.`;
+}
+
+function rulePayload(
+  floorCents: number | null, minCents: number, maxCents: number,
+  below: "decline" | "leave_unanswered", enabled: boolean,
+): BuyerOfferRuleInput {
+  return {
+    floor_cents: floorCents, counter_band_min_cents: minCents, counter_band_max_cents: maxCents,
+    below_band_action: below, enabled, confirm: enabled,
+  };
+}
+
+function OfferRuleCard({
+  rule, busy, onSave,
+}: {
+  rule: BuyerOfferRuleView;
+  busy: boolean;
+  onSave: (marketplace: string, body: BuyerOfferRuleInput) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [floor, setFloor] = useState(centsToDollars(rule.floor_cents));
+  const [bandMin, setBandMin] = useState(centsToDollars(rule.counter_band_min_cents));
+  const [bandMax, setBandMax] = useState(centsToDollars(rule.counter_band_max_cents));
+  const [below, setBelow] = useState<"decline" | "leave_unanswered">(rule.below_band_action ?? "decline");
+  const [error, setError] = useState<string | null>(null);
+  const build = (enabled: boolean): BuyerOfferRuleInput | null => {
+    const floorCents = dollarsToCents(floor);
+    const minCents = dollarsToCents(bandMin);
+    const maxCents = dollarsToCents(bandMax);
+    if (floorCents !== null && Number.isNaN(floorCents)) {
+      setError("Enter a valid shared floor amount, or leave it blank to use each item's saved floor.");
+      return null;
+    }
+    if (minCents === null || Number.isNaN(minCents) || maxCents === null || Number.isNaN(maxCents)) {
+      setError("Enter a minimum and maximum offer amount for the counter band.");
+      return null;
+    }
+    if (minCents > maxCents) {
+      setError("The counter band minimum cannot be more than its maximum.");
+      return null;
+    }
+    setError(null);
+    return rulePayload(floorCents, minCents, maxCents, below, enabled);
+  };
+  const save = async (enabled: boolean) => {
+    const body = build(enabled);
+    if (!body) return;
+    if (enabled) {
+      const confirmed = await confirmDialog(
+        ruleExplanation(
+          rule.marketplace, body.floor_cents ?? null,
+          body.counter_band_min_cents ?? 0, body.counter_band_max_cents ?? 0,
+          body.below_band_action ?? "decline",
+        ),
+        { confirmLabel: rule.enabled ? "Save and keep on" : "Turn on rule", cancelLabel: "Cancel" },
+      );
+      if (!confirmed) return;
+    }
+    onSave(rule.marketplace, body);
+  };
+  const pause = () => {
+    if (rule.counter_band_min_cents == null || rule.counter_band_max_cents == null) return;
+    onSave(rule.marketplace, rulePayload(
+      rule.floor_cents ?? null, rule.counter_band_min_cents, rule.counter_band_max_cents,
+      rule.below_band_action ?? "decline", false,
+    ));
+  };
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-border/60 bg-background/50 p-3">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">{marketplaceName(rule.marketplace)}</span>
+            <Badge variant={rule.enabled ? "default" : "secondary"} size="sm">
+              {rule.enabled ? "On" : rule.configured ? "Paused" : "Not set up"}
+            </Badge>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">{ruleSummary(rule)}</p>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {rule.enabled ? (
+            <Button type="button" variant="outline" size="sm" onClick={pause} disabled={busy}>Pause rule</Button>
+          ) : null}
+          <Button type="button" variant="outline" size="sm" onClick={() => setEditing((value) => !value)} disabled={busy}>
+            {editing ? "Close" : rule.configured ? "Edit" : "Set up"}
+          </Button>
+        </div>
+      </div>
+      {editing ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            Shared floor (optional)
+            <Input
+              type="number" inputMode="decimal" min="0" step="0.01" value={floor}
+              onChange={(event) => setFloor(event.target.value)}
+              aria-label={`${marketplaceName(rule.marketplace)} shared floor`}
+              placeholder="Uses each item's saved floor"
+              disabled={busy}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            Below band behavior
+            <Select
+              value={below}
+              onValueChange={(next) => setBelow(next as "decline" | "leave_unanswered")}
+              disabled={busy}
+            >
+              <SelectTrigger size="sm" aria-label={`${marketplaceName(rule.marketplace)} below band behavior`}>
+                <SelectValue>{below === "decline" ? "Recommend decline" : "Leave unanswered"}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="decline">Recommend decline</SelectItem>
+                <SelectItem value="leave_unanswered">Leave unanswered</SelectItem>
+              </SelectPopup>
+            </Select>
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            Counter band minimum offer
+            <Input
+              type="number" inputMode="decimal" min="0" step="0.01" value={bandMin}
+              onChange={(event) => setBandMin(event.target.value)}
+              aria-label={`${marketplaceName(rule.marketplace)} counter band minimum`}
+              disabled={busy}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            Counter band maximum offer
+            <Input
+              type="number" inputMode="decimal" min="0" step="0.01" value={bandMax}
+              onChange={(event) => setBandMax(event.target.value)}
+              aria-label={`${marketplaceName(rule.marketplace)} counter band maximum`}
+              disabled={busy}
+            />
+          </label>
+          <div className="sm:col-span-2">
+            <PageNote>{ruleExplanation(
+              rule.marketplace,
+              dollarsToCents(floor) != null && !Number.isNaN(dollarsToCents(floor)) ? dollarsToCents(floor) : null,
+              dollarsToCents(bandMin) != null && !Number.isNaN(dollarsToCents(bandMin)) ? dollarsToCents(bandMin)! : 0,
+              dollarsToCents(bandMax) != null && !Number.isNaN(dollarsToCents(bandMax)) ? dollarsToCents(bandMax)! : 0,
+              below,
+            )}</PageNote>
+          </div>
+          {error ? <p role="alert" className="text-xs text-destructive sm:col-span-2">{error}</p> : null}
+          <div className="flex flex-wrap gap-1.5 sm:col-span-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => { void save(false); }} disabled={busy}>
+              Save paused
+            </Button>
+            <Button type="button" size="sm" onClick={() => { void save(true); }} disabled={busy}>
+              {rule.enabled ? "Save and keep on" : "Save and turn on"}
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={busy}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function decisionText(decision: BuyerOfferDecision): string {
+  const label = decision.recommendation === "accept"
+    ? "Accept"
+    : decision.recommendation === "counter"
+      ? `Counter at ${money(decision.counter_amount_cents, decision.currency)}`
+      : decision.recommendation === "decline"
+        ? "Decline"
+        : decision.recommendation === "leave_unanswered"
+          ? "Leave unanswered"
+          : "No action";
+  return `Rule: ${label}${decision.detail ? ` — ${decision.detail}` : ""}`;
+}
+
+function approvalConfirmation(approval: BuyerOfferApproval): string {
+  const where = marketplaceName(approval.marketplace);
+  const item = approval.title || "this item";
+  const offer = money(approval.offer_amount_cents, approval.currency);
+  if (approval.action === "counter") {
+    return `Counter the buyer's ${offer} offer on ${where} for "${item}" with ${money(approval.counter_amount_cents, approval.currency)}?`;
+  }
+  if (approval.action === "accept") {
+    return `Accept the buyer's ${offer} offer on ${where} for "${item}"? Anteroom records the sale when ${where} reports it; it does not mark the item sold manually.`;
+  }
+  return `Decline the buyer's ${offer} offer on ${where} for "${item}"?`;
+}
+
+function approvalActionLabel(approval: BuyerOfferApproval): string {
+  if (approval.action === "counter") return `Approve counter ${money(approval.counter_amount_cents, approval.currency)}`;
+  return approval.action === "accept" ? "Approve accept" : "Approve decline";
+}
+
 function OfferCard({
-  offer, marketplace, actions, counterOpen, counterDollars, disabled,
+  offer, marketplace, actions, decision, counterOpen, counterDollars, disabled,
   onCounterDollars, onAction, onCounterCancel,
 }: {
   offer: BuyerInboxOffer;
   marketplace: string;
   actions: BuyerInboxOfferAction[];
+  decision?: BuyerOfferDecision | null;
   counterOpen: boolean;
   counterDollars: string;
   disabled: boolean;
@@ -112,6 +334,7 @@ function OfferCard({
         <div><dt className="text-muted-foreground">Your cost</dt><dd>{offer.cost_cents == null ? "Not recorded" : money(offer.cost_cents, offer.currency)}</dd></div>
       </dl>
       <PageNote>Fees are a typical estimate for {marketplaceName(marketplace)}; check the marketplace for the final payout.</PageNote>
+      {decision ? <PageNote>{decisionText(decision)}</PageNote> : null}
       {statusText ? (
         <p role="status" className={latest?.status === "failed" || latest?.status === "unconfirmed" ? "text-warning-foreground" : "text-foreground"}>
           {statusText}
@@ -314,6 +537,10 @@ function ThreadDetailView({
     }
     return byMessage;
   }, [detail.offer_actions]);
+  const decisionsByMessage = useMemo(
+    () => new Map((detail.offer_decisions ?? []).map((decision) => [decision.message_id, decision])),
+    [detail.offer_decisions],
+  );
   const sendReply = async () => {
     const body = reply.trim();
     if (!body) return;
@@ -365,6 +592,7 @@ function ThreadDetailView({
                 offer={message.offer}
                 marketplace={thread.marketplace}
                 actions={actionsByMessage.get(message.id) ?? []}
+                decision={decisionsByMessage.get(message.id) ?? null}
                 counterOpen={counterFor === message.id}
                 counterDollars={counterDollars}
                 disabled={offerActionMutation.isPending}
@@ -447,6 +675,10 @@ export function BuyerInboxPage({
   const client = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [rulesNotice, setRulesNotice] = useState<string | null>(null);
+  const [rulesError, setRulesError] = useState<string | null>(null);
   const list = useQuery({
     queryKey: INBOX_KEY,
     queryFn: ({ signal }) => api.buyerInbox.list(signal),
@@ -459,6 +691,68 @@ export function BuyerInboxPage({
     queryFn: ({ signal }) => api.buyerInbox.thread(activeId!, signal),
     enabled: Boolean(activeId),
   });
+  const rulesQuery = useQuery({
+    queryKey: [...INBOX_KEY, "offer-rules"],
+    queryFn: ({ signal }) => api.buyerInbox.offerRules(signal),
+  });
+  const approvalsQuery = useQuery({
+    queryKey: [...INBOX_KEY, "offer-approvals"],
+    queryFn: ({ signal }) => api.buyerInbox.offerApprovals(signal),
+    refetchInterval: POLL_MS,
+  });
+  const saveRule = useMutation({
+    mutationFn: ({ marketplace, body }: { marketplace: string; body: BuyerOfferRuleInput }) =>
+      api.buyerInbox.saveOfferRule(marketplace, body),
+    onMutate: () => { setRulesError(null); setRulesNotice(null); },
+    onSuccess: async (saved) => {
+      setRulesNotice(saved.enabled
+        ? `${marketplaceName(saved.marketplace)} offer rule is on. Every match still waits for your approval.`
+        : `${marketplaceName(saved.marketplace)} offer rule saved paused.`);
+      await client.invalidateQueries({ queryKey: INBOX_KEY });
+    },
+    onError: (failure) => setRulesError(failure instanceof Error ? failure.message : "Couldn't save this offer rule."),
+  });
+  const executeApproval = useMutation({
+    mutationFn: (approval: BuyerOfferApproval) =>
+      api.buyerInbox.executeOfferApproval(approval.id, { client_request_id: newRequestId(), confirm: true }),
+    onMutate: () => { setApprovalError(null); setApprovalNotice(null); },
+    onSuccess: async (result) => {
+      const action = result.action;
+      if (action?.status === "sent") {
+        setApprovalNotice(action.action === "counter"
+          ? `Counter sent on ${marketplaceName(result.approval.marketplace)}.`
+          : `Offer ${action.action === "accept" ? "accepted" : "declined"} on ${marketplaceName(result.approval.marketplace)}.`);
+      } else if (action?.status === "unconfirmed") {
+        setApprovalNotice("The marketplace didn't confirm this offer action. Check the marketplace before acting again.");
+      } else if (action?.status === "failed") {
+        setApprovalError(offerActionFailure(action.error_class));
+      } else if (result.approval.status === "approved") {
+        setApprovalNotice("This offer approval was already confirmed.");
+      } else {
+        setApprovalNotice("Offer action is still being sent.");
+      }
+      await client.invalidateQueries({ queryKey: INBOX_KEY });
+    },
+    onError: (failure) => {
+      setApprovalError(failure instanceof Error ? failure.message : "Couldn't execute this offer approval.");
+      setApprovalNotice("The action may have been sent. Check the marketplace before acting again.");
+    },
+  });
+  const dismissApproval = useMutation({
+    mutationFn: (approval: BuyerOfferApproval) => api.buyerInbox.dismissOfferApproval(approval.id),
+    onMutate: () => { setApprovalError(null); setApprovalNotice(null); },
+    onSuccess: async () => {
+      setApprovalNotice("Offer approval dismissed.");
+      await client.invalidateQueries({ queryKey: INBOX_KEY });
+    },
+    onError: (failure) => setApprovalError(failure instanceof Error ? failure.message : "Couldn't dismiss this offer approval."),
+  });
+  const askApproval = async (approval: BuyerOfferApproval) => {
+    const confirmed = await confirmDialog(approvalConfirmation(approval), {
+      confirmLabel: approvalActionLabel(approval), cancelLabel: "Cancel",
+    });
+    if (confirmed) executeApproval.mutate(approval);
+  };
   const markRead = useMutation({
     mutationFn: (threadId: string) => api.buyerInbox.markRead(threadId),
     onSuccess: (updated, threadId) => {
@@ -533,6 +827,90 @@ export function BuyerInboxPage({
         </div>
       ))}
       {syncError ? <PageNote role="alert" className="text-destructive">{syncError}</PageNote> : null}
+      {approvalNotice ? <p role="status" className="text-xs text-muted-foreground">{approvalNotice}</p> : null}
+      {approvalError ? <p role="alert" className="text-xs text-destructive">{approvalError}</p> : null}
+      {approvalsQuery.data?.approvals.length ? (
+        <Panel divided={false} className="p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">Offer approvals</span>
+            <Badge variant="secondary" size="sm">{approvalsQuery.data.approvals.length} waiting</Badge>
+          </div>
+          <PageNote>Review each recommendation and confirm once before anything is sent. Nothing changes on the marketplace until you approve it.</PageNote>
+          <div className="mt-3 grid gap-2">
+            {approvalsQuery.data.approvals.map((approval) => (
+              <div key={approval.id} className="flex flex-col gap-2 rounded-lg border border-border/60 bg-background/50 p-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{approval.title || "Buyer offer"}</span>
+                    <Badge variant="secondary" size="sm">{marketplaceName(approval.marketplace)}</Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-foreground">
+                    Offer {money(approval.offer_amount_cents, approval.currency)} ·{" "}
+                    {approval.action === "counter"
+                      ? `recommend counter at ${money(approval.counter_amount_cents, approval.currency)}`
+                      : approval.action === "accept"
+                        ? `recommend accept (floor ${money(approval.floor_cents, approval.currency)})`
+                        : "recommend decline"}
+                  </p>
+                  {approval.detail || approval.reason ? (
+                    <PageNote>{approval.detail || approval.reason}</PageNote>
+                  ) : null}
+                  {approval.linked_action?.status === "failed" && approval.linked_action.error_class ? (
+                    <p role="alert" className="text-xs text-destructive">{offerActionFailure(approval.linked_action.error_class)}</p>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    type="button" variant="ghost" size="sm"
+                    onClick={() => setSelectedId(approval.thread_id)}
+                  >
+                    Open conversation
+                  </Button>
+                  <Button
+                    type="button" size="sm"
+                    onClick={() => { void askApproval(approval); }}
+                    disabled={executeApproval.isPending || dismissApproval.isPending}
+                  >
+                    {approvalActionLabel(approval)}
+                  </Button>
+                  <Button
+                    type="button" variant="outline" size="sm"
+                    onClick={() => dismissApproval.mutate(approval)}
+                    disabled={executeApproval.isPending || dismissApproval.isPending}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      ) : null}
+      <Panel divided={false} className="p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium">Offer rules</span>
+          <Badge variant="secondary" size="sm">Paused by default</Badge>
+        </div>
+        <PageNote>Rules recommend Accept, Counter or Decline cards for incoming offers. Every recommendation waits for your confirmation; Anteroom never answers a buyer automatically.</PageNote>
+        {rulesNotice ? <p role="status" className="mt-2 text-xs text-muted-foreground">{rulesNotice}</p> : null}
+        {rulesError ? <p role="alert" className="mt-2 text-xs text-destructive">{rulesError}</p> : null}
+        {rulesQuery.isError ? (
+          <PageNote role="alert" className="mt-2 text-destructive">Couldn&apos;t load offer rules.</PageNote>
+        ) : rulesQuery.isLoading ? (
+          <PageNote className="mt-2">Loading offer rules…</PageNote>
+        ) : (
+          <div className="mt-3 grid gap-2 lg:grid-cols-2">
+            {(rulesQuery.data?.rules ?? []).map((rule) => (
+              <OfferRuleCard
+                key={`${rule.marketplace}:${rule.updated_at ?? "unset"}`}
+                rule={rule}
+                busy={saveRule.isPending}
+                onSave={(marketplace, body) => saveRule.mutate({ marketplace, body })}
+              />
+            ))}
+          </div>
+        )}
+      </Panel>
       {list.isError ? (
         <PageError
           message={list.error instanceof Error ? list.error.message : "Couldn't load the buyer inbox."}

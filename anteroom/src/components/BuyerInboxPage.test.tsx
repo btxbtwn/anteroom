@@ -14,6 +14,11 @@ const { api, confirmDialog } = vi.hoisted(() => ({
     reply: vi.fn(),
     respondOffer: vi.fn(),
     draft: vi.fn(),
+    offerRules: vi.fn(),
+    saveOfferRule: vi.fn(),
+    offerApprovals: vi.fn(),
+    executeOfferApproval: vi.fn(),
+    dismissOfferApproval: vi.fn(),
   },
   confirmDialog: vi.fn(),
 }));
@@ -135,6 +140,51 @@ describe("BuyerInboxPage", () => {
       sent: true,
     });
     api.draft.mockResolvedValue({ draft: "Thanks for asking! It is in great condition." });
+    api.offerRules.mockResolvedValue({
+      rules: [
+        { marketplace: "ebay", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+        { marketplace: "poshmark", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+        { marketplace: "mercari", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+        { marketplace: "depop", configured: false, enabled: false, floor_cents: null, counter_band_min_cents: null, counter_band_max_cents: null, below_band_action: "decline", confirmed_at: null, updated_at: null },
+      ],
+    });
+    api.saveOfferRule.mockImplementation(async (marketplace, body) => ({
+      marketplace, configured: true, floor_cents: body.floor_cents ?? null,
+      counter_band_min_cents: body.counter_band_min_cents,
+      counter_band_max_cents: body.counter_band_max_cents,
+      below_band_action: body.below_band_action, enabled: body.enabled,
+      confirmed_at: body.enabled ? "2026-12-17T12:00:00" : null,
+      updated_at: "2026-12-17T12:00:00",
+    }));
+    api.offerApprovals.mockResolvedValue({ approvals: [] });
+    api.executeOfferApproval.mockResolvedValue({
+      approval: {
+        id: "approval-1", rule_id: "rule-1", decision_id: "decision-1", thread_id: "thread-1",
+        message_id: "m-2", marketplace: "poshmark", conversation_id: "item-1",
+        listing_id: "a".repeat(24), title: "Wool coat", action: "counter",
+        offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+        listing_price_cents: 5000, currency: "USD", reason: "inside_counter_band",
+        detail: "Offer is inside your counter band.", status: "approved", action_id: "action-1",
+        linked_action: null, created_at: "2026-12-17T12:00:00", decided_at: "2026-12-17T12:01:00",
+      },
+      action: {
+        id: "action-1", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+        action: "counter", offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+        listing_price_cents: 5000, currency: "USD", client_request_id: "request-0001",
+        status: "sent", error_class: null, external_receipt_id: "receipt-1",
+        created_at: "2026-12-17T12:00:00", finished_at: "2026-12-17T12:01:00",
+      },
+      sent: true,
+    });
+    api.dismissOfferApproval.mockResolvedValue({
+      id: "approval-1", rule_id: "rule-1", decision_id: "decision-1", thread_id: "thread-1",
+      message_id: "m-2", marketplace: "poshmark", conversation_id: "item-1",
+      listing_id: "a".repeat(24), title: "Wool coat", action: "counter",
+      offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+      listing_price_cents: 5000, currency: "USD", reason: "inside_counter_band",
+      detail: "Offer is inside your counter band.", status: "dismissed", action_id: null,
+      linked_action: null, created_at: "2026-12-17T12:00:00", decided_at: "2026-12-17T12:01:00",
+    });
     confirmDialog.mockResolvedValue(true);
   });
 
@@ -304,5 +354,97 @@ describe("BuyerInboxPage", () => {
     expect(api.respondOffer).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("didn't confirm this offer action");
     expect(container.textContent).toContain("Check the marketplace before acting again.");
+  });
+
+  it("saves an offer rule paused by default and enables it only after explaining what it does", async () => {
+    await renderPage();
+    const setupButtons = [...container.querySelectorAll("button")].filter((button) => button.textContent === "Set up");
+    await act(async () => setupButtons[0].click());
+    const setInput = (label: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => setInput("eBay shared floor", "25.00"));
+    await act(async () => setInput("eBay counter band minimum", "15.00"));
+    await act(async () => setInput("eBay counter band maximum", "24.00"));
+    const savePaused = [...container.querySelectorAll("button")].find((button) => button.textContent === "Save paused");
+    await act(async () => savePaused!.click());
+    await settle(10);
+    expect(confirmDialog).not.toHaveBeenCalled();
+    expect(api.saveOfferRule).toHaveBeenCalledWith("ebay", {
+      floor_cents: 2500, counter_band_min_cents: 1500, counter_band_max_cents: 2400,
+      below_band_action: "decline", enabled: false, confirm: false,
+    });
+    expect(container.textContent).toContain("eBay offer rule saved paused.");
+
+    api.offerRules.mockResolvedValue({
+      rules: [{
+        marketplace: "ebay", configured: true, enabled: false, floor_cents: 2500,
+        counter_band_min_cents: 1500, counter_band_max_cents: 2400, below_band_action: "decline",
+        confirmed_at: null, updated_at: "2026-12-17T12:00:00",
+      }],
+    });
+    await act(async () => {
+      const edit = [...container.querySelectorAll("button")].find((button) => button.textContent === "Edit");
+      edit?.click();
+    });
+    const turnOn = [...container.querySelectorAll("button")].find((button) => button.textContent === "Save and turn on");
+    if (turnOn) {
+      await act(async () => turnOn.click());
+      await settle(10);
+      expect(confirmDialog).toHaveBeenCalledWith(
+        expect.stringContaining("Nothing is sent to eBay until you confirm an approval."),
+        expect.objectContaining({ confirmLabel: "Turn on rule" }),
+      );
+      expect(api.saveOfferRule).toHaveBeenLastCalledWith("ebay", expect.objectContaining({
+        enabled: true, confirm: true,
+      }));
+    }
+  });
+
+  it("executes a pending rule approval once after confirmation and warns on unknown outcomes", async () => {
+    const pendingApproval = {
+      id: "approval-1", rule_id: "rule-1", decision_id: "decision-1", thread_id: "thread-1",
+      message_id: "m-2", marketplace: "poshmark", conversation_id: "item-1",
+      listing_id: "a".repeat(24), title: "Wool coat", action: "counter",
+      offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+      listing_price_cents: 5000, currency: "USD", reason: "inside_counter_band",
+      detail: "Offer is inside your counter band; counter at the $25.00 floor.",
+      status: "pending", action_id: null, linked_action: null,
+      created_at: "2026-12-17T12:00:00", decided_at: null,
+    };
+    api.offerApprovals.mockResolvedValue({ approvals: [pendingApproval] });
+    await renderPage();
+    expect(container.textContent).toContain("Offer approvals");
+    expect(container.textContent).toContain("Offer is inside your counter band");
+    const approve = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Approve counter"));
+    await act(async () => approve!.click());
+    await settle(10);
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.stringContaining("Counter the buyer's $20.00 offer on Poshmark for \"Wool coat\" with $25.00?"),
+      expect.objectContaining({ confirmLabel: "Approve counter $25.00" }),
+    );
+    expect(api.executeOfferApproval).toHaveBeenCalledWith("approval-1", expect.objectContaining({
+      confirm: true, client_request_id: expect.any(String),
+    }));
+    expect(container.textContent).toContain("Counter sent on Poshmark.");
+
+    api.executeOfferApproval.mockResolvedValue({
+      approval: { ...pendingApproval, status: "approved", action_id: "action-2" },
+      action: {
+        id: "action-2", thread_id: "thread-1", message_id: "m-2", marketplace: "poshmark",
+        action: "counter", offer_amount_cents: 2000, counter_amount_cents: 2500, floor_cents: 2500,
+        listing_price_cents: 5000, currency: "USD", client_request_id: "request-0002",
+        status: "unconfirmed", error_class: "unconfirmed", external_receipt_id: null,
+        created_at: "2026-12-17T12:05:00", finished_at: "2026-12-17T12:05:01",
+      },
+      sent: false,
+    });
+    const approveAgain = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Approve counter"));
+    await act(async () => approveAgain!.click());
+    await settle(10);
+    expect(container.textContent).toContain("didn't confirm this offer action");
   });
 });

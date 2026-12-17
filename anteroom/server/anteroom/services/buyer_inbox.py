@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
 import httpx
-from sqlalchemy import func, select, text, update
+from sqlalchemy import and_, func, select, text, update
 from sqlalchemy.orm import Session
 
 from anteroom.models.buyer_inbox import (
@@ -28,6 +28,9 @@ from anteroom.models.buyer_inbox import (
     BuyerInboxReply,
     BuyerInboxSource,
     BuyerInboxThread,
+    BuyerOfferApproval,
+    BuyerOfferRule,
+    BuyerOfferRuleDecision,
 )
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
@@ -67,6 +70,10 @@ class InboxError(ValueError):
 
 class OfferActionError(InboxError):
     """A refused offer action before anything was sent to the marketplace."""
+
+
+class OfferRuleError(InboxError):
+    """A refused offer rule save or approval change."""
 
 
 @dataclass(frozen=True)
@@ -270,7 +277,9 @@ def apply_capture(db: Session, marketplace: str, threads: list[CapturedThread], 
         raise InboxError("unsupported marketplace")
     owner = _owner(db)
     with _serialize_sync(db, owner, marketplace):
-        return _apply_capture_locked(db, owner, marketplace, threads, observed)
+        result = _apply_capture_locked(db, owner, marketplace, threads, observed)
+        evaluate_offer_rules(db, owner, observed, commit=True)
+        return result
 
 
 def _apply_capture_locked(db: Session, owner: str, marketplace: str,
@@ -651,6 +660,9 @@ def thread_detail(db: Session, thread_id: str, *, mark_read: bool = False) -> di
     offer_actions = list(db.scalars(select(BuyerInboxOfferAction).where(
         BuyerInboxOfferAction.user_id == owner, BuyerInboxOfferAction.thread_id == thread.id,
     ).order_by(BuyerInboxOfferAction.created_at, BuyerInboxOfferAction.id)))
+    offer_decisions = list(db.scalars(select(BuyerOfferRuleDecision).where(
+        BuyerOfferRuleDecision.user_id == owner, BuyerOfferRuleDecision.thread_id == thread.id,
+    ).order_by(BuyerOfferRuleDecision.created_at, BuyerOfferRuleDecision.id)))
     if mark_read:
         db.execute(update(BuyerInboxMessage).where(
             BuyerInboxMessage.user_id == owner, BuyerInboxMessage.thread_id == thread.id,
@@ -674,6 +686,7 @@ def thread_detail(db: Session, thread_id: str, *, mark_read: bool = False) -> di
             "created_at": _iso(row.created_at), "sent_at": _iso(row.sent_at),
         } for row in replies],
         "offer_actions": [_offer_action_view(row) for row in offer_actions],
+        "offer_decisions": [_decision_view(row) for row in offer_decisions],
         "listing": {
             "conversation_id": thread.conversation_id, "listing_id": thread.listing_id,
             "title": title, "price_cents": price_cents, "cost_cents": cost_cents,
@@ -685,18 +698,21 @@ def thread_detail(db: Session, thread_id: str, *, mark_read: bool = False) -> di
 def prepare_offer_action(
     db: Session, thread_id: str, message_id: str, *, action: str,
     counter_amount_cents: int | None, client_request_id: str,
+    floor_override_cents: int | None = None,
 ) -> dict | None:
     owner = _owner(db)
     request_id = _identifier(client_request_id, 64)
     with _serialize_offer_action(db, owner, message_id):
         return _prepare_offer_action_locked(
             db, owner, request_id, thread_id, message_id, action, counter_amount_cents,
+            floor_override_cents=floor_override_cents,
         )
 
 
 def _prepare_offer_action_locked(
     db: Session, owner: str, request_id: str, thread_id: str, message_id: str,
     action: str, counter_amount_cents: int | None,
+    *, floor_override_cents: int | None = None, approval_id: str | None = None,
 ) -> dict | None:
     thread = db.scalar(select(BuyerInboxThread).where(
         BuyerInboxThread.user_id == owner, BuyerInboxThread.id == thread_id,
@@ -733,7 +749,14 @@ def _prepare_offer_action_locked(
         raise OfferActionError(
             "This offer already has an action waiting, confirmed or unconfirmed. Check the marketplace before acting again."
         )
-    price_cents, _cost_cents, floor_cents, _notes, _title = _listing_values(db, thread)
+    price_cents, _cost_cents, saved_floor_cents, _notes, _title = _listing_values(db, thread)
+    if floor_override_cents is not None:
+        floor_cents = (
+            max(floor_override_cents, saved_floor_cents)
+            if saved_floor_cents is not None else floor_override_cents
+        )
+    else:
+        floor_cents = saved_floor_cents
     offer_cents = message.offer_amount_cents
     currency = message.currency or "USD"
     if action == "counter":
@@ -764,9 +787,23 @@ def _prepare_offer_action_locked(
         client_request_id=request_id, status="pending", created_at=_now(),
     )
     db.add(row)
+    db.flush()
+    if approval_id is None:
+        pending_approvals = list(db.scalars(select(BuyerOfferApproval).where(
+            BuyerOfferApproval.user_id == owner,
+            BuyerOfferApproval.thread_id == thread.id,
+            BuyerOfferApproval.message_id == message.id,
+            BuyerOfferApproval.status == "pending",
+        )))
+        for approval in pending_approvals:
+            approval.status = "approved"
+            approval.action_id = row.id
+            approval.decided_at = _now()
+            approval.decided_by = "seller"
     db.commit()
     return {
         "existing": False, "action_id": row.id, "action": action,
+        "approval_id": approval_id,
         "marketplace": thread.marketplace, "listing_id": thread.listing_id,
         "external_thread_id": thread.external_thread_id,
         "external_message_id": message.external_message_id,
@@ -793,6 +830,388 @@ def settle_offer_action(
         row.finished_at = _now()
     db.commit()
     return _offer_action_view(row)
+
+
+def _rule_view(row: BuyerOfferRule | None, marketplace: str) -> dict:
+    if row is None:
+        return {
+            "marketplace": marketplace, "configured": False, "enabled": False,
+            "floor_cents": None, "counter_band_min_cents": None, "counter_band_max_cents": None,
+            "below_band_action": "decline", "confirmed_at": None, "updated_at": None,
+        }
+    return {
+        "marketplace": row.marketplace, "configured": True, "enabled": row.enabled,
+        "floor_cents": row.floor_cents, "counter_band_min_cents": row.counter_band_min_cents,
+        "counter_band_max_cents": row.counter_band_max_cents,
+        "below_band_action": row.below_band_action,
+        "confirmed_at": _iso(row.confirmed_at), "updated_at": _iso(row.updated_at),
+    }
+
+
+def _decision_view(row: BuyerOfferRuleDecision) -> dict:
+    return {
+        "id": row.id, "rule_id": row.rule_id, "thread_id": row.thread_id,
+        "message_id": row.message_id, "marketplace": row.marketplace,
+        "listing_id": row.listing_id, "offer_amount_cents": row.offer_amount_cents,
+        "counter_amount_cents": row.counter_amount_cents, "floor_cents": row.floor_cents,
+        "listing_price_cents": row.listing_price_cents, "currency": row.currency or "USD",
+        "recommendation": row.recommendation, "reason": row.reason, "detail": row.detail,
+        "created_at": _iso(row.created_at),
+    }
+
+
+def _approval_view(row: BuyerOfferApproval, action: BuyerInboxOfferAction | None = None) -> dict:
+    return {
+        "id": row.id, "rule_id": row.rule_id, "decision_id": row.decision_id,
+        "thread_id": row.thread_id, "message_id": row.message_id,
+        "marketplace": row.marketplace, "conversation_id": row.conversation_id,
+        "listing_id": row.listing_id, "title": row.title, "action": row.action,
+        "offer_amount_cents": row.offer_amount_cents,
+        "counter_amount_cents": row.counter_amount_cents, "floor_cents": row.floor_cents,
+        "listing_price_cents": row.listing_price_cents, "currency": row.currency or "USD",
+        "reason": row.reason, "detail": row.detail, "status": row.status,
+        "action_id": row.action_id,
+        "linked_action": _offer_action_view(action) if action is not None else None,
+        "created_at": _iso(row.created_at), "decided_at": _iso(row.decided_at),
+    }
+
+
+def _approval_action(db: Session, owner: str, row: BuyerOfferApproval) -> BuyerInboxOfferAction | None:
+    if not row.action_id:
+        return None
+    return db.scalar(select(BuyerInboxOfferAction).where(
+        BuyerInboxOfferAction.user_id == owner, BuyerInboxOfferAction.id == row.action_id,
+    ))
+
+
+def offer_rules(db: Session) -> dict:
+    owner = _owner(db)
+    rows = {
+        row.marketplace: row for row in db.scalars(select(BuyerOfferRule).where(
+            BuyerOfferRule.user_id == owner,
+        ))
+    }
+    return {"rules": [_rule_view(rows.get(marketplace), marketplace)
+                      for marketplace in OFFER_ACTION_MARKETPLACES]}
+
+
+def save_offer_rule(
+    db: Session, marketplace: str, *, floor_cents: int | None,
+    counter_band_min_cents: int, counter_band_max_cents: int,
+    below_band_action: str, enabled: bool, confirm: bool,
+) -> dict:
+    owner = _owner(db)
+    if marketplace not in OFFER_ACTION_MARKETPLACES:
+        raise OfferRuleError("Offer rules are available for eBay, Poshmark, Mercari and Depop.")
+    if floor_cents is not None and (
+        type(floor_cents) is not int or floor_cents <= 0 or floor_cents > 100_000_000
+    ):
+        raise OfferRuleError("Enter a valid shared floor amount.")
+    if (type(counter_band_min_cents) is not int or type(counter_band_max_cents) is not int
+            or counter_band_min_cents <= 0 or counter_band_max_cents <= 0
+            or counter_band_max_cents > 100_000_000):
+        raise OfferRuleError("Enter a valid counter band.")
+    if counter_band_min_cents > counter_band_max_cents:
+        raise OfferRuleError("The counter band minimum cannot be more than its maximum.")
+    if below_band_action not in ("decline", "leave_unanswered"):
+        raise OfferRuleError("Choose decline or leave unanswered for offers below the band.")
+    if enabled and confirm is not True:
+        raise OfferRuleError("Confirm you understand what this offer rule will do before turning it on.")
+    row = db.scalar(select(BuyerOfferRule).where(
+        BuyerOfferRule.user_id == owner, BuyerOfferRule.marketplace == marketplace,
+    ))
+    now = _now()
+    if row is None:
+        row = BuyerOfferRule(user_id=owner, marketplace=marketplace, created_at=now)
+        db.add(row)
+    row.floor_cents = floor_cents
+    row.counter_band_min_cents = counter_band_min_cents
+    row.counter_band_max_cents = counter_band_max_cents
+    row.below_band_action = below_band_action
+    row.enabled = bool(enabled)
+    row.confirmed_at = now if enabled else None
+    row.updated_at = now
+    db.commit()
+    evaluate_offer_rules(db, owner, now, commit=True)
+    return _rule_view(row, marketplace)
+
+
+def evaluate_offer_rules(
+    db: Session, owner: str | None = None, now: datetime | None = None, *, commit: bool = True,
+) -> dict:
+    resolved_owner = owner or _owner(db)
+    observed = now or _now()
+    with _serialize_offer_action(db, resolved_owner, "rules"):
+        return _evaluate_offer_rules_locked(db, resolved_owner, observed, commit=commit)
+
+
+def _evaluate_offer_rules_locked(
+    db: Session, owner: str, observed: datetime, *, commit: bool,
+) -> dict:
+    rules = {
+        row.marketplace: row for row in db.scalars(select(BuyerOfferRule).where(
+            BuyerOfferRule.user_id == owner, BuyerOfferRule.enabled.is_(True),
+            BuyerOfferRule.marketplace.in_(OFFER_ACTION_MARKETPLACES),
+        ))
+    }
+    counts = {"decisions": 0, "approvals": 0}
+    if not rules:
+        return counts
+    decided_messages = set(db.scalars(select(BuyerOfferRuleDecision.message_id).where(
+        BuyerOfferRuleDecision.user_id == owner,
+    )))
+    rows = db.execute(select(BuyerInboxMessage, BuyerInboxThread).join(
+        BuyerInboxThread,
+        and_(
+            BuyerInboxThread.user_id == BuyerInboxMessage.user_id,
+            BuyerInboxThread.id == BuyerInboxMessage.thread_id,
+        ),
+    ).where(
+        BuyerInboxMessage.user_id == owner,
+        BuyerInboxMessage.kind == "offer",
+        BuyerInboxMessage.direction == "buyer",
+        BuyerInboxThread.marketplace.in_(list(rules)),
+    ).order_by(BuyerInboxMessage.created_at.desc(), BuyerInboxMessage.id).limit(500)).all()
+    for message, thread in rows:
+        if message.id in decided_messages:
+            continue
+        rule = rules[thread.marketplace]
+        offer_cents = message.offer_amount_cents
+        if offer_cents is None:
+            continue
+        existing_action = db.scalar(select(BuyerInboxOfferAction.id).where(
+            BuyerInboxOfferAction.user_id == owner,
+            BuyerInboxOfferAction.thread_id == thread.id,
+            BuyerInboxOfferAction.message_id == message.id,
+        ).limit(1))
+        price_cents, _cost, item_floor, _notes, title = _listing_values(db, thread)
+        if existing_action is not None:
+            recommendation, counter_cents = "none", None
+            reason = "action_already_recorded"
+            detail = "This offer already has a recorded offer action."
+            floor_cents = item_floor if item_floor is not None else rule.floor_cents
+        else:
+            effective_floor = item_floor if item_floor is not None else rule.floor_cents
+            floor_cents = effective_floor
+            if effective_floor is None:
+                recommendation, counter_cents = "none", None
+                reason = "missing_floor"
+                detail = "No saved item floor or shared rule floor is set."
+            elif offer_cents >= effective_floor:
+                recommendation, counter_cents = "accept", None
+                reason = "at_or_above_floor"
+                detail = f"Offer is at or above the {_dollars(effective_floor)} floor."
+            elif rule.counter_band_min_cents <= offer_cents <= rule.counter_band_max_cents:
+                if price_cents is not None and effective_floor > price_cents:
+                    recommendation, counter_cents = "none", None
+                    reason = "floor_above_listing_price"
+                    detail = (
+                        f"The {_dollars(effective_floor)} floor is above the "
+                        f"{_dollars(price_cents)} listing price."
+                    )
+                else:
+                    recommendation, counter_cents = "counter", effective_floor
+                    reason = "inside_counter_band"
+                    detail = (
+                        f"Offer is inside your counter band; counter at the "
+                        f"{_dollars(effective_floor)} floor."
+                    )
+            elif offer_cents < rule.counter_band_min_cents:
+                recommendation = "decline" if rule.below_band_action == "decline" else "leave_unanswered"
+                counter_cents = None
+                reason = "below_counter_band"
+                detail = f"Offer is below your {_dollars(rule.counter_band_min_cents)} minimum."
+            else:
+                recommendation, counter_cents = "decline", None
+                reason = "below_floor_outside_counter_band"
+                detail = (
+                    f"Offer is below your {_dollars(effective_floor)} floor and "
+                    "outside your counter band."
+                )
+        decision = BuyerOfferRuleDecision(
+            user_id=owner, rule_id=rule.id, thread_id=thread.id, message_id=message.id,
+            marketplace=thread.marketplace, listing_id=thread.listing_id,
+            offer_amount_cents=offer_cents, counter_amount_cents=counter_cents,
+            floor_cents=floor_cents, listing_price_cents=price_cents,
+            currency=message.currency or "USD", recommendation=recommendation,
+            reason=reason, detail=detail, created_at=observed,
+        )
+        db.add(decision)
+        db.flush()
+        decided_messages.add(message.id)
+        counts["decisions"] += 1
+        if recommendation in ("accept", "decline", "counter"):
+            db.add(BuyerOfferApproval(
+                user_id=owner, rule_id=rule.id, decision_id=decision.id,
+                thread_id=thread.id, message_id=message.id, marketplace=thread.marketplace,
+                listing_id=thread.listing_id, conversation_id=thread.conversation_id,
+                title=thread.listing_title or title, action=recommendation,
+                offer_amount_cents=offer_cents, counter_amount_cents=counter_cents,
+                floor_cents=floor_cents, listing_price_cents=price_cents,
+                currency=message.currency or "USD", reason=reason, detail=detail,
+                status="pending", created_at=observed,
+            ))
+            counts["approvals"] += 1
+    db.flush()
+    if commit:
+        db.commit()
+    return counts
+
+
+def offer_approvals(db: Session, status: str = "pending") -> dict:
+    owner = _owner(db)
+    if status not in ("pending", "approved", "dismissed", "all"):
+        raise OfferRuleError("Choose pending, approved, dismissed or all approvals.")
+    query = select(BuyerOfferApproval).where(BuyerOfferApproval.user_id == owner)
+    if status != "all":
+        query = query.where(BuyerOfferApproval.status == status)
+    rows = list(db.scalars(query.order_by(BuyerOfferApproval.created_at.desc(), BuyerOfferApproval.id).limit(200)))
+    return {"approvals": [
+        _approval_view(row, _approval_action(db, owner, row)) for row in rows
+    ]}
+
+
+def prepare_approval_action(db: Session, approval_id: str, client_request_id: str) -> dict | None:
+    owner = _owner(db)
+    request_id = _identifier(client_request_id, 64)
+    approval = db.scalar(select(BuyerOfferApproval).where(
+        BuyerOfferApproval.user_id == owner, BuyerOfferApproval.id == approval_id,
+    ))
+    if approval is None:
+        return None
+    with _serialize_offer_action(db, owner, approval.message_id):
+        approval = db.scalar(select(BuyerOfferApproval).where(
+            BuyerOfferApproval.user_id == owner, BuyerOfferApproval.id == approval_id,
+        ))
+        if approval is None:
+            return None
+        if approval.status == "dismissed":
+            raise OfferActionError("This offer approval was dismissed.")
+        linked = _approval_action(db, owner, approval)
+        if approval.status == "approved":
+            return {
+                "existing": True, "approval": _approval_view(approval, linked),
+                "action": _offer_action_view(linked) if linked is not None else None,
+            }
+        thread = db.scalar(select(BuyerInboxThread).where(
+            BuyerInboxThread.user_id == owner, BuyerInboxThread.id == approval.thread_id,
+        ))
+        if thread is None:
+            raise OfferActionError("This buyer offer no longer exists.")
+        _price, _cost, saved_floor, _notes, _title = _listing_values(db, thread)
+        current_floor = saved_floor
+        if current_floor is None:
+            rule = db.scalar(select(BuyerOfferRule).where(
+                BuyerOfferRule.user_id == owner, BuyerOfferRule.id == approval.rule_id,
+            ))
+            current_floor = rule.floor_cents if rule is not None else None
+        snapshot_floor = approval.floor_cents if approval.floor_cents is not None else 0
+        if current_floor is not None and current_floor > snapshot_floor:
+            raise OfferActionError(
+                f"Your floor is now {_dollars(current_floor)}; this approval was computed for the "
+                f"older {_dollars(snapshot_floor)} floor. Dismiss it and review the offer again."
+            )
+        prepared = _prepare_offer_action_locked(
+            db, owner, request_id, approval.thread_id, approval.message_id,
+            approval.action, approval.counter_amount_cents,
+            floor_override_cents=approval.floor_cents, approval_id=approval.id,
+        )
+        if prepared is None:
+            raise OfferActionError("This buyer offer no longer exists.")
+        if prepared.get("existing"):
+            action = db.scalar(select(BuyerInboxOfferAction).where(
+                BuyerInboxOfferAction.user_id == owner,
+                BuyerInboxOfferAction.id == prepared["action"]["id"],
+            ))
+            if action is not None:
+                approval.action_id = action.id
+            if action is not None and action.status in ("sent", "unconfirmed"):
+                approval.status = "approved"
+                approval.decided_at = _now()
+                approval.decided_by = "seller"
+            db.commit()
+            return {
+                "existing": True, "approval": _approval_view(approval, action),
+                "action": _offer_action_view(action) if action is not None else None,
+            }
+        approval = db.scalar(select(BuyerOfferApproval).where(
+            BuyerOfferApproval.user_id == owner, BuyerOfferApproval.id == approval_id,
+        ))
+        if approval is None:
+            return None
+        approval.action_id = prepared["action_id"]
+        db.commit()
+        prepared["approval"] = _approval_view(approval, None)
+        return prepared
+
+
+def settle_offer_approval(
+    db: Session, approval_id: str, action_id: str, status: str,
+    error_class: str | None = None, external_receipt_id: str | None = None,
+) -> dict | None:
+    owner = _owner(db)
+    approval = db.scalar(select(BuyerOfferApproval).where(
+        BuyerOfferApproval.user_id == owner, BuyerOfferApproval.id == approval_id,
+    ))
+    action = db.scalar(select(BuyerInboxOfferAction).where(
+        BuyerInboxOfferAction.user_id == owner, BuyerInboxOfferAction.id == action_id,
+    ))
+    if approval is None or action is None:
+        return None
+    action.status = status
+    action.error_class = error_class[:32] if error_class else None
+    action.external_receipt_id = external_receipt_id
+    if status in ("sent", "failed", "unconfirmed"):
+        action.finished_at = _now()
+    approval.action_id = action.id
+    if approval.status != "dismissed":
+        if status in ("sent", "unconfirmed"):
+            approval.status = "approved"
+            approval.decided_at = _now()
+            approval.decided_by = "seller"
+        else:
+            approval.status = "pending"
+            approval.decided_at = None
+            approval.decided_by = None
+    db.commit()
+    return {
+        "approval": _approval_view(approval, action),
+        "action": _offer_action_view(action),
+        "sent": status == "sent",
+    }
+
+
+def dismiss_offer_approval(db: Session, approval_id: str) -> dict | None:
+    owner = _owner(db)
+    approval = db.scalar(select(BuyerOfferApproval).where(
+        BuyerOfferApproval.user_id == owner, BuyerOfferApproval.id == approval_id,
+    ))
+    if approval is None:
+        return None
+    with _serialize_offer_action(db, owner, approval.message_id):
+        approval = db.scalar(select(BuyerOfferApproval).where(
+            BuyerOfferApproval.user_id == owner, BuyerOfferApproval.id == approval_id,
+        ))
+        if approval is None:
+            return None
+        if approval.status == "dismissed":
+            return _approval_view(approval, _approval_action(db, owner, approval))
+        linked = _approval_action(db, owner, approval)
+        active = db.scalar(select(BuyerInboxOfferAction.id).where(
+            BuyerInboxOfferAction.user_id == owner,
+            BuyerInboxOfferAction.thread_id == approval.thread_id,
+            BuyerInboxOfferAction.message_id == approval.message_id,
+            BuyerInboxOfferAction.status.in_(("pending", "sent", "unconfirmed")),
+        ).limit(1))
+        if approval.status == "approved" or active is not None or (
+            linked is not None and linked.status in ("pending", "sent", "unconfirmed")
+        ):
+            raise OfferActionError("This offer approval was already approved or is being sent.")
+        approval.status = "dismissed"
+        approval.decided_at = _now()
+        approval.decided_by = "seller"
+        db.commit()
+        return _approval_view(approval, linked)
 
 
 def prepare_reply(db: Session, thread_id: str, *, message: str, client_request_id: str) -> dict | None:
