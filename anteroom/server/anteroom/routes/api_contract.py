@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from anteroom.services.photo_edits import PhotoEdits
 from anteroom.services.photoroom import MAX_BATCH, StudioOptions
+from anteroom.services.push_preferences import SellerPushPreferences
 from anteroom.services.seller_email_preferences import EmailAlertKind, SellerEmailPreferences
 
 # (method, path) of every operation in the shared contract, in the hosted
@@ -90,6 +91,11 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("put", "/api/settings/email-alerts"),
     ("post", "/api/settings/email-alerts/preview"),
     ("post", "/api/settings/email-alerts/test"),
+    ("get", "/api/settings/push-notifications"),
+    ("put", "/api/settings/push-notifications"),
+    ("post", "/api/settings/push-notifications/devices"),
+    ("delete", "/api/settings/push-notifications/devices"),
+    ("post", "/api/settings/push-notifications/test"),
     ("get", "/api/settings/subscription"),
 )
 HOSTED_ONLY_OPERATIONS = {
@@ -101,6 +107,11 @@ HOSTED_ONLY_OPERATIONS = {
     ("put", "/api/settings/email-alerts"),
     ("post", "/api/settings/email-alerts/preview"),
     ("post", "/api/settings/email-alerts/test"),
+    ("get", "/api/settings/push-notifications"),
+    ("put", "/api/settings/push-notifications"),
+    ("post", "/api/settings/push-notifications/devices"),
+    ("delete", "/api/settings/push-notifications/devices"),
+    ("post", "/api/settings/push-notifications/test"),
     ("get", "/api/settings/subscription"),
     ("get", "/api/conversations/{identity}/photos/{photo_id}/bytes"),
     ("get", "/api/photos/{photo_id}"),
@@ -132,6 +143,28 @@ class SellerEmailPreview(ContractModel):
 
 class SellerEmailTestResult(ContractModel):
     accepted: bool
+
+
+class SellerPushSettings(ContractModel):
+    preferences: SellerPushPreferences
+    device_count: int
+    sending_available: bool
+
+
+class SellerPushDeviceInput(ContractModel):
+    token: str = Field(min_length=16, max_length=256)
+    platform: Literal["ios"] = "ios"
+
+
+class SellerPushDeviceResult(ContractModel):
+    registered: bool
+    device_count: int
+    removed: bool = False
+
+
+class SellerPushTestResult(ContractModel):
+    accepted: bool
+    devices: int
 
 
 class SubscriptionPlanFeatures(ContractModel):

@@ -1317,6 +1317,32 @@ final class AnteroomAPI: Sendable {
         try await decode(request("POST", "api/settings/email-alerts/test", json: input))
     }
 
+    func sellerPushSettings() async throws -> SellerPushSettings {
+        try await decode(request("GET", "api/settings/push-notifications"))
+    }
+
+    func saveSellerPushSettings(_ preferences: SellerPushPreferences) async throws -> SellerPushSettings {
+        try await decode(request("PUT", "api/settings/push-notifications", json: preferences))
+    }
+
+    func registerPushDevice(token: String, platform: String = "ios") async throws -> SellerPushDeviceResult {
+        try await decode(request(
+            "POST", "api/settings/push-notifications/devices",
+            json: SellerPushDeviceInput(token: token, platform: platform)
+        ))
+    }
+
+    func unregisterPushDevice(token: String, platform: String = "ios") async throws -> SellerPushDeviceResult {
+        try await decode(request(
+            "DELETE", "api/settings/push-notifications/devices",
+            json: SellerPushDeviceInput(token: token, platform: platform)
+        ))
+    }
+
+    func sendSellerPushTest() async throws -> SellerPushTestResult {
+        try await decode(request("POST", "api/settings/push-notifications/test"))
+    }
+
     func appearance() async throws -> AppearancePreferences {
         try await decode(request("GET", "api/settings/ui"))
     }

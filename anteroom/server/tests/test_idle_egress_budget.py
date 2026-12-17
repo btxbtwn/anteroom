@@ -37,9 +37,10 @@ from sqlalchemy import event, insert, select, text
 from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation
+from anteroom.models.push_notification import SellerPushPreference
 from anteroom.models.seller_change import SellerChange
 from anteroom.models.seller_email import SellerEmailPreference
-from anteroom.services import hosted_seller_email
+from anteroom.services import hosted_seller_email, hosted_seller_push
 from anteroom.services.seller_email_sender import ResendEmailSender
 from test_hosted_drafts import cloud, headers  # noqa: F401
 from test_hosted_marketplaces import _fake_vault
@@ -753,6 +754,13 @@ def _run_seller_email_idle(ctx: IdleContext) -> None:
     asyncio.run(hosted_seller_email.check_owner(USER_ID, sender, ctx.now))
 
 
+def _run_seller_push_idle(ctx: IdleContext) -> None:
+    sender = SimpleNamespace(send=AsyncMock(side_effect=AssertionError("An idle cycle must not send seller push")))
+    owners = hosted_seller_push._due_owners(ctx.engine, ctx.now)
+    assert owners == [USER_ID]
+    asyncio.run(hosted_seller_push.check_owner(USER_ID, sender, ctx.now))
+
+
 def _run_revision_retention_idle(ctx: IdleContext) -> None:
     from anteroom.services import hosted_revision_retention
 
@@ -879,6 +887,7 @@ COVERED_SCHEDULERS: dict[str, Callable[[IdleContext], None]] = {
     "anteroom-watchdog": _run_watchdog_idle,
     "anteroom-sales": _run_sales_idle,
     "anteroom-seller-email": _run_seller_email_idle,
+    "anteroom-seller-push": _run_seller_push_idle,
     "anteroom-revision-retention": _run_revision_retention_idle,
     "anteroom-plaid": _run_plaid_idle,
     "anteroom-cloud-sales": _run_cloud_sales_idle,
@@ -934,8 +943,13 @@ def test_every_hosted_scheduler_is_registered_in_idle_egress_budget(monkeypatch)
     with monkeypatch.context() as disabled:
         disabled.delenv("ANTEROOM_SELLER_EMAIL_DAILY_LIMIT", raising=False)
         assert "anteroom-seller-email" not in _discover_runtime_background_loops(disabled)
+        for key in ("ANTEROOM_APNS_KEY_ID", "ANTEROOM_APNS_TEAM_ID", "ANTEROOM_APNS_KEY_P8",
+                    "ANTEROOM_APNS_ENVIRONMENT", "ANTEROOM_APNS_BUNDLE_ID"):
+            disabled.delenv(key, raising=False)
+        assert "anteroom-seller-push" not in _discover_runtime_background_loops(disabled)
     sender = ResendEmailSender("stub", "alerts@example.test", None, 25)
     monkeypatch.setattr(hosted_seller_email, "available_sender", lambda: sender)
+    monkeypatch.setattr(hosted_seller_push, "available_sender", lambda: SimpleNamespace())
     runtime_loops = _discover_runtime_background_loops(monkeypatch)
     _assert_schedulers_covered(source, runtime_loops=runtime_loops)
 
@@ -998,6 +1012,10 @@ def test_full_idle_cycle_stays_within_egress_budget(cloud, signing_keys, monkeyp
     with Session(engine) as db:
         db.add(SellerEmailPreference(
             user_id=USER_ID, enabled=True, kinds={"item_sold": "instant"},
+            sales_started_at=now, next_check_at=now, updated_at=now,
+        ))
+        db.add(SellerPushPreference(
+            user_id=USER_ID, enabled=True, kinds={"item_sold": True},
             sales_started_at=now, next_check_at=now, updated_at=now,
         ))
         db.commit()
@@ -1110,6 +1128,9 @@ def test_full_idle_cycle_stays_within_egress_budget(cloud, signing_keys, monkeyp
         assert db.scalar(select(SellerEmailPreference.next_check_at).where(
             SellerEmailPreference.user_id == USER_ID,
         )) == now + hosted_seller_email.CHECK_INTERVAL
+        assert db.scalar(select(SellerPushPreference.next_check_at).where(
+            SellerPushPreference.user_id == USER_ID,
+        )) == now + hosted_seller_push.CHECK_INTERVAL
 
     # Confirm cloud schedulers and handoff actually exercised Postgres (not skipped on unset env).
     for active_phase in (

@@ -1010,6 +1010,33 @@ export interface SellerEmailTestResult {
   accepted: boolean;
 }
 
+export interface SellerPushDeviceInput {
+  token: string;
+  platform?: "ios";
+}
+
+export interface SellerPushDeviceResult {
+  registered: boolean;
+  device_count: number;
+  removed?: boolean;
+}
+
+export interface SellerPushPreferences {
+  enabled?: boolean;
+  kinds?: Record<string, boolean>;
+}
+
+export interface SellerPushSettings {
+  preferences: SellerPushPreferences;
+  device_count: number;
+  sending_available: boolean;
+}
+
+export interface SellerPushTestResult {
+  accepted: boolean;
+  devices: number;
+}
+
 /** Reused Supabase Smart CDN signed URL negotiated by hosted photo routes. */
 export interface SignedPhotoUrlResponse {
   url: string;

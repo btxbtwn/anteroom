@@ -2,7 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { useState } from "react";
 
 import { api } from "../../api/client";
-import type { SellerEmailPreferences, SellerEmailPreviewInput } from "../../api/contract.gen";
+import type { SellerEmailPreferences, SellerEmailPreviewInput, SellerPushPreferences } from "../../api/contract.gen";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
@@ -42,6 +42,17 @@ const weekdayOptions = [
   "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
 ].map((label, value) => ({ value: String(value), label }));
 
+const pushCategories = [
+  { value: "item_sold", label: "Item sold and post-sale result" },
+  { value: "still_listed", label: "Sold item still listed" },
+  { value: "expired_session", label: "Marketplace needs to reconnect" },
+  { value: "relist_gap", label: "Auto-Relist needs attention" },
+  { value: "failed_job", label: "Failed listing job" },
+  { value: "pending_approval", label: "Approval waiting" },
+  { value: "price_floor_hit", label: "Listing at offer floor" },
+  { value: "return_review", label: "Return needs restock" },
+] as const;
+
 
 export function NotificationsSettings({ hosted }: { hosted: boolean }) {
   const { account } = useWorkspaceRuntime();
@@ -77,11 +88,32 @@ export function NotificationsSettings({ hosted }: { hosted: boolean }) {
   const send = useMutation({ mutationFn: api.sellerEmail.sendTest });
   const update = (patch: Partial<SellerEmailPreferences>) =>
     setDraft({ ...values, timezone: values.timezone ?? localTimezone, ...patch });
+  const pushKey = ["seller-push-settings", account?.id];
+  const [pushDraft, setPushDraft] = useState<SellerPushPreferences | null>(null);
+  const pushSettings = useQuery({
+    queryKey: pushKey, queryFn: ({ signal }) => api.sellerPush.settings(signal), enabled: hosted,
+  });
+  const pushValues = pushDraft ?? pushSettings.data?.preferences ?? {};
+  const savePush = useMutation({
+    mutationFn: api.sellerPush.save,
+    onSuccess: (result, submitted) => {
+      cache.setQueryData(pushKey, result);
+      setPushDraft((current) => current === submitted ? null : current);
+    },
+  });
+  const testPush = useMutation({ mutationFn: () => api.sellerPush.sendTest() });
+  const updatePush = (patch: Partial<SellerPushPreferences>) =>
+    setPushDraft({ ...pushValues, ...patch });
 
   if (!hosted) return (
-    <SettingsSection id="seller-email-alerts" title="Seller email alerts">
-      <SettingsRow title="Email alerts are available for hosted accounts." />
-    </SettingsSection>
+    <>
+      <SettingsSection id="seller-email-alerts" title="Seller email alerts">
+        <SettingsRow title="Email alerts are available for hosted accounts." />
+      </SettingsSection>
+      <SettingsSection id="seller-push-notifications" title="iPhone push notifications">
+        <SettingsRow title="Push notifications are available for hosted accounts." />
+      </SettingsSection>
+    </>
   );
   if (!settings.data) return (
     <SettingsSection id="seller-email-alerts" title="Seller email alerts">
@@ -164,6 +196,66 @@ export function NotificationsSettings({ hosted }: { hosted: boolean }) {
           : send.isSuccess ? <SettingsNote tone="success" role="status">Test email sent.</SettingsNote>
             : !settings.data.sending_available ? <SettingsNote>Sending is unavailable for this account.</SettingsNote> : null} />
       </SettingsSection>
+      {!pushSettings.data ? (
+        <SettingsSection id="seller-push-notifications" title="iPhone push notifications">
+          <SettingsRow title="Push preferences" status={
+            <SettingsNote tone={pushSettings.error ? "error" : "muted"}>
+              {pushSettings.error?.message ?? "Reading push preferences…"}
+            </SettingsNote>
+          } />
+        </SettingsSection>
+      ) : (
+        <>
+          <SettingsSection id="seller-push-notifications" title="iPhone push notifications">
+            <SettingsRow
+              title="Push notifications"
+              description={pushSettings.data.device_count > 0
+                ? `${pushSettings.data.device_count} registered iPhone${pushSettings.data.device_count === 1 ? "" : "s"}.`
+                : "Enable push, then open Anteroom on your iPhone and allow notifications to register it."}
+              inlineControl
+              control={<Switch size="sm" aria-label="Push notifications" checked={pushValues.enabled ?? false}
+                onCheckedChange={(enabled) => updatePush({ enabled })} />}
+            />
+            {pushCategories.map(({ value, label }) => (
+              <SettingsRow key={value} title={label} inlineControl control={
+                <Switch size="sm" aria-label={label} checked={pushValues.kinds?.[value] ?? false}
+                  onCheckedChange={(checked) => updatePush({ kinds: { ...pushValues.kinds, [value]: checked } })} />
+              } />
+            ))}
+            <div className="flex min-h-12 items-center justify-end gap-3 px-3 py-3 sm:px-4">
+              {savePush.error ? (
+                <SettingsNote tone="error" className="mr-auto">{savePush.error.message}</SettingsNote>
+              ) : savePush.isSuccess && !pushDraft ? (
+                <SettingsNote tone="success" role="status" className="mr-auto">Push preferences saved.</SettingsNote>
+              ) : null}
+              <Button size="sm" disabled={!pushDraft || savePush.isPending}
+                onClick={() => pushDraft && savePush.mutate(pushDraft)}>
+                {savePush.isPending ? "Saving…" : "Save push preferences"}
+              </Button>
+            </div>
+          </SettingsSection>
+          <SettingsSection title="Push test">
+            <SettingsRow
+              title="Test notification"
+              description={pushSettings.data.device_count > 0
+                ? "Send a test push to your registered iPhone."
+                : "Register an iPhone in the app before sending a test."}
+              control={
+                <Button size="sm" variant="outline"
+                  disabled={!pushSettings.data.sending_available || pushSettings.data.device_count === 0 || testPush.isPending}
+                  onClick={() => testPush.mutate()}>
+                  {testPush.isPending ? "Sending…" : "Send test push"}
+                </Button>
+              }
+              status={testPush.error ? <SettingsNote tone="error">{testPush.error.message}</SettingsNote>
+                : testPush.isSuccess ? <SettingsNote tone="success" role="status">Test push accepted by Apple.</SettingsNote>
+                  : !pushSettings.data.sending_available ? (
+                    <SettingsNote>Push sending is unavailable for this account.</SettingsNote>
+                  ) : null}
+            />
+          </SettingsSection>
+        </>
+      )}
     </>
   );
 }

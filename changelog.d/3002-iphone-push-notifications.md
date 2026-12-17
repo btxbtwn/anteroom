@@ -1,0 +1,2 @@
+- Get optional iPhone push notifications for sales and their post-sale results, sold items still listed, marketplace reconnects, Auto-Relist gaps, failed jobs, approvals, price-floor hits, and returns needing restock.
+- Notifications open the relevant item, approval, or connection, never run a marketplace action, and carry no buyer details or message text. Turning push off, revoking notification permission, signing out, or deleting the account removes this iPhone's token.

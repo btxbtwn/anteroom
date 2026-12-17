@@ -3,6 +3,7 @@ import WebKit
 
 struct NotificationsSettingsView: View {
     let api: AnteroomAPI
+    @Environment(PushNotificationManager.self) private var pushManager
     @State private var settings: SellerEmailSettings?
     @State private var draft = SellerEmailPreferences()
     @State private var example: Category = .itemSold
@@ -15,6 +16,15 @@ struct NotificationsSettingsView: View {
     @State private var testAccepted = false
     @State private var saving = false
     @State private var sending = false
+    @State private var pushSettings: SellerPushSettings?
+    @State private var pushDraft = SellerPushPreferences()
+    @State private var pushLoadError: String?
+    @State private var pushSaveError: String?
+    @State private var pushTestError: String?
+    @State private var pushSaved = false
+    @State private var pushAccepted = false
+    @State private var pushSaving = false
+    @State private var pushSending = false
 
     private enum Category: String, CaseIterable, Identifiable {
         case itemSold = "item_sold"
@@ -34,6 +44,32 @@ struct NotificationsSettingsView: View {
             case .relistGap: "Auto-Relist needs attention"
             case .dailySummary: "Daily listing summary"
             case .weeklyReview: "Weekly business review"
+            }
+        }
+    }
+
+    private enum PushCategory: String, CaseIterable, Identifiable {
+        case itemSold = "item_sold"
+        case stillListed = "still_listed"
+        case expiredSession = "expired_session"
+        case relistGap = "relist_gap"
+        case failedJob = "failed_job"
+        case pendingApproval = "pending_approval"
+        case priceFloorHit = "price_floor_hit"
+        case returnReview = "return_review"
+
+        var id: Self { self }
+
+        var label: String {
+            switch self {
+            case .itemSold: "Item sold and post-sale result"
+            case .stillListed: "Sold item still listed"
+            case .expiredSession: "Marketplace needs to reconnect"
+            case .relistGap: "Auto-Relist needs attention"
+            case .failedJob: "Failed listing job"
+            case .pendingApproval: "Approval waiting"
+            case .priceFloorHit: "Listing at offer floor"
+            case .returnReview: "Return needs restock"
             }
         }
     }
@@ -63,6 +99,7 @@ struct NotificationsSettingsView: View {
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        .task { await loadPush() }
     }
 
     @ViewBuilder private func sections(_ settings: SellerEmailSettings) -> some View {
@@ -138,6 +175,67 @@ struct NotificationsSettingsView: View {
             if let testError { Text(testError).foregroundStyle(WorkspaceStyle.destructive) }
         }
         .task(id: previewInput) { await refreshPreview() }
+        pushSections()
+    }
+
+    @ViewBuilder private func pushSections() -> some View {
+        Section {
+            if let pushSettings {
+                Toggle("Push notifications", isOn: $pushDraft.enabled)
+                Text(pushDeviceCount > 0
+                     ? "\(pushDeviceCount) registered iPhone\(pushDeviceCount == 1 ? "" : "s")."
+                     : "Save with push on to register this iPhone.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                ForEach(PushCategory.allCases) { category in
+                    Toggle(category.label, isOn: pushKind(category))
+                }
+                Button(pushSaving ? "Saving…" : "Save push preferences") { Task { await savePush() } }
+                    .disabled(pushSaving || pushDraft == pushSettings.preferences)
+                if let pushSaveError { Text(pushSaveError).foregroundStyle(WorkspaceStyle.destructive) }
+                if let lastError = pushManager.lastError, pushSaveError == nil {
+                    Text(lastError).font(.footnote).foregroundStyle(WorkspaceStyle.destructive)
+                }
+                if pushSaved && pushDraft == pushSettings.preferences {
+                    Text("Push preferences saved.").font(.footnote)
+                }
+            } else if let pushLoadError {
+                Text(pushLoadError).foregroundStyle(WorkspaceStyle.destructive)
+                Button("Try again") { Task { await loadPush() } }
+            } else {
+                ProgressView("Reading push preferences…")
+            }
+        } header: {
+            Text("iPhone push notifications")
+        } footer: {
+            Text("Push notifications open the affected item, approval, or connection in Anteroom. Marketplace changes still ask for confirmation.")
+        }
+        Section("Push test") {
+            Button(pushSending ? "Sending…" : "Send test notification") { Task { await sendPushTest() } }
+                .disabled(!pushCanTest || pushSending)
+            if !pushCanTest && pushSettings != nil {
+                Text("Register an iPhone before sending a test notification.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if pushAccepted { Text("Test notification accepted by Apple.").font(.footnote) }
+            if let pushTestError { Text(pushTestError).foregroundStyle(WorkspaceStyle.destructive) }
+        }
+    }
+
+    private var pushDeviceCount: Int {
+        pushManager.registeredDeviceCount ?? pushSettings?.deviceCount ?? 0
+    }
+
+    private var pushCanTest: Bool {
+        guard let pushSettings, pushSettings.sendingAvailable, pushDeviceCount > 0 else { return false }
+        return true
+    }
+
+    private func pushKind(_ category: PushCategory) -> Binding<Bool> {
+        Binding(get: { pushDraft.kinds?[category.rawValue] ?? false }, set: { value in
+            var kinds = pushDraft.kinds ?? [:]
+            kinds[category.rawValue] = value
+            pushDraft.kinds = kinds
+        })
     }
 
     private func mode(for category: Category) -> Binding<String> {
@@ -194,6 +292,65 @@ struct NotificationsSettingsView: View {
             if draft == previous { draft = value.preferences }
             saved = true
         } catch { saveError = error.localizedDescription }
+    }
+
+    private func loadPush() async {
+        pushLoadError = nil
+        do {
+            let value = try await api.sellerPushSettings()
+            pushSettings = value
+            pushDraft = value.preferences
+            pushManager.apply(settings: value)
+            await pushManager.refresh(api: api)
+        } catch where !Task.isCancelled {
+            pushLoadError = error.localizedDescription
+        } catch {}
+    }
+
+    private func savePush() async {
+        pushSaving = true
+        defer { pushSaving = false }
+        pushSaveError = nil
+        pushSaved = false
+        let submitted = pushDraft
+        let wasEnabled = pushSettings?.preferences.enabled ?? false
+        let enabling = (submitted.enabled ?? false) && !wasEnabled
+        if enabling {
+            let granted = await pushManager.requestAuthorization()
+            if !granted {
+                pushSaveError = "Allow notifications in iPhone Settings to turn on push notifications."
+                return
+            }
+        }
+        do {
+            let value = try await api.saveSellerPushSettings(submitted)
+            pushSettings = value
+            pushDraft = value.preferences
+            pushManager.apply(settings: value)
+            if value.preferences.enabled == true {
+                if enabling || pushManager.storedToken == nil {
+                    await pushManager.activate(api: api)
+                }
+            } else {
+                await pushManager.deactivate(api: api)
+            }
+            pushSaved = true
+        } catch {
+            pushSaveError = error.localizedDescription
+        }
+    }
+
+    private func sendPushTest() async {
+        pushSending = true
+        defer { pushSending = false }
+        pushTestError = nil
+        pushAccepted = false
+        do {
+            let result = try await api.sendSellerPushTest()
+            pushAccepted = result.accepted
+        } catch {
+            pushTestError = error.localizedDescription
+        }
     }
 
     private func send() async {

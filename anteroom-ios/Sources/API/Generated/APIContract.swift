@@ -1967,6 +1967,70 @@ struct SellerEmailTestResult: Codable, Hashable, Sendable {
     var accepted: Bool
 }
 
+struct SellerPushDeviceInput: Codable, Hashable, Sendable {
+    var token: String
+    /// One of: ios.
+    var platform: String = "ios"
+}
+
+extension SellerPushDeviceInput {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        token = try values.decode(String.self, forKey: .token)
+        platform = try values.decodeIfPresent(String.self, forKey: .platform) ?? "ios"
+    }
+}
+
+struct SellerPushDeviceResult: Codable, Hashable, Sendable {
+    var registered: Bool
+    var deviceCount: Int
+    var removed: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case registered, removed
+        case deviceCount = "device_count"
+    }
+}
+
+extension SellerPushDeviceResult {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        registered = try values.decode(Bool.self, forKey: .registered)
+        deviceCount = try values.decode(Int.self, forKey: .deviceCount)
+        removed = try values.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+    }
+}
+
+struct SellerPushPreferences: Codable, Hashable, Sendable {
+    var enabled: Bool = false
+    var kinds: [String: Bool]?
+}
+
+extension SellerPushPreferences {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        kinds = try values.decodeIfPresent([String: Bool].self, forKey: .kinds)
+    }
+}
+
+struct SellerPushSettings: Codable, Hashable, Sendable {
+    var preferences: SellerPushPreferences
+    var deviceCount: Int
+    var sendingAvailable: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case preferences
+        case deviceCount = "device_count"
+        case sendingAvailable = "sending_available"
+    }
+}
+
+struct SellerPushTestResult: Codable, Hashable, Sendable {
+    var accepted: Bool
+    var devices: Int
+}
+
 /// Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.
 struct SignedPhotoUrlResponse: Codable, Hashable, Sendable {
     var url: String

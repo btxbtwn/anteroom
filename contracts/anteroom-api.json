@@ -5084,6 +5084,109 @@
         "title": "SellerEmailTestResult",
         "type": "object"
       },
+      "SellerPushDeviceInput": {
+        "properties": {
+          "platform": {
+            "const": "ios",
+            "default": "ios",
+            "title": "Platform",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "SellerPushDeviceInput",
+        "type": "object"
+      },
+      "SellerPushDeviceResult": {
+        "properties": {
+          "device_count": {
+            "title": "Device Count",
+            "type": "integer"
+          },
+          "registered": {
+            "title": "Registered",
+            "type": "boolean"
+          },
+          "removed": {
+            "default": false,
+            "title": "Removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "registered",
+          "device_count"
+        ],
+        "title": "SellerPushDeviceResult",
+        "type": "object"
+      },
+      "SellerPushPreferences": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "kinds": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "title": "Kinds",
+            "type": "object"
+          }
+        },
+        "title": "SellerPushPreferences",
+        "type": "object"
+      },
+      "SellerPushSettings": {
+        "properties": {
+          "device_count": {
+            "title": "Device Count",
+            "type": "integer"
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/SellerPushPreferences"
+          },
+          "sending_available": {
+            "title": "Sending Available",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "preferences",
+          "device_count",
+          "sending_available"
+        ],
+        "title": "SellerPushSettings",
+        "type": "object"
+      },
+      "SellerPushTestResult": {
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "devices": {
+            "title": "Devices",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accepted",
+          "devices"
+        ],
+        "title": "SellerPushTestResult",
+        "type": "object"
+      },
       "SignedPhotoUrlResponse": {
         "description": "Reused Supabase Smart CDN signed URL negotiated by hosted photo routes.",
         "properties": {
@@ -8908,6 +9011,147 @@
           }
         },
         "summary": "Put Listing Formulas"
+      }
+    },
+    "/api/settings/push-notifications": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerPushSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Push Settings"
+      },
+      "put": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SellerPushPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerPushSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Push Settings"
+      }
+    },
+    "/api/settings/push-notifications/devices": {
+      "delete": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SellerPushDeviceInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerPushDeviceResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Unregister Push Device"
+      },
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SellerPushDeviceInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerPushDeviceResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register Push Device"
+      }
+    },
+    "/api/settings/push-notifications/test": {
+      "post": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerPushTestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Send Test Push"
       }
     },
     "/api/settings/subscription": {

@@ -7,6 +7,7 @@ struct InventoryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(LiveChanges.self) private var live: LiveChanges?
+    @Environment(PushNotificationRouter.self) private var pushRouter
     @State private var model: InventoryModel
     @State private var search = ""
     @State private var path: [ConversationSummary] = []
@@ -32,6 +33,7 @@ struct InventoryView: View {
     @State private var sheetListError: String?
     /// Marketplace tab to open when navigating from Quick Edit's "Open form".
     @State private var preferredEditorTab = "general"
+    @State private var handledPushRequest: Int?
 
     private struct RowListTarget: Equatable {
         let listing: ConversationSummary
@@ -84,6 +86,27 @@ struct InventoryView: View {
         .onChange(of: model.listings.map(\.id)) { _, ids in
             if let listing = open, !ids.contains(listing.id) { open = nil }
             if let id = quickEditListingID, !ids.contains(id) { quickEditListingID = nil }
+        }
+        .task(id: pushRouter.request?.id) { await openPendingPushListing() }
+    }
+
+    private func openPendingPushListing() async {
+        guard let request = pushRouter.request, request.id != handledPushRequest else { return }
+        guard case .listings(let conversationID) = request.link.destination else { return }
+        handledPushRequest = request.id
+        guard let conversationID, !conversationID.isEmpty else {
+            path = []
+            open = nil
+            return
+        }
+        if let listing = model.listings.first(where: { $0.id == conversationID }) {
+            show(listing)
+        } else {
+            await model.reload()
+            guard !Task.isCancelled else { return }
+            if let listing = model.listings.first(where: { $0.id == conversationID }) {
+                show(listing)
+            }
         }
     }
 

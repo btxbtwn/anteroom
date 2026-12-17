@@ -431,6 +431,28 @@ unsubscribe headers before enabling a production budget. Set the daily limit to 
 stores event references and send outcomes and omits message bodies and
 destinations from its delivery records.
 
+## Seller iPhone push notifications
+
+Seller push is off unless a seller opts in under Settings → Notifications and
+registers an iPhone. Notifications never run marketplace actions and keep
+secrets out of the payload. Tokens are deleted on sign-out,
+account deletion, and APNs invalid-token responses; the hosted worker checks
+enabled sellers and sends through Apple's HTTP/2 APNs API.
+
+Enable delivery with a token-based APNs key (`.p8`) for the app's bundle ID.
+Set **Push Notifications** on the App ID for `com.btxbtwn.anteroom` in the Apple
+Developer portal before archiving a build with push enabled.
+
+- `ANTEROOM_APNS_KEY_ID` — APNs key ID (`AuthKey_<id>.p8` filename id)
+- `ANTEROOM_APNS_TEAM_ID` — Apple Developer team ID
+- `ANTEROOM_APNS_KEY_P8` — the `.p8` private key PEM contents
+- `ANTEROOM_APNS_BUNDLE_ID` — optional, defaults to `com.btxbtwn.anteroom`
+- `ANTEROOM_APNS_ENVIRONMENT` — `production` for TestFlight/App Store, `sandbox` for debug builds
+
+The push scheduler starts only when all required values are set and sandbox mode
+is off. Without them, Settings → Notifications reports push sending as
+unavailable and preferences remain stored.
+
 ## Private draft photos and General fields
 
 Apply the canonical Alembic head before deploying. Revision `c25ff7e26196`
