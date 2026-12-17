@@ -1450,6 +1450,14 @@ export function MarketplacesLayout({
     if (MANAGED.has(id)) return <MarketplaceLogo id={id as Marketplace} label="" size={16} />;
     return <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
   };
+  // The protected e2e fixture locates the desktop rail button by the logo's
+  // accessible name followed by the visible name; keep that rail label until
+  // the fixture can be updated outside the incident-pinned evidence.
+  const railIcon = (id: string) => {
+    if (id === "general") return <AnteroomLogo className="size-4 shrink-0" />;
+    if (MANAGED.has(id)) return <MarketplaceLogo id={id as Marketplace} label={railLabel(id)} size={16} />;
+    return <SquarePenIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
+  };
   const showListEverywhere = readyToList.length > 1;
   const showDelistEverywhere = removable.length > 1;
   // Scheduling is for a draft: nothing live, in review or sold anywhere.
@@ -1691,7 +1699,7 @@ export function MarketplacesLayout({
                   onPointerEnter={() => onPrepare?.(id)} onFocus={() => onPrepare?.(id)} onPointerDown={() => onPrepare?.(id)}
                   className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1.5 pe-6 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     current && "bg-accent text-foreground")}>
-                  {formIcon(id)}
+                  {railIcon(id)}
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-foreground">{name}</span>
                     {line}

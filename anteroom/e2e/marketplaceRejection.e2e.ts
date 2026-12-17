@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test, titleBox } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openListing, openForm, test, titleBox } from "./fixtures";
 
 test("a marketplace rejection leaves the form editable and List available for retry", async ({ page, phone, request }, info) => {
   const title = `Marketplace rejection ${info.project.name} ${Date.now()}`;

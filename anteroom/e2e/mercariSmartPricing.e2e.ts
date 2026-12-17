@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openForm, openListing, test } from "./fixtures";
 
 test("editing and clearing the minimum price keeps legacy Smart Pricing on", async ({ page, request, phone }, info) => {
   test.setTimeout(60_000);

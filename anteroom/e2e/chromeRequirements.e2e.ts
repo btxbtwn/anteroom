@@ -1,5 +1,4 @@
-import { test, expect, createListing, openListing, titleBox } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { test, expect, createListing, openListing, openForm, titleBox } from "./fixtures";
 
 test("draft editing stays available without repeated Chrome instructions", async ({ page, request, phone }, testInfo) => {
   const title = `Chrome requirements ${testInfo.project.name}`;

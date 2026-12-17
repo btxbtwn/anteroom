@@ -1,7 +1,6 @@
 import { crc32, deflateSync } from "node:zlib";
 import type { Locator } from "@playwright/test";
-import { expect, openListing, test } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { expect, openForm, openListing, test } from "./fixtures";
 
 /** A 1x1 PNG of one color, so each upload is a different photo. */
 function png(red: number, green: number, blue: number): Buffer {

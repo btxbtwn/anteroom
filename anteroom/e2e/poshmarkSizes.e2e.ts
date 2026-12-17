@@ -1,5 +1,4 @@
-import { test, expect, createListing, openListing, titleBox } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { test, expect, createListing, openListing, openForm, titleBox } from "./fixtures";
 
 // A real category/group from the bundled Poshmark form, with XS/S/M/L choices.
 const category = "01008c10d97b4e1245005764/04008c10d97b4e1245005764/18009813d97b4e3995005764";

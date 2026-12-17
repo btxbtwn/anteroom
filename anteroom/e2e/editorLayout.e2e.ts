@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openForm, openListing, test } from "./fixtures";
 
 // The form gets the room by default: Ant waits as a launcher on a listing with
 // no chat, the listing's actions share one row, and scheduling shows only on a draft.

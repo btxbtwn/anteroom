@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openForm, openListing, test } from "./fixtures";
 
 test("Mercari defaults to No brand and saves the seller's checkbox choice", async ({ page, request, phone }, info) => {
   const title = `Mercari brand ${info.project.name} ${Date.now()}`;

@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openListing, openForm, test } from "./fixtures";
 
 for (const tablet of [false, true]) {
   test(`persisted Depop shipping errors reach Package size repeatedly${tablet ? " at tablet landscape" : ""}`, async ({ page, phone, request }, info) => {

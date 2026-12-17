@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test, titleBox } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openForm, openListing, test, titleBox } from "./fixtures";
 
 test("Poshmark shows a field error for cents and clears it for whole dollars", async ({ page, phone, request }, info) => {
   const title = `Poshmark price check ${info.project.name} ${Date.now()}`;

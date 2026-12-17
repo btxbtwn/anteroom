@@ -1,5 +1,4 @@
-import { createListing, expect, openListing, test } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { createListing, expect, openForm, openListing, test } from "./fixtures";
 
 test("a single listing reads its measurements and saves them only on Fill in", async ({ page, phone, request }, info) => {
   const title = `Measurements ${info.project.name} ${Date.now()}`;

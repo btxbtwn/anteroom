@@ -1,5 +1,4 @@
-import { test, expect, createListing, openListing, titleBox } from "./fixtures";
-import { openForm } from "./marketplaceRail";
+import { test, expect, createListing, openListing, openForm, titleBox } from "./fixtures";
 
 // Etsy's listing form, tab by tab (skills/list-this/references/etsy-native-form.json).
 const SECTIONS = ["Photo & video", "Category", "Item details", "Pricing & shipping", "How it's made", "Settings"];
