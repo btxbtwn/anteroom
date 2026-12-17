@@ -1045,4 +1045,22 @@ def test_connection_scoped_ebay_and_etsy_tokens_and_identity_checks(isolated_acc
         et_client.assert_current()
 
 
+def test_connection_slot_never_mirrors_another_accounts_legacy_credentials(isolated_accounts):
+    store, conn_tokens = isolated_accounts
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conn = MarketplaceConnection(
+            marketplace="ebay", account_id="seller-a", label="Shop A", status="active", connected_at=now,
+        )
+        db.add(conn)
+        db.commit()
+        conn_id = conn.id
+
+    store["ebay"] = {"accountId": "seller-b", "accessToken": "tok-b", "connectedAt": 10}
+    with SessionLocal() as db:
+        row = db.get(MarketplaceConnection, conn_id)
+        assert row is not None
+        assert marketplace_connections.load_connection_tokens(row) == {}
+    assert conn_id not in conn_tokens
+
 

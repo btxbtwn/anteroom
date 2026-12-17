@@ -508,7 +508,10 @@ class EbayClient:
             response = await send(token)
             if response.status_code == 401:
                 # eBay refused the token before running the call: refresh and send it once more.
-                self.token = await access_token("ebay", rejected=token, connection_id=self.connection_id)
+                if self.connection_id is None:
+                    self.token = await access_token("ebay", rejected=token)
+                else:
+                    self.token = await access_token("ebay", rejected=token, connection_id=self.connection_id)
                 await asyncio.to_thread(
             assert_identity,
             self.seller,
