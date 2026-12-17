@@ -84,6 +84,71 @@ def connection_for_account(db: Session, marketplace: str, account_id: str) -> Ma
     ).first()
 
 
+def connection_by_id(
+    db: Session,
+    connection_id: str,
+    marketplace: str | None = None,
+) -> MarketplaceConnection | None:
+    """Return the seller's ``MarketplaceConnection`` matching ``connection_id``, if any."""
+    owner = _owner(db)
+    predicates = [
+        MarketplaceConnection.user_id == owner,
+        MarketplaceConnection.id == str(connection_id),
+    ]
+    if marketplace is not None:
+        predicates.append(MarketplaceConnection.marketplace == marketplace)
+    return db.scalars(select(MarketplaceConnection).where(*predicates)).first()
+
+
+def resolve_connection(
+    db: Session,
+    marketplace: str,
+    *,
+    connection: MarketplaceConnection | None = None,
+    connection_id: str | None = None,
+) -> MarketplaceConnection | None:
+    """Resolve an active ``MarketplaceConnection`` from the database without touching Keychain/Vault.
+
+    Callers should close ``db`` before calling :func:`load_connection_tokens` so hosted
+    Postgres requests never hold two pooled connections at once.
+    """
+    if connection is not None:
+        if connection.marketplace != marketplace or connection.status != "active":
+            return None
+        conn = connection_by_id(db, connection.id, marketplace)
+        if conn is None or conn.status != "active" or conn.account_id != connection.account_id:
+            return None
+        return conn
+    if connection_id is not None:
+        conn = connection_by_id(db, connection_id, marketplace)
+        if conn is None or conn.status != "active":
+            return None
+        return conn
+    return active_connection(db, marketplace)
+
+
+def load_connection_tokens(conn: MarketplaceConnection) -> dict:
+    """Read OAuth tokens for ``conn`` from its per-connection slot (copying matching legacy slot once)."""
+    tokens = keychain.get_connection_tokens(conn.id)
+    if isinstance(tokens, dict) and tokens.get("accessToken"):
+        return tokens
+
+    legacy_accounts = keychain.get_marketplace_accounts()
+    legacy = legacy_accounts.get(conn.marketplace) if isinstance(legacy_accounts, dict) else None
+    if (
+        isinstance(legacy, dict)
+        and str(legacy.get("accountId") or "") == conn.account_id
+        and legacy.get("accessToken")
+    ):
+        migrated = {**legacy, "connectionId": conn.id}
+        try:
+            keychain.set_connection_tokens(conn.id, migrated)
+        except (RuntimeError, OSError):
+            log.debug("could not copy legacy tokens into connection slot %s", conn.id, exc_info=True)
+        return migrated
+    return tokens if isinstance(tokens, dict) else {}
+
+
 def backfill_records(db: Session, connection: MarketplaceConnection) -> None:
     """Stamp ``connection_id`` on legacy listings and sales that predate connections."""
     owner = _owner(db)
@@ -191,14 +256,21 @@ def sync_from_credentials(
         backfill_records(db, conn)
         changed = True
         synced[name] = conn
-        # Mirror tokens under connection-keyed slot when missing.
-        if account.get("accessToken") and keychain.get_connection_tokens(conn.id) is None:
+    if changed:
+        db.commit()
+    # Mirror tokens under connection-keyed slot after committing DB changes (only when accountId matches).
+    for name, conn in synced.items():
+        account = accounts.get(name) if isinstance(accounts, dict) else None
+        if (
+            isinstance(account, dict)
+            and str(account.get("accountId") or "") == conn.account_id
+            and account.get("accessToken")
+            and keychain.get_connection_tokens(conn.id) is None
+        ):
             try:
                 keychain.set_connection_tokens(conn.id, {**account, "connectionId": conn.id})
             except Exception:  # noqa: BLE001 - best-effort mirror for legacy reads
                 log.debug("could not mirror tokens for %s connection %s", name, conn.id, exc_info=True)
-    if changed:
-        db.commit()
     return synced
 
 
@@ -416,6 +488,23 @@ def verify_active_account(db: Session, marketplace: str, expected_account_id: st
         ).all()
     )
     return any(row.account_id == str(expected_account_id) for row in active)
+
+
+def verify_connection(
+    db: Session,
+    connection_id: str,
+    marketplace: str,
+    expected_account_id: str,
+    *,
+    expected_connected_at: datetime | None = None,
+) -> bool:
+    """True only when ``connection_id`` is active for ``marketplace`` with matching account (and connected_at)."""
+    row = connection_by_id(db, connection_id, marketplace)
+    if row is None or row.status != "active" or row.account_id != str(expected_account_id):
+        return False
+    if expected_connected_at is not None and row.connected_at != expected_connected_at:
+        return False
+    return True
 
 
 def archive_listing(

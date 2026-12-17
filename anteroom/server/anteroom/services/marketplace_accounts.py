@@ -23,7 +23,7 @@ from functools import partial
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from anteroom.database import SessionLocal, claim_in_worker_session, in_worker_session
@@ -385,13 +385,35 @@ REFRESH_CLAIM_S = 60
 CLAIM_POLL_S = 0.5
 
 
-def _claim_refresh(marketplace: str, claim: str, rejected: str | None) -> tuple[dict | None, bool]:
+def _claim_refresh(
+    marketplace: str,
+    claim: str,
+    rejected: str | None,
+    *,
+    connection_id: str | None = None,
+) -> tuple[dict | None, bool]:
     """The saved account, and whether this caller now holds its refresh.
 
     No claim is taken when the token is still fresh, cannot be refreshed, or
     another caller's claim has not run out.
     """
-    outcome: dict = {"claimed": False}
+    outcome: dict = {"account": None, "claimed": False}
+
+    if connection_id:
+        def take_conn(saved: dict) -> None:
+            if not saved:
+                return
+            account = outcome["account"] = dict(saved)
+            if (account.get("authError") or not account.get("accessToken") or not account.get("refreshToken")
+                    or _fresh(account, rejected)
+                    or (account.get("refreshClaim") or {}).get("until", 0) > time.time()):
+                return
+            saved["refreshClaim"] = {"id": claim, "until": time.time() + REFRESH_CLAIM_S}
+            outcome["account"] = dict(saved)
+            outcome["claimed"] = True
+
+        update_connection_tokens(connection_id, take_conn)
+        return outcome["account"], outcome["claimed"]
 
     def take(accounts):
         account = outcome["account"] = accounts.get(marketplace)
@@ -407,9 +429,44 @@ def _claim_refresh(marketplace: str, claim: str, rejected: str | None) -> tuple[
     return outcome["account"], outcome["claimed"]
 
 
-def _store_refresh(marketplace: str, claim: str, used: dict, refreshed: dict) -> bool:
+def _store_refresh(
+    marketplace: str,
+    claim: str,
+    used: dict,
+    refreshed: dict,
+    *,
+    connection_id: str | None = None,
+) -> bool:
     """Save refreshed tokens unless the connection changed since the claim."""
-    outcome: dict[str, Any] = {"stored": False, "connectionId": None, "saved": None}
+    outcome: dict[str, Any] = {"stored": False, "connectionId": connection_id, "saved": None}
+
+    if connection_id:
+        def store_conn(current: dict) -> None:
+            if not current or any(
+                current.get(key) != used.get(key) for key in ("accountId", "connectedAt", "refreshToken")
+            ):
+                return
+            held = current.get("refreshClaim")
+            saved = {**refreshed, "refreshClaim": held} if held and held.get("id") != claim else refreshed
+            current.clear()
+            current.update(saved)
+            outcome["stored"] = True
+            outcome["saved"] = dict(saved)
+
+        update_connection_tokens(connection_id, store_conn)
+        if outcome["stored"] and outcome["saved"] is not None:
+            def mirror_legacy(accounts: dict) -> None:
+                cur = accounts.get(marketplace)
+                if cur and all(
+                    cur.get(key) == used.get(key) for key in ("accountId", "connectedAt", "refreshToken")
+                ):
+                    accounts[marketplace] = outcome["saved"]
+
+            try:
+                update_marketplace_accounts(mirror_legacy)
+            except (RuntimeError, OSError):
+                log.debug("could not mirror refreshed tokens for %s to legacy slot", connection_id, exc_info=True)
+        return bool(outcome["stored"])
 
     def store(accounts):
         current = accounts.get(marketplace)
@@ -431,7 +488,15 @@ def _store_refresh(marketplace: str, claim: str, used: dict, refreshed: dict) ->
     return bool(outcome["stored"])
 
 
-def _release_refresh(marketplace: str, claim: str) -> None:
+def _release_refresh(marketplace: str, claim: str, *, connection_id: str | None = None) -> None:
+    if connection_id:
+        def release_conn(current: dict) -> None:
+            if current and (current.get("refreshClaim") or {}).get("id") == claim:
+                current.pop("refreshClaim", None)
+
+        update_connection_tokens(connection_id, release_conn)
+        return
+
     def release(accounts):
         current = accounts.get(marketplace)
         if current and (current.get("refreshClaim") or {}).get("id") == claim:
@@ -458,8 +523,38 @@ def _fresh(account: dict, rejected: str | None) -> bool:
     return bool(expires_at and expires_at - REFRESH_MARGIN_S > time.time() and account.get("accessToken") != rejected)
 
 
-def _mark_sign_in_required(marketplace: str, used: dict, message: str) -> None:
+def _mark_sign_in_required(
+    marketplace: str,
+    used: dict,
+    message: str,
+    *,
+    connection_id: str | None = None,
+) -> None:
     """Remember a refused grant without invalidating a newer connection or its reviews."""
+    if connection_id:
+        def mark_conn(current: dict) -> None:
+            if current and all(
+                current.get(key) == used.get(key)
+                for key in ("accountId", "connectedAt", "accessToken", "refreshToken")
+            ):
+                current["authError"] = message
+
+        update_connection_tokens(connection_id, mark_conn)
+
+        def mark_legacy(accounts: dict) -> None:
+            current = accounts.get(marketplace)
+            if current and all(
+                current.get(key) == used.get(key)
+                for key in ("accountId", "connectedAt", "accessToken", "refreshToken")
+            ):
+                accounts[marketplace] = {**current, "authError": message}
+
+        try:
+            update_marketplace_accounts(mark_legacy)
+        except (RuntimeError, OSError):
+            log.debug("could not mirror authError for %s to legacy slot", connection_id, exc_info=True)
+        return
+
     conn_id: list[str | None] = [None]
 
     def mark(accounts):
@@ -477,13 +572,47 @@ def _mark_sign_in_required(marketplace: str, used: dict, message: str) -> None:
             log.debug("could not mirror authError for %s", conn_id[0], exc_info=True)
 
 
-async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
+def _resolve_active_connection_slot(marketplace: str) -> tuple[str | None, dict | None]:
+    """Resolve the active connection ID and load its token slot (closing DB before Vault reads)."""
+    from anteroom.database import SessionLocal
+    from anteroom.services import marketplace_connections
+
+    try:
+        with SessionLocal() as db:
+            conn = marketplace_connections.resolve_connection(db, marketplace)
+    except (SQLAlchemyError, OSError):
+        return None, None
+    if conn is None:
+        return None, None
+    tokens = marketplace_connections.load_connection_tokens(conn)
+    if tokens and tokens.get("accessToken"):
+        return conn.id, tokens
+    return None, None
+
+
+async def access_token(
+    marketplace: str,
+    *,
+    rejected: str | None = None,
+    connection_id: str | None = None,
+) -> str:
     """A current access token, refreshed through the relay when it is about to expire.
 
     ``rejected`` is a token the marketplace just refused: refresh even though it
     has not expired, unless another caller already replaced it.
     """
-    account = (await _accounts()).get(_check(marketplace))
+    _check(marketplace)
+    if connection_id:
+        from anteroom.services import keychain as _keychain
+
+        account = await asyncio.to_thread(_keychain.get_connection_tokens, connection_id)
+    else:
+        resolved_id, resolved_account = await asyncio.to_thread(_resolve_active_connection_slot, marketplace)
+        if resolved_id is not None:
+            connection_id = resolved_id
+            account = resolved_account
+        else:
+            account = (await _accounts()).get(marketplace)
     if not account or not account.get("accessToken"):
         raise SignInRequired(f"{NAMES[marketplace]} isn't connected.")
     if account.get("authError"):
@@ -495,7 +624,9 @@ async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
     deadline = time.monotonic() + REFRESH_CLAIM_S + 15
     while True:
         # Whoever held the claim may have refreshed already; use what it stored.
-        account, claimed = await asyncio.to_thread(_claim_refresh, marketplace, claim, rejected)
+        account, claimed = await asyncio.to_thread(
+            _claim_refresh, marketplace, claim, rejected, connection_id=connection_id,
+        )
         if not account or not account.get("accessToken"):
             raise SignInRequired(f"{NAMES[marketplace]} isn't connected.")
         if account.get("authError"):
@@ -518,7 +649,7 @@ async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
             raise RelayError(RELAY_REFUSED, 401)
         if resp.status_code == 401:
             message = f"Reconnect {NAMES[marketplace]} in Settings → Connections. Its sign-in is no longer valid."
-            await asyncio.to_thread(_mark_sign_in_required, marketplace, account, message)
+            await asyncio.to_thread(_mark_sign_in_required, marketplace, account, message, connection_id=connection_id)
             raise SignInRequired(message)
         if resp.status_code != 200:
             raise RelayError(f"Could not refresh the {NAMES[marketplace]} sign-in ({resp.status_code}).", resp.status_code)
@@ -530,7 +661,9 @@ async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
             "refreshToken": tokens.get("refreshToken") or account["refreshToken"],
             "expiresAt": time.time() + tokens["expiresIn"] if tokens.get("expiresIn") else None,
         }
-        stored = await asyncio.to_thread(_store_refresh, marketplace, claim, account, refreshed)
+        stored = await asyncio.to_thread(
+            _store_refresh, marketplace, claim, account, refreshed, connection_id=connection_id,
+        )
         if not stored:
             # Disconnect or a new sign-in during the request revokes this refresh.
             # Never recreate the connection using a response for its old grant.
@@ -539,7 +672,7 @@ async def access_token(marketplace: str, *, rejected: str | None = None) -> str:
     finally:
         if not stored:
             try:
-                await asyncio.to_thread(_release_refresh, marketplace, claim)
+                await asyncio.to_thread(_release_refresh, marketplace, claim, connection_id=connection_id)
             except Exception:  # noqa: BLE001 - the claim runs out on its own
                 log.warning("could not release the %s refresh claim", marketplace)
 
@@ -551,6 +684,7 @@ async def etsy_api(
     *,
     expected_identity: tuple[str, str] | None = None,
     allow_not_found: bool = False,
+    connection_id: str | None = None,
     **kwargs: Any,
 ) -> Any:
     """Call Etsy's API (``path`` under /v3/application/) through the relay.
@@ -564,7 +698,7 @@ async def etsy_api(
             return
         from anteroom.services.etsy_workspace import assert_identity
 
-        await asyncio.to_thread(assert_identity, expected_identity)
+        await asyncio.to_thread(assert_identity, expected_identity, connection_id=connection_id)
 
     async def send(token: str):
         await _check_identity()
@@ -580,10 +714,10 @@ async def etsy_api(
         )
 
     await _check_identity()
-    token = await access_token("etsy")
+    token = await access_token("etsy", connection_id=connection_id)
     resp = await send(token)
     if resp.status_code == 401 and not relay_refused(resp):
-        resp = await send(await access_token("etsy", rejected=token))
+        resp = await send(await access_token("etsy", rejected=token, connection_id=connection_id))
     await _check_identity()
     if relay_refused(resp):
         raise RelayError(RELAY_REFUSED, 401)

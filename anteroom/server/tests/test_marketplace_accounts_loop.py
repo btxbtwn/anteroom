@@ -94,16 +94,19 @@ def test_ebay_client_reads_the_connected_account_in_a_worker_thread(monkeypatch)
     connection on the request loop and froze every other request meanwhile."""
     from anteroom.database import SessionLocal
     from anteroom.models.marketplace_connection import MarketplaceConnection
-    from anteroom.services import ebay_client, marketplace_connections
+    from anteroom.services import ebay_client, keychain, marketplace_connections
 
     threads = []
     read = _saved_accounts(threads)
-    monkeypatch.setattr(ebay_client, "get_marketplace_accounts", read)
+    monkeypatch.setattr(keychain, "get_marketplace_accounts", read)
+    monkeypatch.setattr(keychain, "get_connection_tokens", lambda _cid: read().get("ebay"))
+    monkeypatch.setattr(keychain, "set_connection_tokens", lambda _cid, _acc: True)
     monkeypatch.setattr(marketplace_accounts, "get_marketplace_accounts", read)
     with SessionLocal() as db:
         marketplace_connections.sync_from_credentials(
             db, accounts={"ebay": {"accountId": "123", "accessToken": "t", "connectedAt": 1}}
         )
+    threads.clear()
 
     async def run():
         return await ebay_client.EbayClient.connect(), threading.get_ident()
@@ -122,14 +125,32 @@ def test_ebay_client_reads_the_connected_account_in_a_worker_thread(monkeypatch)
 
 
 def test_etsy_client_reads_the_connected_account_in_a_worker_thread(monkeypatch):
-    from anteroom.services import etsy_workspace, keychain
+    from anteroom.database import SessionLocal
+    from anteroom.models.marketplace_connection import MarketplaceConnection
+    from anteroom.services import etsy_workspace, keychain, marketplace_connections
 
     threads = []
-    monkeypatch.setattr(keychain, "get_marketplace_accounts", _saved_accounts(threads))
+    read = _saved_accounts(threads)
+    monkeypatch.setattr(keychain, "get_marketplace_accounts", read)
+    monkeypatch.setattr(keychain, "get_connection_tokens", lambda _cid: read().get("etsy"))
+    monkeypatch.setattr(keychain, "set_connection_tokens", lambda _cid, _acc: True)
+    with SessionLocal() as db:
+        marketplace_connections.sync_from_credentials(
+            db, accounts={"etsy": {"accountId": "123", "accessToken": "t", "connectedAt": 1}}
+        )
+    threads.clear()
 
     async def run():
         return await etsy_workspace.EtsyClient.connect(), threading.get_ident()
 
-    client, loop_thread = asyncio.run(run())
-    assert client.shop_id == "123"
-    assert threads and loop_thread not in threads
+    try:
+        client, loop_thread = asyncio.run(run())
+        assert client.shop_id == "123"
+        assert threads and loop_thread not in threads
+    finally:
+        with SessionLocal() as db:
+            db.query(MarketplaceConnection).filter(
+                MarketplaceConnection.marketplace == "etsy",
+                MarketplaceConnection.account_id == "123",
+            ).delete()
+            db.commit()

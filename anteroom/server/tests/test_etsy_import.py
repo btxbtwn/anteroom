@@ -46,9 +46,11 @@ def imported(tmp_path, monkeypatch):
     state = SimpleNamespace(item=item, inventory=inventory, product=product, offering=offering, calls=[], downloads=[], after_read=None,
                             accounts={"etsy": {"accountId": "42", "connectedAt": 1, "accessToken": "fixture-token"}})
     monkeypatch.setattr(keychain, "get_marketplace_accounts", lambda: state.accounts)
+    monkeypatch.setattr(keychain, "get_connection_tokens", lambda _cid: state.accounts.get("etsy"))
+    monkeypatch.setattr(keychain, "set_connection_tokens", lambda _cid, _acc: True)
     marketplace_connections.sync_from_credentials(db, accounts=state.accounts)
 
-    async def read(method, path, *, params=None):
+    async def read(method, path, *, params=None, **_kwargs):
         assert method == "GET", "Import must never write to Etsy"
         state.calls.append((path, params))
         payloads = {"listings/555": item, "listings/batch/inventory": inventory,
@@ -173,10 +175,10 @@ def test_import_reads_condition_from_etsy_condition_attribute(imported, monkeypa
     payload = {"results": [{"property_name": "Condition", "values": ["Used - Like new"]}]}
     original = marketplace_accounts.etsy_api
 
-    async def read(method, path, *, params=None):
+    async def read(method, path, *, params=None, **_kwargs):
         if path.endswith("/properties"):
             return copy.deepcopy(payload)
-        return await original(method, path, params=params)
+        return await original(method, path, params=params, **_kwargs)
 
     monkeypatch.setattr(marketplace_accounts, "etsy_api", read)
     assert run(imported).status_code == 200

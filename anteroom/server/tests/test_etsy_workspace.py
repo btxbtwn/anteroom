@@ -44,6 +44,8 @@ def workspace(monkeypatch):
     }, accounts={"etsy": {"accountId": "42", "label": "MyShop", "connectedAt": 1,
                            "accessToken": "private-token", "expiresAt": time.time() + 3600}})
     monkeypatch.setattr(keychain, "get_marketplace_accounts", lambda: state.accounts)
+    monkeypatch.setattr(keychain, "get_connection_tokens", lambda _cid: state.accounts.get("etsy"))
+    monkeypatch.setattr(keychain, "set_connection_tokens", lambda _cid, _acc: True)
     monkeypatch.setattr(marketplace_accounts, "get_marketplace_accounts", lambda: state.accounts)
 
     async def relay(method, path, *, params, headers):

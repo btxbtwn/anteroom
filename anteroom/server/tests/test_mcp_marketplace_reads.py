@@ -77,7 +77,7 @@ def test_etsy_mcp_refresh_reads_category_properties_and_shop_profiles(monkeypatc
 
     category = next(iter(etsy_form.category_choices()["option_values"].values()))
 
-    async def etsy_api(method, path):
+    async def etsy_api(method, path, **_kwargs):
         assert (method, path) == ("GET", f"seller-taxonomy/nodes/{category}/properties")
         return {"results": [{"property_id": 200, "display_name": "Color", "possible_values": [{"value_id": 2, "name": "Blue"}]}]}
 

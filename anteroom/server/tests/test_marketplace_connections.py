@@ -962,3 +962,105 @@ def test_browser_marketplace_account_persistence_expected_id_and_legacy_warning(
         assert rebound.get("draft_url") is None
 
 
+def test_connection_scoped_ebay_and_etsy_tokens_and_identity_checks(isolated_accounts):
+    """Issue #2562: eBay & Etsy clients read per-connection tokens and verify connection status/account/connected_at."""
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    store, conn_tokens = isolated_accounts
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    with SessionLocal() as db:
+        ebay_a = MarketplaceConnection(
+            marketplace="ebay", account_id="ebay-a", label="Shop A", status="active", connected_at=now - timedelta(hours=2),
+        )
+        ebay_b = MarketplaceConnection(
+            marketplace="ebay", account_id="ebay-b", label="Shop B", status="active", connected_at=now - timedelta(hours=1),
+        )
+        etsy_a = MarketplaceConnection(
+            marketplace="etsy", account_id="101", label="Etsy A", status="active", connected_at=now - timedelta(hours=2),
+        )
+        etsy_b = MarketplaceConnection(
+            marketplace="etsy", account_id="202", label="Etsy B", status="active", connected_at=now - timedelta(hours=1),
+        )
+        db.add_all([ebay_a, ebay_b, etsy_a, etsy_b])
+        db.commit()
+        ebay_a_id, ebay_b_id = ebay_a.id, ebay_b.id
+        _etsy_a_id, etsy_b_id = etsy_a.id, etsy_b.id
+        ebay_b_connected_at = ebay_b.connected_at
+        etsy_b_connected_at = etsy_b.connected_at
+
+    # Legacy slot holds only account A; per-connection slot holds account B (fresh token).
+    future = time.time() + 3600
+    store["ebay"] = {"accountId": "ebay-a", "accessToken": "tok-ebay-a", "expiresAt": future, "connectedAt": 100}
+    conn_tokens[ebay_b_id] = {
+        "connectionId": ebay_b_id,
+        "accountId": "ebay-b",
+        "accessToken": "tok-ebay-b",
+        "expiresAt": future,
+        "connectedAt": 200,
+    }
+    store["etsy"] = {"accountId": "101", "accessToken": "tok-etsy-a", "expiresAt": future, "connectedAt": 300}
+    conn_tokens[etsy_b_id] = {
+        "connectionId": etsy_b_id,
+        "accountId": "202",
+        "accessToken": "tok-etsy-b",
+        "expiresAt": future,
+        "connectedAt": 400,
+    }
+
+    # 1. Connecting explicitly to ebay_b uses ebay_b's per-connection slot, never ebay_a's legacy slot.
+    eb_client = asyncio.run(ebay_client.EbayClient.connect(connection_id=ebay_b_id))
+    assert eb_client.token == "tok-ebay-b"
+    assert eb_client.seller == ("ebay-b", "200")
+    assert eb_client.connection_id == ebay_b_id
+
+    # 2. One-time copy for ebay_a copies matching legacy slot into conn_tokens[ebay_a_id]; never copies across accounts.
+    assert ebay_a_id not in conn_tokens
+    eb_client_a = asyncio.run(ebay_client.EbayClient.connect(connection_id=ebay_a_id))
+    assert eb_client_a.token == "tok-ebay-a"
+    assert conn_tokens[ebay_a_id]["accessToken"] == "tok-ebay-a"
+
+    # 3. Connecting explicitly to etsy_b uses etsy_b's per-connection slot.
+    et_client = asyncio.run(etsy_workspace.EtsyClient.connect(connection_id=etsy_b_id))
+    assert et_client.shop_id == "202"
+    assert et_client.connection_id == etsy_b_id
+    assert etsy_listings.connected_shop_id(connection_id=etsy_b_id) == "202"
+
+    # 4. Changing connected_at on the connection row invalidates assert_identity with 409.
+    with SessionLocal() as db:
+        row = db.get(MarketplaceConnection, ebay_b_id)
+        assert row is not None
+        row.connected_at = ebay_b_connected_at + timedelta(seconds=30)
+        row_et = db.get(MarketplaceConnection, etsy_b_id)
+        assert row_et is not None
+        row_et.connected_at = etsy_b_connected_at + timedelta(seconds=30)
+        db.commit()
+
+    with pytest.raises(ebay_client.EbayFailure):
+        ebay_client.assert_identity(
+            eb_client.seller, connection_id=ebay_b_id, expected_connected_at=ebay_b_connected_at,
+        )
+    with pytest.raises(etsy_workspace.EtsyFailure):
+        et_client.assert_current()
+
+
+def test_connection_slot_never_mirrors_another_accounts_legacy_credentials(isolated_accounts):
+    store, conn_tokens = isolated_accounts
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conn = MarketplaceConnection(
+            marketplace="ebay", account_id="seller-a", label="Shop A", status="active", connected_at=now,
+        )
+        db.add(conn)
+        db.commit()
+        conn_id = conn.id
+
+    store["ebay"] = {"accountId": "seller-b", "accessToken": "tok-b", "connectedAt": 10}
+    with SessionLocal() as db:
+        row = db.get(MarketplaceConnection, conn_id)
+        assert row is not None
+        assert marketplace_connections.load_connection_tokens(row) == {}
+    assert conn_id not in conn_tokens
+
+

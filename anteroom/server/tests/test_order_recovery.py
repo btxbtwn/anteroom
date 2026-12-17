@@ -40,9 +40,9 @@ def recovery(etsy_imported, monkeypatch):
     fixture.remote.after_orders = None
     original = marketplace_accounts.etsy_api
 
-    async def read(method, path, *, params=None):
+    async def read(method, path, *, params=None, **kwargs):
         if path != "shops/42/receipts":
-            return await original(method, path, params=params)
+            return await original(method, path, params=params, **kwargs)
         assert method == "GET", "Recovery must never write to Etsy"
         fixture.remote.order_calls.append(params)
         result = {"count": fixture.remote.total, "results": copy.deepcopy(fixture.remote.receipts)}
