@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1605 — 2026-12-17
+
+- Auto-relist on Poshmark and Mercari now relists old listings whose price has cents at or below your price floor using a whole-dollar price, instead of stopping with an "Enter a whole-dollar price" relist gap.
+
 ## 0.1.1604 — 2026-12-17
 
 - Keep long lists on the Automations page compact and scrollable instead of stretching the page.
