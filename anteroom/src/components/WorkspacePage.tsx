@@ -242,11 +242,51 @@ export function EmptyRow({ children, action }: { children: ReactNode; action?: R
   );
 }
 
+/**
+ * Caps a long list at about five visible rows and scrolls the rest, so a page
+ * stays short. Put it around the rows inside a Panel.
+ */
+export function ScrollableList({
+  label,
+  className,
+  children,
+}: {
+  /** Names the scrollable group for screen readers. */
+  label: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      tabIndex={0}
+      className={cn(
+        "max-h-80 overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** A grouped list of rows. */
-export function RowList({ className, children }: { className?: string; children: ReactNode }) {
+export function RowList({
+  className,
+  children,
+  scrollable = false,
+  label,
+}: {
+  className?: string;
+  children: ReactNode;
+  scrollable?: boolean;
+  label?: string;
+}) {
+  const list = <ul className="divide-y divide-border/50">{children}</ul>;
   return (
     <Panel divided={false} className={className}>
-      <ul className="divide-y divide-border/50">{children}</ul>
+      {scrollable ? <ScrollableList label={label ?? "List"}>{list}</ScrollableList> : list}
     </Panel>
   );
 }

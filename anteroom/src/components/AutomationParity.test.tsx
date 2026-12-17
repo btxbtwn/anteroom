@@ -117,6 +117,7 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
     expect(html.match(/Run one more refresh/g)).toHaveLength(1);
     expect(html.match(/Keep relisting at floor/g)).toHaveLength(1);
     expect(html).not.toContain("cycle_cap_reached");
+    expect(html).toContain('aria-label="Listing refreshes"');
   });
 
   it("renders AutoRelistSection with per-marketplace controls OFF by default and eBay renewal timing", () => {
@@ -239,6 +240,7 @@ describe("Wave 2 Track C automation and sale-sync UI components", () => {
     expect(html).toContain("9:00 AM–5:00 PM · Mon–Fri · Includes today");
     expect(html).toContain("2 scheduled");
     expect(html).toContain("Scheduled relists (1)");
+    expect(html).toContain('aria-label="Scheduled relists"');
     expect(html).toContain("Vintage Levi&#x27;s Jacket");
     expect(html).toContain("Cadence · Scheduled for");
     expect(html).toContain("$55 → $50");
