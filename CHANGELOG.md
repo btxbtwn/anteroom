@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1603 — 2026-12-17
+
+- Stop failed Poshmark share and bundle attempts from showing as “Publish error” in Needs attention, and clear corrected listing errors automatically.
+
 ## 0.1.1602 — 2026-12-17
 
 - Refactored eBay and Etsy API clients to read and refresh OAuth tokens from per-connection credential slots and verify the active connection row on every request.

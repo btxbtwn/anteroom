@@ -1,1 +1,0 @@
-- Stop failed Poshmark share and bundle attempts from showing as “Publish error” in Needs attention, and clear corrected listing errors automatically.
