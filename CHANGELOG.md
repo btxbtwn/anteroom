@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1612 — 2026-12-17
+
+- Flag listings for editing, add an optional reason, and filter Inventory to your flagged items. Flag or clear a whole selection at once from the bulk actions menu.
+
 ## 0.1.1611 — 2026-12-17
 
 - Add opt-in per-marketplace offer rules for incoming buyer offers on eBay, Poshmark, Mercari and Depop, saved paused by default and turned on only after you confirm what the rule will do.
