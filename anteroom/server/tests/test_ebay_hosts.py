@@ -4,10 +4,8 @@ from __future__ import annotations
 import asyncio
 import httpx
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from anteroom.database import Base, load_models
 from anteroom.models.marketplace_connection import MarketplaceConnection
 from anteroom.services import ebay_api, ebay_client, ebay_hosts, ebay_listings, marketplace_connections, marketplace_identity
 
@@ -81,46 +79,40 @@ def test_verify_relay_environment_refuses_mismatch(monkeypatch):
     assert asyncio.run(ebay_hosts.verify_relay_environment(relay_url="https://relay.example")) == "sandbox"
 
 
-def test_second_ebay_connection_refused_in_both_environments(monkeypatch, tmp_path):
-    load_models()
-    engine = create_engine(f"sqlite:///{tmp_path / 'ebay_env.db'}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
-    try:
-        with Session() as db:
-            # Production: second distinct eBay seller is refused.
-            monkeypatch.setenv("ANTEROOM_EBAY_ENV", "production")
-            first = marketplace_connections.record_sign_in(
-                db, "ebay", {"accountId": "prod-seller-1", "label": "Seller 1", "connectedAt": 100},
-            )
-            assert first.status == "active"
-            with pytest.raises(marketplace_connections.DifferentSellerError):
-                marketplace_connections.record_sign_in(
-                    db, "ebay", {"accountId": "prod-seller-2", "label": "Seller 2", "connectedAt": 200},
-                )
-
-            # Sandbox: still refuses a second active distinct seller until per-account routing exists.
-            monkeypatch.setenv("ANTEROOM_EBAY_ENV", "sandbox")
-            with pytest.raises(marketplace_connections.DifferentSellerError):
-                marketplace_connections.record_sign_in(
-                    db, "ebay", {"accountId": "sandbox-seller-2", "label": "Sandbox 2", "connectedAt": 300},
-                )
-            active_ids = {
-                row.account_id
-                for row in db.query(MarketplaceConnection).filter(
-                    MarketplaceConnection.marketplace == "ebay",
-                    MarketplaceConnection.status == "active",
-                )
-            }
-            assert active_ids == {"prod-seller-1"}
-
-            # Etsy remains single-connection even in eBay sandbox mode.
+def test_second_ebay_connection_refused_in_both_environments(monkeypatch, migrated_engine):
+    Session = sessionmaker(bind=migrated_engine)
+    with Session() as db:
+        # Production: second distinct eBay seller is refused.
+        monkeypatch.setenv("ANTEROOM_EBAY_ENV", "production")
+        first = marketplace_connections.record_sign_in(
+            db, "ebay", {"accountId": "prod-seller-1", "label": "Seller 1", "connectedAt": 100},
+        )
+        assert first.status == "active"
+        with pytest.raises(marketplace_connections.DifferentSellerError):
             marketplace_connections.record_sign_in(
-                db, "etsy", {"accountId": "111", "label": "Etsy 1", "connectedAt": 100},
+                db, "ebay", {"accountId": "prod-seller-2", "label": "Seller 2", "connectedAt": 200},
             )
-            with pytest.raises(marketplace_connections.DifferentSellerError):
-                marketplace_connections.record_sign_in(
-                    db, "etsy", {"accountId": "222", "label": "Etsy 2", "connectedAt": 200},
-                )
-    finally:
-        engine.dispose()
+
+        # Sandbox: still refuses a second active distinct seller until per-account routing exists.
+        monkeypatch.setenv("ANTEROOM_EBAY_ENV", "sandbox")
+        with pytest.raises(marketplace_connections.DifferentSellerError):
+            marketplace_connections.record_sign_in(
+                db, "ebay", {"accountId": "sandbox-seller-2", "label": "Sandbox 2", "connectedAt": 300},
+            )
+        active_ids = {
+            row.account_id
+            for row in db.query(MarketplaceConnection).filter(
+                MarketplaceConnection.marketplace == "ebay",
+                MarketplaceConnection.status == "active",
+            )
+        }
+        assert active_ids == {"prod-seller-1"}
+
+        # Etsy remains single-connection even in eBay sandbox mode.
+        marketplace_connections.record_sign_in(
+            db, "etsy", {"accountId": "111", "label": "Etsy 1", "connectedAt": 100},
+        )
+        with pytest.raises(marketplace_connections.DifferentSellerError):
+            marketplace_connections.record_sign_in(
+                db, "etsy", {"accountId": "222", "label": "Etsy 2", "connectedAt": 200},
+            )
