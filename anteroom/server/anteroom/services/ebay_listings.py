@@ -1141,7 +1141,9 @@ async def _confirm_video(client: EbayClient, sku: str, snapshot: dict, video_ids
 def _listing_url(listing_id: str) -> str:
     if not re.fullmatch(r"\d{6,20}", listing_id):
         raise ValueError("eBay did not confirm the listing ID. Check eBay before listing again.")
-    return f"https://www.ebay.com/itm/{listing_id}"
+    from anteroom.services import ebay_hosts
+
+    return ebay_hosts.item_url(listing_id)
 
 
 def condition_description(snapshot: dict, form: dict) -> str:

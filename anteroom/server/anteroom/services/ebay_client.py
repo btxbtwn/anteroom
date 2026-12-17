@@ -19,20 +19,23 @@ from anteroom.services.relay_client import relay_request
 from anteroom.services.shared_http import http_client
 from anteroom.services.marketplace_errors import marketplace_call
 
-API = "https://api.ebay.com"
-APIZ = "https://apiz.ebay.com"
+from anteroom.services import ebay_hosts
+
+API = ebay_hosts.HOSTS["production"]["api"]
+APIZ = ebay_hosts.HOSTS["production"]["apiz"]
 # Photo upload is not on api.ebay.com. That host answers 404, with no error body.
-APIM = "https://apim.ebay.com"
+APIM = ebay_hosts.HOSTS["production"]["apim"]
 NS = {"e": "urn:ebay:apis:eBLBaseComponents"}
 
 
 def api_host(path: str) -> str:
-    """The production host for one eBay path. Media is separate from the sell API."""
+    """The configured host for one eBay path. Media is separate from the sell API."""
+    prod = ebay_hosts.HOSTS["production"]
     if path.startswith("/commerce/media/"):
-        return APIM
+        return APIM if APIM != prod["apim"] else ebay_hosts.apim_url()
     if path.startswith(("/sell/finances/", "/sell/fulfillment/v1/payment_dispute")):
-        return APIZ
-    return API
+        return APIZ if APIZ != prod["apiz"] else ebay_hosts.apiz_url()
+    return API if API != prod["api"] else ebay_hosts.api_url()
 
 
 class EbayFailure(RuntimeError):

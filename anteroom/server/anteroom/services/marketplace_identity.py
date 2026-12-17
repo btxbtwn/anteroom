@@ -35,8 +35,14 @@ def listing_reference(marketplace: str, url: str | None) -> tuple[str, str] | No
     try:
         parsed = urlsplit(clean)
         host = (parsed.hostname or "").lower().removeprefix("www.")
+        allowed_hosts = _HOSTS[marketplace]
+        if marketplace == "ebay":
+            from anteroom.services import ebay_hosts
+
+            if ebay_hosts.is_sandbox():
+                allowed_hosts = allowed_hosts | {"sandbox.ebay.com"}
         if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.port is not None
-                or host not in _HOSTS[marketplace]):
+                or host not in allowed_hosts):
             return None
     except ValueError:
         return None
@@ -67,4 +73,8 @@ _PUBLIC = {
 
 def public_listing_url(marketplace: str, item_id: str) -> str:
     """The public link for a listing ID, in the form listing_reference reads back."""
+    if marketplace == "ebay":
+        from anteroom.services import ebay_hosts
+
+        return ebay_hosts.item_url(item_id)
     return _PUBLIC[marketplace].format(item_id)

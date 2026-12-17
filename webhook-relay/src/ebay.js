@@ -54,8 +54,18 @@ const KEY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const publicKeys = new Map();
 let appToken = null;
 
+export function resolveEbayEnv(env) {
+  const raw = env?.EBAY_ENV;
+  if (raw === undefined) return "production";
+  const normalized = String(raw).trim().toLowerCase();
+  if (!Object.hasOwn(HOSTS, normalized)) {
+    throw new Error(`Invalid EBAY_ENV: ${JSON.stringify(raw)}. Expected "production" or "sandbox".`);
+  }
+  return normalized;
+}
+
 function hosts(env) {
-  return HOSTS[env.EBAY_ENV] ?? HOSTS.production;
+  return HOSTS[resolveEbayEnv(env)];
 }
 
 export function ebayConfigured(env) {

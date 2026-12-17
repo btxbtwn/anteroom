@@ -13,6 +13,7 @@ import {
   ebayUser,
   ensureEbayDestination,
   ensureEbaySubscriptions,
+  resolveEbayEnv,
 } from "./ebay.js";
 import {
   ETSY_THROTTLE_SOURCE,
@@ -523,7 +524,7 @@ async function handleStudio(request, env, url, deviceId, ctx) {
 async function routeRequest(request, env, ctx) {
   const url = new URL(request.url);
   const { pathname } = url;
-  if (pathname === "/" || pathname === "/health") return json({ ok: true });
+  if (pathname === "/" || pathname === "/health") return json({ ok: true, ebayEnv: resolveEbayEnv(env) });
   if (pathname === "/privacy") return privacyPage();
   if (pathname === "/ebay") {
     if (request.method === "GET") return handleEbayChallenge(env, url);
