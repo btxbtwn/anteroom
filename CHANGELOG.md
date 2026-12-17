@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1597 — 2026-12-17
+
+- Keep the Mac app responsive after a sale by moving post-sale auto-delist database work off the main event loop.
+- Prevent listing edits from staying stuck at "Saving…" indefinitely when a long-running task is active, surfacing Retry and Discard instead.
+- Preserve existing listing-only sale records during partial incremental order-history syncs.
+- Require `application/json` Content-Type and validate `Mcp-Session-Id` headers on the `/api/mcp` endpoint.
+- Remove the retired "Other" US shipping option from Depop dropdown reference docs.
+
 ## 0.1.1596 — 2026-12-17
 
 - Point the eBay form error at **Reload fields**, explain Goals once on Today, and show "Choose…" on empty Condition, Size, and Color fields instead of "Search".
