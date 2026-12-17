@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1611 — 2026-12-17
+
+- Add opt-in per-marketplace offer rules for incoming buyer offers on eBay, Poshmark, Mercari and Depop, saved paused by default and turned on only after you confirm what the rule will do.
+- Matching offers create a waiting approval card with a recommended Accept, Counter at your floor, or Decline action and the reason for it; nothing is sent to the marketplace until you confirm.
+- Offers below your counter band follow your decline or leave-unanswered choice, missing or invalid floors create no recommendation, and every rule decision is recorded quietly in the item conversation.
+
 ## 0.1.1610 — 2026-12-17
 
 - Match wholesale sourcing lots by garment type so t-shirts and blank tops use tee/top comps instead of flannels, and flag when a projection falls back to the store-wide average.
