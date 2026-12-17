@@ -1,1 +1,0 @@
-- Refactored eBay and Etsy API clients to read and refresh OAuth tokens from per-connection credential slots and verify the active connection row on every request.

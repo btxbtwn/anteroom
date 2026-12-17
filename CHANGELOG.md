@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1602 — 2026-12-17
+
+- Refactored eBay and Etsy API clients to read and refresh OAuth tokens from per-connection credential slots and verify the active connection row on every request.
+
 ## 0.1.1601 — 2026-12-17
 
 - Improve keyboard focus visibility on sidebar listing rows and add arrow-key navigation to status tabs, segmented controls, and the editor's marketplace rail.
