@@ -37,6 +37,8 @@ struct PushDeepLink: Equatable, Sendable {
             destination = .settings(section: text("settings_section")?.lowercased())
         case "today":
             destination = .today
+        case "inbox":
+            destination = .today
         default:
             return nil
         }
@@ -55,6 +57,8 @@ struct PushDeepLink: Equatable, Sendable {
         case "settings":
             destination = .settings(section: first?.lowercased())
         case "today":
+            destination = .today
+        case "inbox":
             destination = .today
         default:
             return nil

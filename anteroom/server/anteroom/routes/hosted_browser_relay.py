@@ -81,7 +81,7 @@ class Heartbeat(BaseModel):
                                'marketplace.sessions', 'marketplace.sales_history',
                                'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'vendoo.drafts',
                                'marketplace.signed_approvals', 'marketplace.signed_commands',
-                               'marketplace.cloud_connect']] = Field(max_length=12)
+                               'marketplace.cloud_connect', 'marketplace.buyer_inbox']] = Field(max_length=13)
     version: str | None = Field(default=None, max_length=32)
 
 

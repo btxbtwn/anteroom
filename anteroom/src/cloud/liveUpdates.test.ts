@@ -65,7 +65,7 @@ describe("queryKeyMatchesTopic", () => {
 
   it("covers every topic the server writes", () => {
     expect(Object.keys(TOPIC_QUERY_KEYS).sort()).toEqual(
-      ["assistant", "automations", "jobs", "listings", "photos", "promotions", "sales", "settings"]);
+      ["assistant", "automations", "inbox", "jobs", "listings", "photos", "promotions", "sales", "settings"]);
   });
 });
 

@@ -69,7 +69,7 @@ it("names every page in the same order as phones and marks the open one", () => 
   render("automations");
   const nav = container.querySelector('nav[aria-label="Pages"]')!;
   const labels = Array.from(nav.querySelectorAll("button")).map((button) => button.getAttribute("aria-label"));
-  expect(labels).toEqual(["Today", "Assistant", "Inventory", "Analytics", "Automations", "Settings"]);
+  expect(labels).toEqual(["Today", "Assistant", "Inventory", "Buyer inbox", "Analytics", "Automations", "Settings"]);
   for (const label of labels) {
     expect(nav.querySelector(`button[aria-label="${label}"]`)?.textContent).toContain(label);
   }

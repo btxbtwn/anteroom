@@ -11,7 +11,7 @@ chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
 // than the exact build, so an older copy keeps working until a change needs
 // something new. Add a name here when the Bridge gains a command an older copy
 // could not run, and require it in Anteroom.
-const BRIDGE_CAPABILITIES = ['marketplace.actions', 'marketplace.regions', 'marketplace.sales_history', 'marketplace.promotions'];
+const BRIDGE_CAPABILITIES = ['marketplace.actions', 'marketplace.regions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.buyer_inbox'];
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 8000;
 // A socket that stays up this long counts as a good connection, and only then
@@ -50,6 +50,7 @@ importScripts('background/marketplace-likes.js');
 importScripts('background/marketplace-sessions.js');
 importScripts('background/marketplace-sales.js');
 importScripts('background/marketplace-order-history.js');
+importScripts('background/marketplace-buyer-inbox.js');
 importScripts('background/marketplace-import.js');
 importScripts('background/direct-check.js');
 importScripts('background/native-forms.js');
@@ -443,6 +444,16 @@ async function handleStudioMessage(msg) {
 
     case 'marketplace.like_events': {
       sendBrowserResult(msg, await readMarketplaceLikes(msg.payload || {}));
+      break;
+    }
+
+    case 'marketplace.buyer_inbox': {
+      sendBrowserResult(msg, await buyerInboxResult(() => readMarketplaceBuyerInbox(msg.payload || {})));
+      break;
+    }
+
+    case 'marketplace.buyer_inbox.reply': {
+      sendBrowserResult(msg, await buyerInboxResult(() => replyMarketplaceBuyerInbox(msg.payload || {})));
       break;
     }
 

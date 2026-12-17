@@ -44,6 +44,7 @@
   // a maximum string length, the set of values allowed, or the pattern a value must match.
   const READS = {
     'marketplace.sales_history': { marketplace: new Set(['depop', 'poshmark', 'mercari']), settled: 'order_ids', seller_region: new Set(['CA']) },
+    'marketplace.buyer_inbox': { marketplace: new Set(['poshmark', 'mercari', 'depop', 'etsy']), seller_region: new Set(['CA']) },
     'marketplace.sessions': { seller_region: new Set(['CA']) },
     'marketplace.connect': { marketplace: MARKETPLACES, seller_region: new Set(['CA']) },
     // Inventory import: a page of the seller's own active listings, or one of them.
@@ -142,6 +143,21 @@
     // The hosted API's signed approval of the command, checked by the worker before it runs.
     if (Object.hasOwn(payload, 'approval') && (typeof payload.approval !== 'string' || payload.approval.length > 11000)) return null;
     if (PROMOTION_COMMANDS.has(value.type)) return promotion(value) ? value : null;
+    if (value.type === 'marketplace.buyer_inbox.reply') {
+      const p = value.payload;
+      const fields = ['marketplace', 'action', 'listing_id', 'thread_id', 'message', 'confirm',
+        'client_request_id', 'job_id', 'request_id', 'approval', 'seller_region'];
+      return /^[A-Za-z0-9-]{1,64}$/.test(String(value.job_id || '')) && size(value) <= 10000
+        && ['poshmark', 'mercari', 'depop', 'etsy'].includes(p.marketplace)
+        && p.action === 'buyer_inbox_reply' && p.confirm === true
+        && typeof p.thread_id === 'string' && p.thread_id.length > 0 && p.thread_id.length <= 256
+        && ![...p.thread_id].some(ch => ch.charCodeAt(0) < 32)
+        && typeof p.listing_id === 'string' && p.listing_id.length > 0 && p.listing_id.length <= 256
+        && typeof p.message === 'string' && p.message.trim().length > 0 && p.message.length <= 4000
+        && typeof p.client_request_id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(p.client_request_id)
+        && (p.seller_region === undefined || (p.marketplace === 'poshmark' && p.seller_region === 'CA'))
+        && Object.keys(p).every(key => fields.includes(key)) ? value : null;
+    }
     if (value.type === 'marketplace.form') {
       const fields = ['marketplace', 'listing', 'refresh', 'request_id', 'approval', 'check_relist_shipping'];
       return value.job_id === null && ['poshmark', 'depop'].includes(payload.marketplace)

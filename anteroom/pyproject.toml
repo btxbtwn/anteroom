@@ -279,6 +279,7 @@ source_modules = [
   "anteroom.routes.hosted_workspace",
   "anteroom.services.hosted_automation_scheduler",
   "anteroom.services.hosted_browser_relay",
+  "anteroom.services.hosted_buyer_inbox",
   "anteroom.services.hosted_context",
   "anteroom.services.hosted_database",
   "anteroom.services.hosted_fields",

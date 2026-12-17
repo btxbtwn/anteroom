@@ -1,0 +1,116 @@
+"""Seller-scoped buyer messages, incoming offers, replies and sync state."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from anteroom.database import Base
+from anteroom.models.conversation import new_id, utcnow
+from anteroom.models.ownership import SellerOwned
+
+MARKETPLACES = ("ebay", "etsy", "poshmark", "mercari", "depop")
+
+
+class BuyerInboxThread(SellerOwned, Base):
+    __tablename__ = "buyer_inbox_threads"
+    __table_args__ = (
+        UniqueConstraint("user_id", "id", name="uq_buyer_inbox_threads_seller_id"),
+        UniqueConstraint("user_id", "marketplace", "external_thread_id",
+                         name="uq_buyer_inbox_threads_external"),
+        CheckConstraint("marketplace IN ('ebay', 'etsy', 'poshmark', 'mercari', 'depop')",
+                        name="ck_buyer_inbox_thread_marketplace"),
+        Index("ix_buyer_inbox_threads_activity", "user_id", "last_activity_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    marketplace: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_thread_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    conversation_id: Mapped[str | None] = mapped_column(String, index=True)
+    listing_id: Mapped[str | None] = mapped_column(String(256))
+    buyer_name: Mapped[str | None] = mapped_column(String(200))
+    listing_title: Mapped[str | None] = mapped_column(String(500))
+    unread_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_activity_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class BuyerInboxMessage(SellerOwned, Base):
+    __tablename__ = "buyer_inbox_messages"
+    __table_args__ = (
+        UniqueConstraint("user_id", "thread_id", "external_message_id",
+                         name="uq_buyer_inbox_messages_external"),
+        ForeignKeyConstraint(["user_id", "thread_id"], ["buyer_inbox_threads.user_id", "buyer_inbox_threads.id"],
+                             ondelete="CASCADE", name="fk_buyer_inbox_messages_seller_thread",
+                             deferrable=True, initially="DEFERRED"),
+        CheckConstraint("direction IN ('buyer', 'seller')", name="ck_buyer_inbox_message_direction"),
+        CheckConstraint("kind IN ('message', 'offer')", name="ck_buyer_inbox_message_kind"),
+        CheckConstraint("offer_amount_cents IS NULL OR offer_amount_cents > 0",
+                        name="ck_buyer_inbox_message_offer_amount"),
+        Index("ix_buyer_inbox_messages_thread_created", "user_id", "thread_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False)
+    external_message_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    direction: Mapped[str] = mapped_column(String(8), nullable=False, default="buyer")
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="message")
+    body: Mapped[str | None] = mapped_column(Text)
+    offer_amount_cents: Mapped[int | None] = mapped_column(Integer)
+    currency: Mapped[str | None] = mapped_column(String(3))
+    unread: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class BuyerInboxReply(SellerOwned, Base):
+    __tablename__ = "buyer_inbox_replies"
+    __table_args__ = (
+        UniqueConstraint("user_id", "client_request_id", name="uq_buyer_inbox_replies_request"),
+        ForeignKeyConstraint(["user_id", "thread_id"], ["buyer_inbox_threads.user_id", "buyer_inbox_threads.id"],
+                             ondelete="CASCADE", name="fk_buyer_inbox_replies_seller_thread",
+                             deferrable=True, initially="DEFERRED"),
+        CheckConstraint("status IN ('pending', 'sent', 'failed', 'unconfirmed')",
+                        name="ck_buyer_inbox_reply_status"),
+        Index("ix_buyer_inbox_replies_thread", "user_id", "thread_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    thread_id: Mapped[str] = mapped_column(String, nullable=False)
+    client_request_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", server_default="pending")
+    error_class: Mapped[str | None] = mapped_column(String(32))
+    external_message_id: Mapped[str | None] = mapped_column(String(256))
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class BuyerInboxSource(SellerOwned, Base):
+    __tablename__ = "buyer_inbox_sources"
+    __table_args__ = (
+        UniqueConstraint("user_id", "marketplace", name="uq_buyer_inbox_sources_marketplace"),
+        CheckConstraint("marketplace IN ('ebay', 'etsy', 'poshmark', 'mercari', 'depop')",
+                        name="ck_buyer_inbox_source_marketplace"),
+        CheckConstraint("state IN ('connected', 'signed_out', 'error', 'unavailable')",
+                        name="ck_buyer_inbox_source_state"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id)
+    marketplace: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="unavailable")
+    error_code: Mapped[str | None] = mapped_column(String(32))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime)

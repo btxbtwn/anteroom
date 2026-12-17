@@ -97,6 +97,12 @@ CONTRACT_OPERATIONS: tuple[tuple[str, str], ...] = (
     ("delete", "/api/settings/push-notifications/devices"),
     ("post", "/api/settings/push-notifications/test"),
     ("get", "/api/settings/subscription"),
+    ("get", "/api/buyer-inbox"),
+    ("post", "/api/buyer-inbox/sync"),
+    ("get", "/api/buyer-inbox/threads/{thread_id}"),
+    ("post", "/api/buyer-inbox/threads/{thread_id}/read"),
+    ("post", "/api/buyer-inbox/threads/{thread_id}/reply"),
+    ("post", "/api/buyer-inbox/threads/{thread_id}/draft"),
 )
 HOSTED_ONLY_OPERATIONS = {
     ("get", "/api/runtime"),
@@ -1108,3 +1114,127 @@ class ListingFormulasUpdate(ContractModel):
     blocks: list[str] | None = None
     title_enabled: bool | None = None
     description_enabled: bool | None = None
+
+
+class BuyerInboxOffer(ContractModel):
+    listing_price_cents: int | None = None
+    offer_amount_cents: int
+    floor_cents: int | None = None
+    cost_cents: int | None = None
+    estimated_fees_cents: int
+    estimated_net_cents: int
+    estimated_profit_cents: int | None = None
+    below_floor: bool = False
+    currency: str = "USD"
+
+
+class BuyerInboxMessage(ContractModel):
+    id: str
+    external_message_id: str
+    direction: str
+    kind: str
+    body: str | None = None
+    offer_amount_cents: int | None = None
+    currency: str | None = None
+    unread: bool = False
+    created_at: str
+    offer: BuyerInboxOffer | None = None
+
+
+class BuyerInboxSource(ContractModel):
+    marketplace: str
+    state: str
+    error_code: str | None = None
+    last_success_at: str | None = None
+    last_attempt_at: str | None = None
+
+
+class BuyerInboxThreadSummary(ContractModel):
+    id: str
+    marketplace: str
+    buyer: str | None = None
+    conversation_id: str | None = None
+    listing_id: str | None = None
+    listing_title: str | None = None
+    unread_count: int = 0
+    last_activity_at: str | None = None
+    latest_message: BuyerInboxMessage | None = None
+    latest_offer: BuyerInboxOffer | None = None
+
+
+class BuyerInboxList(ContractModel):
+    sources: list[BuyerInboxSource]
+    threads: list[BuyerInboxThreadSummary]
+    unread_total: int
+
+
+class BuyerInboxThreadInfo(ContractModel):
+    id: str
+    marketplace: str
+    buyer: str | None = None
+    conversation_id: str | None = None
+    listing_id: str | None = None
+    listing_title: str | None = None
+    unread_count: int = 0
+    last_activity_at: str | None = None
+
+
+class BuyerInboxReply(ContractModel):
+    id: str
+    client_request_id: str
+    body: str
+    status: str
+    error_class: str | None = None
+    external_message_id: str | None = None
+    created_at: str
+    sent_at: str | None = None
+
+
+class BuyerInboxListing(ContractModel):
+    conversation_id: str | None = None
+    listing_id: str | None = None
+    title: str
+    price_cents: int | None = None
+    cost_cents: int | None = None
+    floor_cents: int | None = None
+    notes: str = ""
+
+
+class BuyerInboxThreadDetail(ContractModel):
+    thread: BuyerInboxThreadInfo
+    messages: list[BuyerInboxMessage]
+    replies: list[BuyerInboxReply]
+    listing: BuyerInboxListing
+
+
+class BuyerInboxReplyInput(ContractModel):
+    model_config = ConfigDict(extra="forbid")
+    message: str = Field(min_length=1, max_length=4000)
+    client_request_id: str = Field(min_length=8, max_length=64)
+    confirm: StrictBool = False
+
+
+class BuyerInboxReplyResult(ContractModel):
+    id: str
+    status: str
+    error_class: str | None = None
+    external_message_id: str | None = None
+    sent: bool = False
+
+
+class BuyerInboxDraftInput(ContractModel):
+    model_config = ConfigDict(extra="forbid")
+    tone: str = Field(default="friendly", max_length=40)
+
+
+class BuyerInboxDraftResult(ContractModel):
+    draft: str
+
+
+class BuyerInboxSyncResult(ContractModel):
+    marketplace: str
+    ok: bool
+    threads: int = 0
+    messages: int = 0
+    state: str | None = None
+    error_code: str | None = None

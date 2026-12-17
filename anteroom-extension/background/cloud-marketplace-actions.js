@@ -2,6 +2,7 @@
 // editor and Connections, from their own marketplace sessions, and opening a sign-in page.
 const CLOUD_READS = {
   'marketplace.sales_history': ({ marketplace, settled, seller_region }) => readMarketplaceOrderHistory(marketplace, settled, seller_region),
+  'marketplace.buyer_inbox': ({ marketplace, seller_region }) => readMarketplaceBuyerInbox({ marketplace, seller_region }),
   // Settings → Connections: sign-in status only, never cookie or token values.
   'marketplace.sessions': async ({ seller_region }) => ({ sessions: await readExtensionSessions(undefined, seller_region) }),
   'marketplace.form': payload => new Promise(resolve => handleNativeMarketplaceForm({ payload }, resolve)),
@@ -34,6 +35,13 @@ async function runCloudRead(command) {
 async function runCloudMarketplaceCommand(command, photos) {
   if (Object.hasOwn(CLOUD_READS, command.type)) return runCloudRead(command);
   if (command.type === 'marketplace.like_events') return readMarketplaceLikes(command.payload);
+  if (command.type === 'marketplace.buyer_inbox.reply') {
+    try {
+      return await replyMarketplaceBuyerInbox(command.payload || {});
+    } catch (error) {
+      return { ok: false, error_code: CLOUD_READ_ERRORS.has(error?.code) ? error.code : 'network' };
+    }
+  }
   if (['marketplace.promotion_check', 'marketplace.promote', 'marketplace.promotion_result'].includes(command.type)) {
     let result = null;
     await handleMarketplacePromotion(command, value => { result = value; });
