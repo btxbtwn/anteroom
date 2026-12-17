@@ -101,6 +101,24 @@ test("aggregate runtime drift does not change the vetted execution runtime", () 
   }
 });
 
+test("parallel project runners may record different runner image revisions", () => {
+  const records = projectEvidence();
+  records[1].metadata.imageVersion = "20261129.15.1";
+  records[2].metadata.imageVersion = "20261214.36.1";
+  const expected = { ...records[0].metadata };
+  delete expected.project;
+  delete expected.regressions;
+  assert.equal(verifyProjectEvidence(records, expected, "success").full.length, BROWSER_REGRESSIONS.length);
+  for (const bad of ["", "x".repeat(41), 7, null, undefined]) {
+    const altered = projectEvidence();
+    altered[1].metadata.imageVersion = bad;
+    assert.throws(() => verifyProjectEvidence(altered, expected, "success"), /unvetted|mismatch/);
+  }
+  const missing = projectEvidence();
+  delete missing[2].metadata.imageVersion;
+  assert.throws(() => verifyProjectEvidence(missing, expected, "success"), /unvetted|mismatch/);
+});
+
 test("single-VM provenance rejects missing, mixed, invalid execution and altered source", () => {
   const records = projectEvidence();
   const execution = { id: "a".repeat(64), runner: "b".repeat(64), job: singleVmJob,
@@ -149,7 +167,7 @@ test("matrix evidence fails closed on missing jobs, mismatched inputs and incomp
     (r) => { r[2].full.pop(); },
     (r) => { r[2].full[0].attempts = [attempt("passed")]; },
   ];
-  for (const key of ["sha", "tree", "workflowBlob", "run", "attempt", "npmLock", "pythonLock", "playwright", "node", "arch", "imageOS", "imageVersion"]) {
+  for (const key of ["sha", "tree", "workflowBlob", "run", "attempt", "npmLock", "pythonLock", "playwright", "node", "arch", "imageOS"]) {
     mutations.push((r) => { r[2].metadata[key] = "different"; });
   }
   for (const mutate of mutations) {
