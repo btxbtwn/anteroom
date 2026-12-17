@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1606 — 2026-12-17
+
+- Get optional iPhone push notifications for sales and their post-sale results, sold items still listed, marketplace reconnects, Auto-Relist gaps, failed jobs, approvals, price-floor hits, and returns needing restock.
+- Notifications open the relevant item, approval, or connection, never run a marketplace action, and carry no buyer details or message text. Turning push off, revoking notification permission, signing out, or deleting the account removes this iPhone's token.
+
 ## 0.1.1605 — 2026-12-17
 
 - Auto-relist on Poshmark and Mercari now relists old listings whose price has cents at or below your price floor using a whole-dollar price, instead of stopping with an "Enter a whole-dollar price" relist gap.
