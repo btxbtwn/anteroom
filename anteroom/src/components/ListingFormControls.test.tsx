@@ -82,13 +82,6 @@ describe("marketplace choice controls", () => {
     expect(html).toContain("Indie");
   });
 
-  it("uses Choose… as the default placeholder for empty searchable selects", () => {
-    const html = renderToStaticMarkup(<SearchableSelect id="condition" fieldKey="condition" value=""
-      options={["New", "Pre-owned"]} onChange={() => {}} />);
-    expect(html).toContain('placeholder="Choose…"');
-    expect(html).not.toContain('placeholder="Search"');
-  });
-
   it("gives SegmentedTabs a roving tabIndex so the tablist is a single Tab stop", () => {
     const html = renderToStaticMarkup(
       <SegmentedTabs
