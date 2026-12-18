@@ -10,6 +10,7 @@ from anteroom.services.ebay_client import EbayClient, EbayFailure, NS, trading_x
 MAX_CONVERSATIONS = 100
 MAX_MESSAGES = 100
 MAX_OFFERS = 200
+MESSAGE_PAGE_SIZE = 50
 
 
 def _iso(value: object) -> str:
@@ -87,11 +88,21 @@ async def _conversations(client: EbayClient) -> list[dict]:
 async def _conversation_detail(client: EbayClient, conversation_id: str) -> dict:
     from anteroom.services.ebay_client import segment
 
-    body = await client.request(
-        "GET", f"/commerce/message/v1/conversation/{segment(conversation_id)}",
-        params={"limit": MAX_MESSAGES, "offset": 0, "conversation_type": "FROM_MEMBERS"},
-    )
-    return body if isinstance(body, dict) else {}
+    messages: list[object] = []
+    offset = 0
+    while len(messages) < MAX_MESSAGES:
+        body = await client.request(
+            "GET", f"/commerce/message/v1/conversation/{segment(conversation_id)}",
+            params={"limit": MESSAGE_PAGE_SIZE, "offset": offset, "conversation_type": "FROM_MEMBERS"},
+        )
+        page = body.get("messages") if isinstance(body, dict) else None
+        if not isinstance(page, list) or not page:
+            break
+        messages.extend(page)
+        if len(page) < MESSAGE_PAGE_SIZE:
+            break
+        offset += len(page)
+    return {"messages": messages[:MAX_MESSAGES]}
 
 
 async def _offers(client: EbayClient) -> list[dict]:
