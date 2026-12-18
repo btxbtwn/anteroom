@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1620 — 2026-12-18
+
+- Keep hosted release checks running through brief GitHub connectivity interruptions.
+
 ## 0.1.1619 — 2026-12-18
 
 - Warn in Needs Attention before active Poshmark listings reach the 60-day visibility cliff.
