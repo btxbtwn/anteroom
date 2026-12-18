@@ -6,6 +6,12 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1614 — 2026-12-18
+
+- Make the public FAQ, comparison, cross-listing, and llms.txt pages load on the hosted site instead of answering 500.
+- Keep the listing viewer from crashing when a keyboard event has no key.
+- Stop buyer inbox background refreshes from flooding error alerts, and fix eBay buyer message reads so they stay within eBay's page limit.
+
 ## 0.1.1613 — 2026-12-18
 
 - Mercari Smart Pricing minimums above 95% of the listing price are now caught before listing, and Auto-Relist turns Smart Pricing off instead of leaving a delisted item's replacement refused.
