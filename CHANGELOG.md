@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1618 — 2026-12-18
+
+- Remove Buyer Inbox, its incoming-offer rule cards, and its background message polling from the app; other automations and Etsy listings are unchanged.
+
 ## 0.1.1617 — 2026-12-18
 
 - Keep Mercari and Depop scheduled listings working when the Anteroom tab is closed, reloaded, or frozen, because the Bridge background worker now polls the hosted relay with its own scoped token while Chrome stays open.

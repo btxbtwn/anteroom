@@ -1,1 +1,0 @@
-- Remove Buyer Inbox, its incoming-offer rule cards, and its background message polling from the app; other automations and Etsy listings are unchanged.
