@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1613 — 2026-12-18
+
+- Mercari Smart Pricing minimums above 95% of the listing price are now caught before listing, and Auto-Relist turns Smart Pricing off instead of leaving a delisted item's replacement refused.
+- Failed marketplace listings now show the marketplace's own refusal reason in Needs Attention and when checking an item, instead of only "Mercari refused the listing."
+
 ## 0.1.1612 — 2026-12-17
 
 - Flag listings for editing, add an optional reason, and filter Inventory to your flagged items. Flag or clear a whole selection at once from the bulk actions menu.
