@@ -22,18 +22,23 @@
     const data = event.data;
     if (event.source !== window || event.origin !== ORIGIN || !data || data.source !== 'anteroom-cloud' || data.version !== 1
         || !UUID.test(data.requestId || '') || !UUID.test(data.accountId || '')
-        || !['status', 'connect', 'disconnect', 'poshmark_form', 'marketplace_command', 'cloud_session_connect'].includes(data.action)) return;
+        || !['status', 'connect', 'disconnect', 'poshmark_form', 'marketplace_command', 'cloud_session_connect', 'relay_token'].includes(data.action)) return;
     const relay = data.action === 'marketplace_command';
     const cloudSession = data.action === 'cloud_session_connect';
+    const relayToken = data.action === 'relay_token';
     const keys = ['source', 'version', 'requestId', 'action', 'accountId',
       ...(data.action === 'connect' ? ['email'] : []),
       ...(cloudSession ? ['email', 'marketplace', 'uploadToken', 'sellerRegion'] : []),
+      ...(relayToken ? ['token'] : []),
       ...(data.action === 'poshmark_form' ? ['listing'] : []),
       ...(relay ? ['command', 'photos'] : [])];
     if (Object.keys(data).some(key => !keys.includes(key))) return;
     if ((data.action === 'connect' || cloudSession) && (typeof data.email !== 'string' || data.email.length > 254)) return;
     if (cloudSession && (data.marketplace !== 'poshmark' || typeof data.uploadToken !== 'string'
         || data.uploadToken.length > 260 || (data.sellerRegion !== undefined && data.sellerRegion !== 'CA'))) return;
+    if (relayToken && (typeof data.token !== 'string' || data.token.length > 260
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{20,200}$/i.test(data.token)
+        || data.token.slice(0, 36).toLowerCase() !== data.accountId.toLowerCase())) return;
     const listing = data.action === 'poshmark_form' ? CloudMarketplaceProtocol.listing(data.listing) : null;
     if (data.action === 'poshmark_form' && !listing) return;
     const command = relay ? CloudMarketplaceProtocol.command(data.command) : null;
@@ -46,6 +51,7 @@
     const message = { type: 'cloud.connection', action: data.action, accountId: data.accountId,
       ...(data.action === 'connect' ? { email: data.email } : {}),
       ...(cloudSession ? { email: data.email, marketplace: data.marketplace, uploadToken: data.uploadToken, ...(data.sellerRegion === 'CA' ? { sellerRegion: 'CA' } : {}) } : {}),
+      ...(relayToken ? { token: data.token } : {}),
       ...(listing ? { listing } : {}), ...(relay ? { command, photos } : {}) };
     if ((data.action === 'poshmark_form' || relay) && accountId !== data.accountId) {
       respond({ ok: false, error_code: 'account_changed' }); return;
@@ -65,6 +71,11 @@
           ok: Boolean(reply), ...(reply ? { reply } : { error_code: code }) }, ORIGIN);
         return;
       }
+      if (relayToken) {
+        window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId, live: true,
+          ok: result?.ok === true, relay: result?.relay === true }, ORIGIN);
+        return;
+      }
       if (data.action === 'poshmark_form') {
         const changed = accountId !== data.accountId;
         const form = !changed && result?.ok ? CloudMarketplaceProtocol.form(result.form) : null;
@@ -75,7 +86,9 @@
       }
       window.postMessage({ source: 'anteroom-extension', version: 1, requestId: data.requestId, live: true,
         ok: result?.ok === true, state: ['connected', 'disconnected', 'pending'].includes(result?.state) ? result.state : 'unavailable',
-        extensionVersion: typeof result?.extensionVersion === 'string' ? result.extensionVersion.slice(0, 30) : '', supportedActions: Array.isArray(result?.supportedActions) ? result.supportedActions.filter(action => ['poshmark.form.read', 'marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'marketplace.signed_commands', 'marketplace.cloud_connect', 'marketplace.buyer_inbox', 'marketplace.buyer_offer_actions'].includes(action)) : [] }, ORIGIN);
+        extensionVersion: typeof result?.extensionVersion === 'string' ? result.extensionVersion.slice(0, 30) : '',
+        supportedActions: Array.isArray(result?.supportedActions) ? result.supportedActions.filter(action => ['poshmark.form.read', 'marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'marketplace.signed_commands', 'marketplace.cloud_connect', 'marketplace.buyer_inbox', 'marketplace.buyer_offer_actions'].includes(action)) : [],
+        relay: result?.relay === true }, ORIGIN);
     }
     try {
       chrome.runtime.sendMessage(message).then(respond).catch(err => {

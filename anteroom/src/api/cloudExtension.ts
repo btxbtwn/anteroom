@@ -6,6 +6,8 @@ export interface CloudConnection {
   state: "connected" | "disconnected" | "pending" | "unavailable";
   extensionVersion: string;
   supportedActions?: string[];
+  /** Whether the Bridge background worker already holds a relay token for this account. */
+  relay?: boolean;
 }
 export interface BrowserAccount { id: string; email: string }
 /** A marketplace command the hosted API relays to this seller's Chrome. */
@@ -44,7 +46,8 @@ function toConnection(data: Record<string, unknown>): CloudConnection {
   const state = data.state === "connected" || data.state === "disconnected" || data.state === "pending" ? data.state : "unavailable";
   return { ok: data.ok === true, state,
     extensionVersion: typeof data.extensionVersion === "string" ? data.extensionVersion.slice(0, 30) : "",
-    supportedActions: Array.isArray(data.supportedActions) ? data.supportedActions.filter((item): item is string => typeof item === "string" && BRIDGE_ACTIONS.includes(item)) : [] };
+    supportedActions: Array.isArray(data.supportedActions) ? data.supportedActions.filter((item): item is string => typeof item === "string" && BRIDGE_ACTIONS.includes(item)) : [],
+    ...(typeof data.relay === "boolean" ? { relay: data.relay } : {}) };
 }
 // Windows where a 0.2.112+ Bridge content script is active (either via its
 // `ready` announcement or a `live: true` reply). Only on those windows can a
@@ -54,9 +57,9 @@ export function markLiveBridge(channel: Window = window): void {
   liveBridgeChannels.add(channel);
 }
 export function cloudExtension(account: BrowserAccount, channel: Window = window) {
-  function send(action: "status" | "connect" | "disconnect" | "poshmark_form" | "marketplace_command" | "cloud_session_connect",
+  function send(action: "status" | "connect" | "disconnect" | "poshmark_form" | "marketplace_command" | "cloud_session_connect" | "relay_token",
     listing?: Record<string, string | number | null>, relay?: { command: RelayedCommand; photos: RelayedPhoto[] },
-    cloudSession?: { marketplace: "poshmark"; uploadToken: string; sellerRegion?: "CA" }): Promise<Record<string, unknown>> {
+    cloudSession?: { marketplace: "poshmark"; uploadToken: string; sellerRegion?: "CA" }, relayToken?: string): Promise<Record<string, unknown>> {
     if (channel.location.origin !== ORIGIN) return Promise.resolve({ ok: false, state: "unavailable", extensionVersion: "" });
     const requestId = crypto.randomUUID();
     return new Promise(resolve => {
@@ -76,6 +79,8 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
         if (action === "cloud_session_connect") {
           payload = { ok: data.ok === true, state: data.state === "pending" ? "pending" : "unavailable", error: typeof data.error === "string" ? data.error : undefined };
           bareUnavailable = data.ok !== true && data.state !== "pending" && typeof data.error !== "string";
+        } else if (action === "relay_token") {
+          payload = { ok: data.ok === true, relay: data.relay === true };
         } else if (action === "poshmark_form") {
           payload = { ok: data.ok === true, form: data.form, error_code: data.error_code };
           bareUnavailable = data.ok !== true && data.error_code === "unavailable";
@@ -95,14 +100,15 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
         }
         finish(payload);
       };
-      const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000 : action === "poshmark_form" ? 35000 : 2000;
+      const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000
+        : action === "poshmark_form" ? 35000 : action === "relay_token" ? 5000 : 2000;
       const timer = channel.setTimeout(() => {
         finish(fallback ?? { ok: false, state: "unavailable", extensionVersion: "" });
       }, timeout);
       channel.addEventListener("message", listener);
       channel.postMessage({ source: "anteroom-cloud", version: 1, requestId, action, accountId: account.id,
         ...(action === "connect" || action === "cloud_session_connect" ? { email: account.email } : {}),
-        ...(listing ? { listing } : {}), ...relay, ...cloudSession }, ORIGIN);
+        ...(listing ? { listing } : {}), ...relay, ...cloudSession, ...(relayToken ? { token: relayToken } : {}) }, ORIGIN);
     });
   }
   const status = async () => toConnection(await send("status"));
@@ -116,6 +122,11 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
         state: result.state === "pending" ? "pending" : "unavailable",
         ...(typeof result.error === "string" ? { error: result.error } : {}),
       };
+    },
+    /** Hand the extension's background worker the scoped token that lets it relay without this tab. */
+    setRelayToken: async (token: string): Promise<boolean> => {
+      const result = await send("relay_token", undefined, undefined, undefined, token);
+      return result.ok === true && result.relay === true;
     },
     /** Run one relayed command in Chrome. Returns the Bridge's reply, or a failure the server records as unconfirmed. */
     runMarketplaceCommand: async (command: RelayedCommand, photos: RelayedPhoto[]): Promise<Record<string, unknown>> => {

@@ -358,6 +358,9 @@ class SellerSessionMiddleware:
                 and scope["path"].endswith("/upload")
                 and scope["path"].count("/") == 4
             )
+            # The Bridge background worker authenticates every route under
+            # /api/bridge-relay with its scoped relay token itself.
+            or scope["path"].startswith("/api/bridge-relay/")
             # A single-use photo upload link authenticates itself (routes/mcp_photo_uploads.py).
             or (
                 scope["method"] == "POST"
@@ -854,8 +857,13 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.include_router(listing_readiness_route.router)
     from anteroom.routes import listing_sheet as listing_sheet_route
     app.include_router(listing_sheet_route.router)
-    from anteroom.routes.hosted_browser_relay import router as browser_relay_router, sessions_router
+    from anteroom.routes.hosted_browser_relay import (
+        bridge_router,
+        router as browser_relay_router,
+        sessions_router,
+    )
     app.include_router(browser_relay_router)
+    app.include_router(bridge_router)
     app.include_router(sessions_router)
     from anteroom.routes.cloud_sessions import router as cloud_sessions_router
     app.include_router(cloud_sessions_router)

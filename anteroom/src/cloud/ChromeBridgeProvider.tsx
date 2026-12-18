@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cloudExtension, markLiveBridge, type BrowserAccount, type CloudConnection } from "../api/cloudExtension";
+import { studioFetch } from "../api/transport";
 import { ChromeBridgeContextProvider, type ChromeBridge } from "../app/chromeBridge";
 import { HOSTED_ORIGIN as ORIGIN } from "../lib/macApp";
 import { chromeNotice } from "./chromeNotice";
@@ -24,6 +25,7 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
   const relay = useRef({ relayed: "", missed: 0 });
   const versionRef = useRef<string | undefined>(undefined);
   const checkRef = useRef<(() => void) | null>(null);
+  const mintingToken = useRef(false);
   const apply = useCallback((status: CloudConnection) => {
     setConnection(status);
     if (status.ok && status.state === "connected" && status.extensionVersion) {
@@ -38,11 +40,31 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
     let active = true;
     let timer: number | undefined;
     let misses = 0;
+    const ensureRelayToken = async () => {
+      if (mintingToken.current || typeof bridge.setRelayToken !== "function") return;
+      mintingToken.current = true;
+      try {
+        const response = await studioFetch("/api/browser-relay/token", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({ account_id: account.id }),
+        });
+        if (!response.ok) return;
+        const body = await response.json() as { token?: unknown };
+        if (!active || typeof body.token !== "string") return;
+        if (await bridge.setRelayToken(body.token) && active) check();
+      } catch {
+        // Retry on the next status check.
+      } finally {
+        mintingToken.current = false;
+      }
+    };
     const check = () => {
       window.clearTimeout(timer);
       void bridge.status().catch(() => UNAVAILABLE).then(status => {
         if (!active) return;
         apply(status);
+        if (status.ok && status.state === "connected" && status.relay === false) void ensureRelayToken();
         if (status.ok && status.state === "connected") misses = 0;
         else if (status.state === "unavailable") misses = Math.min(misses + 1, 4);
         // Retry transient failures with capped backoff; recover immediately on focus/online/visibility.
@@ -77,7 +99,7 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("message", onMessage);
     };
-  }, [bridge, apply]);
+  }, [bridge, apply, account.id]);
   // While this tab is connected, it carries the seller's approved marketplace commands and reads to Chrome.
   useEffect(() => relayed ? startChromeRelay(bridge, relayed.split(","), () => versionRef.current) : undefined, [bridge, relayed]);
   const connect = useCallback(async () => {

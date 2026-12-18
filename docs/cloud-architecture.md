@@ -137,6 +137,12 @@ The design does not assume a Mac.
 | Any computer with desktop Chrome | The above, plus Poshmark, Mercari, Depop actions through the Bridge extension, and one-time Cloud session connect or reconnect. |
 | The Mac app | The above, plus Mac-only work: Apple Vision background removal and local SDK sign-ins. |
 
+With Anteroom Bridge 0.2.131 or later, an approved desktop Chrome keeps the
+hosted relay connected through the extension's background worker while Chrome
+runs, so scheduled Mercari and Depop listings no longer depend on an open
+Anteroom tab. The computer must still be awake and Chrome running; see
+[connection lifecycle](cloud-extension.md).
+
 ### Opt-in marketplace Cloud sessions
 
 Hosted accounts can opt in to server-side Poshmark actions with
