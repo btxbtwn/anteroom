@@ -638,6 +638,14 @@ def test_marketplace_status_vocabulary_for_delists_and_running_work():
     status = mcp_marketplace_tools.marketplace_status
     assert status("ebay", {}, {"state": "deleting"})["status"] == "delisting"
     assert status("ebay", {}, {"state": "failed", "error": "x"})["status"] == "delist_failed"
+    delisted = status("mercari", {
+        "state": "draft", "error": "Mercari refused the listing.", "error_code": "rejected",
+        "marketplace_message": "Smart Pricing floor price needs to be between $1 and $22.80.",
+        "error_fields": [{"field": "price", "message": "Adjust the Mercari price."}],
+    }, {"state": "deleted", "url": "https://www.mercari.com/us/item/m1/"})
+    assert delisted["status"] == "delisted"
+    assert delisted["marketplace_message"] == "Smart Pricing floor price needs to be between $1 and $22.80."
+    assert delisted["error_fields"] == [{"field": "price", "message": "Adjust the Mercari price."}]
     assert status("ebay", {}, {"state": "deleted"})["status"] == "delisted"
     assert status("ebay", {}, {"state": "live", "url": "u"})["status"] == "published"
     assert status("ebay", {}, {"state": "live", "sold_here": True})["status"] == "sold"

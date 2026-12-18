@@ -239,19 +239,32 @@ def _mercari_smart_pricing_amounts(snapshot: dict, specifics: dict) -> tuple[int
     return price_dollars, min_dollars
 
 
+def mercari_smart_pricing_ceiling(price_dollars: int) -> int:
+    """Highest whole-dollar Smart Pricing minimum Mercari accepts: 95% of the listing price."""
+    return max(int(price_dollars), 0) * 95 // 100
+
+
+def mercari_smart_pricing_cap(price_dollars: int) -> str:
+    """Mercari's highest Smart Pricing minimum for a whole-dollar price, as text ($22.80)."""
+    cents = max(int(price_dollars), 0) * 95
+    return f"${cents // 100}.{cents % 100:02d}"
+
+
 def mercari_smart_pricing_meets_price(snapshot: dict) -> bool:
-    """True when Mercari Smart Pricing is on and the listing price reaches or crosses its floor."""
+    """True when Mercari Smart Pricing is on and the price is too low or the floor exceeds Mercari's 95% cap."""
     amounts = _mercari_smart_pricing_amounts(snapshot, _dict(snapshot.get("mercari_specifics")))
     if amounts is None:
         return False
     price_dollars, min_dollars = amounts
     if price_dollars is None:
         return False
-    return price_dollars < 2 or (min_dollars is not None and min_dollars >= price_dollars)
+    return price_dollars < 2 or (
+        min_dollars is not None and min_dollars > mercari_smart_pricing_ceiling(price_dollars)
+    )
 
 
 def _mercari_smart_pricing_gap(snapshot: dict, specifics: dict) -> dict | None:
-    """Mercari refuses drafts when Smart Pricing is on and its minimum meets or exceeds price."""
+    """Mercari refuses listings when Smart Pricing's minimum is outside $1–95% of the price."""
     amounts = _mercari_smart_pricing_amounts(snapshot, specifics)
     if amounts is None:
         return None
@@ -266,11 +279,13 @@ def _mercari_smart_pricing_gap(snapshot: dict, specifics: dict) -> dict | None:
             "mercari_specifics.smartPricing.minimumPrice",
             "Mercari Smart Pricing needs a minimum price of $1 or more, or turn Smart Pricing off.",
         )
-    if price_dollars is not None and min_dollars >= price_dollars:
-        highest = price_dollars - 1
+    if price_dollars is not None and min_dollars > mercari_smart_pricing_ceiling(price_dollars):
+        highest = mercari_smart_pricing_ceiling(price_dollars)
+        cap = mercari_smart_pricing_cap(price_dollars)
         return gap(
             "mercari_specifics.smartPricing.minimumPrice",
-            f"Mercari Smart Pricing minimum (${min_dollars}) must be below the listing price (${price_dollars}). "
+            f"Mercari Smart Pricing minimum (${min_dollars}) must be between $1 and {cap} "
+            f"(95% of the ${price_dollars} listing price). "
             f"Lower the minimum price to ${highest} or less, or turn Smart Pricing off.",
         )
     return None

@@ -1,0 +1,2 @@
+- Mercari Smart Pricing minimums above 95% of the listing price are now caught before listing, and Auto-Relist turns Smart Pricing off instead of leaving a delisted item's replacement refused.
+- Failed marketplace listings now show the marketplace's own refusal reason in Needs Attention and when checking an item, instead of only "Mercari refused the listing."

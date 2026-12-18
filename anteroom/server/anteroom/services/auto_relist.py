@@ -61,6 +61,8 @@ from anteroom.services.cadence_schedule import (
     validate_timezone as _shared_validate_timezone,
 )
 from anteroom.services.chrome_listing import (
+    mercari_smart_pricing_cap,
+    mercari_smart_pricing_ceiling,
     mercari_smart_pricing_meets_price,
     mercari_whole_dollars,
     poshmark_fractional_price_error,
@@ -1647,6 +1649,10 @@ def _preview_candidates(db: Session, rule: MarketplaceRelistRule, remaining: int
                 )
                 if price_changes and new_price is not None:
                     data = _snapshot_with_relist_price(data, market, new_price)
+                if market == "mercari" and mercari_smart_pricing_meets_price(data):
+                    if data is original_data:
+                        data = copy.deepcopy(data)
+                    _disable_mercari_smart_pricing_at_floor(data)
                 prepared = direct_preflight.prepare(db, item["conversation"], data, market)
                 gaps = direct_preflight.gaps(prepared, market, direct_preflight.Context(db=db))
                 if market == "mercari" and (note := _mercari_smart_pricing_disabled_note(original_data, data, future=True)):
@@ -1670,16 +1676,26 @@ def _mercari_smart_pricing_disabled_note(before: dict, after: dict, *, future: b
             return f"Relisting at ${price_dollars} will turn off Mercari Smart Pricing because Mercari requires $2 or more."
         return "Turned off Mercari Smart Pricing because Mercari requires $2 or more."
     if price_dollars is not None and min_dollars is not None:
-        if future:
-            return (f"Relisting at ${price_dollars} reaches your ${min_dollars} Smart Pricing minimum, so Mercari "
-                    f"Smart Pricing will be turned off (your ${min_dollars} minimum stays saved).")
-        return (f"Turned off Mercari Smart Pricing because the new price (${price_dollars}) reached its "
-                f"${min_dollars} minimum (your ${min_dollars} minimum stays saved).")
+        if min_dollars >= price_dollars:
+            if future:
+                return (f"Relisting at ${price_dollars} reaches your ${min_dollars} Smart Pricing minimum, so Mercari "
+                        f"Smart Pricing will be turned off (your ${min_dollars} minimum stays saved).")
+            return (f"Turned off Mercari Smart Pricing because the new price (${price_dollars}) reached its "
+                    f"${min_dollars} minimum (your ${min_dollars} minimum stays saved).")
+        if min_dollars > mercari_smart_pricing_ceiling(price_dollars):
+            cap = mercari_smart_pricing_cap(price_dollars)
+            if future:
+                return (f"Relisting at ${price_dollars} would put your ${min_dollars} Smart Pricing minimum above "
+                        f"Mercari's {cap} limit (95% of the listing price), so Mercari Smart Pricing will be turned off "
+                        f"(your ${min_dollars} minimum stays saved).")
+            return (f"Turned off Mercari Smart Pricing because the new price (${price_dollars}) put its "
+                    f"${min_dollars} minimum above Mercari's {cap} limit (95% of the listing price) "
+                    f"(your ${min_dollars} minimum stays saved).")
     return "Mercari Smart Pricing will be turned off." if future else "Turned off Mercari Smart Pricing."
 
 
 def _disable_mercari_smart_pricing_at_floor(updated: dict) -> None:
-    """Turn Mercari Smart Pricing off when a relist drop reaches or crosses its floor.
+    """Turn Mercari Smart Pricing off when a relist drop reaches its floor or passes Mercari's 95% cap.
 
     The saved ``minimumPrice`` stays untouched so we never lower the seller's floor
     behind their back; disabling Smart Pricing keeps the relist draft valid on Mercari.
@@ -1770,6 +1786,10 @@ def _prepare_price_revision(
             )
         }
         updated = _general_with_relist_price(updated, marketplace, new_price, live_elsewhere)
+    if marketplace == "mercari" and mercari_smart_pricing_meets_price(updated):
+        if updated is rev.listing_json:
+            updated = copy.deepcopy(updated)
+        _disable_mercari_smart_pricing_at_floor(updated)
     if marketplace == "poshmark":
         from anteroom.services import direct_preflight
 

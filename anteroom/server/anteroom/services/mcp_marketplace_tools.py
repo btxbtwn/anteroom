@@ -494,7 +494,7 @@ def marketplace_status(marketplace: str, record: dict, live: dict | None) -> dic
     if live and live.get("sold_here"):
         return {"status": "sold", "url": live.get("url")}
     if live and live.get("state") == "deleted":
-        return {"status": "delisted", "url": live.get("url"),
+        return {"status": "delisted", "url": live.get("url"), **error,
                 "message": f"{name} confirmed the listing is gone." if not live.get("already_gone")
                 else f"{name} reports the listing was already gone."}
     if state in {"published", "pending_review"} or (live and live.get("state") == "live"):

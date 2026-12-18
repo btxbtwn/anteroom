@@ -375,6 +375,75 @@ def test_ebay_selling_limit_refusal_logs_at_info_at_transport_boundary(monkeypat
     assert [record.levelname for record in caplog.records] == ["INFO"]
 
 
+def test_native_job_failure_includes_the_marketplaces_own_refusal(migrated_engine):
+    from sqlalchemy.orm import sessionmaker
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.job import Job
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.services import native_marketplaces
+
+    Session = sessionmaker(bind=migrated_engine)
+    with Session() as db:
+        conv = Conversation(id="conv-refusal", title="Sweater", status="draft")
+        db.add(conv)
+        job = Job(id="job-refusal", conversation_id="conv-refusal", approved_revision_id="rev-1",
+                  listing_snapshot={}, status="dispatched", current_step="native_mercari_publish")
+        db.add(job)
+        db.add(MarketplaceListing(
+            conversation_id="conv-refusal", marketplace="mercari", state="draft", job_id="job-refusal",
+            error="Mercari refused the listing.", error_code="rejected",
+            marketplace_message="Smart Pricing floor price needs to be between $1 and $22.80.",
+        ))
+        db.commit()
+        native_marketplaces._finish_job(db, "job-refusal", "conv-refusal", "mercari")
+        db.refresh(job)
+        assert job.status == "failed"
+        assert job.last_error == (
+            "Mercari refused the listing. Smart Pricing floor price needs to be between $1 and $22.80."
+        )
+
+
+def test_ebay_account_limit_classifier_accepts_appended_marketplace_message():
+    from anteroom.services.ebay_client import (
+        EBAY_MIN_SELLING_REQUIREMENTS_ERROR,
+        EBAY_SELLING_LIMIT_ERROR,
+        is_ebay_account_limit_error,
+    )
+
+    assert is_ebay_account_limit_error(EBAY_SELLING_LIMIT_ERROR)
+    assert is_ebay_account_limit_error(f"{EBAY_SELLING_LIMIT_ERROR} 25002: A user error has occurred.")
+    assert is_ebay_account_limit_error(f"{EBAY_MIN_SELLING_REQUIREMENTS_ERROR} Below_STD_GMV_Block")
+    assert not is_ebay_account_limit_error(f"eBay needs Color. {EBAY_SELLING_LIMIT_ERROR}")
+    assert not is_ebay_account_limit_error("eBay needs Color.")
+
+
+def test_ebay_selling_limit_with_marketplace_message_still_logs_at_info(caplog, migrated_engine):
+    from sqlalchemy.orm import sessionmaker
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.job import Job
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.services import native_marketplaces
+    from anteroom.services.ebay_client import EBAY_SELLING_LIMIT_ERROR
+
+    Session = sessionmaker(bind=migrated_engine)
+    with Session() as db:
+        db.add(Conversation(id="conv-limit-own", title="Item", status="draft"))
+        db.add(Job(id="job-limit-own", conversation_id="conv-limit-own", approved_revision_id="rev-1",
+                   listing_snapshot={}, status="dispatched", current_step="native_ebay_list"))
+        db.add(MarketplaceListing(
+            conversation_id="conv-limit-own", marketplace="ebay", state="draft", job_id="job-limit-own",
+            error=EBAY_SELLING_LIMIT_ERROR, error_code="rejected",
+            marketplace_message="25002: A user error has occurred.",
+        ))
+        db.commit()
+        with caplog.at_level(logging.INFO, logger="anteroom.jobs"):
+            native_marketplaces._finish_job(db, "job-limit-own", "conv-limit-own", "ebay")
+        job = db.get(Job, "job-limit-own")
+        assert job.status == "failed"
+        assert job.last_error == f"{EBAY_SELLING_LIMIT_ERROR} 25002: A user error has occurred."
+        assert [r.levelname for r in caplog.records if r.name == "anteroom.jobs"] == ["INFO"]
+
+
 def test_ebay_selling_limit_job_and_scheduled_publish_log_at_info(caplog, migrated_engine):
     from datetime import datetime
     from sqlalchemy.orm import sessionmaker

@@ -1799,6 +1799,15 @@ async def _execute_step(job_id: str, conv_id: str, marketplace: str, step: str, 
     return await _joined_worker_session(_apply_result, conv_id, marketplace, job_id, step, result)
 
 
+def _failure_error(record: dict) -> str:
+    """The failed job's error, including the marketplace's own refusal words when they add detail."""
+    error = str(record.get("error") or "").strip() or UNKNOWN
+    own = str(record.get("marketplace_message") or "").strip()
+    if own and own.casefold() not in error.casefold():
+        return f"{error} {own}"[:1000]
+    return error
+
+
 def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> None:
     repo = JobRepo(db)
     job = repo.get(job_id)
@@ -1825,9 +1834,10 @@ def _finish_job(db: Session, job_id: str, conv_id: str, marketplace: str) -> Non
     elif record.get("job_id") == job_id and not has_error and record.get("state") in {*LIVE_STATES, "draft"}:
         repo.update_status(job_id, "completed", job.current_step)
     else:
-        error = record.get("error") or UNKNOWN
+        base_error = str(record.get("error") or "").strip() or UNKNOWN
+        error = _failure_error(record)
         from anteroom.services.ebay_client import is_ebay_account_limit_error
-        failure_log_level = logging.INFO if marketplace == "ebay" and is_ebay_account_limit_error(error) else logging.ERROR
+        failure_log_level = logging.INFO if marketplace == "ebay" and is_ebay_account_limit_error(base_error) else logging.ERROR
         repo.update_status(job_id, "failed", job.current_step, error=error, failure_log_level=failure_log_level)
 
 
