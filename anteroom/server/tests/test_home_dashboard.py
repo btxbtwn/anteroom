@@ -327,6 +327,33 @@ def test_needs_attention_reads_latest_job_status_without_listing_snapshots():
     assert all("listing_snapshot" not in statement.lower() for statement in job_reads)
 
 
+def test_publish_error_detail_includes_the_marketplaces_own_refusal():
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-market-refusal", title="Sweater", status="active")
+        db.add(conv)
+        db.flush()
+        db.add(MarketplaceListing(
+            conversation_id=conv.id, marketplace="mercari", state="draft",
+            error="Mercari refused the listing.", error_code="rejected",
+            marketplace_message="Smart Pricing floor price needs to be between $1 and $22.80.",
+            updated_at=now,
+        ))
+        db.commit()
+
+    response = TestClient(app).get("/api/home?timezone=UTC")
+
+    assert response.status_code == 200
+    item = next(
+        i for i in response.json()["needs_attention"]
+        if i["key"] == "publish-error:conv-market-refusal:mercari"
+    )
+    assert item["detail"] == (
+        "Mercari: Mercari refused the listing. "
+        "Smart Pricing floor price needs to be between $1 and $22.80."
+    )
+
+
 def test_needs_attention_failed_job_without_updated_at_uses_created_at():
     created = (datetime.now(UTC) - timedelta(hours=1)).replace(tzinfo=None, microsecond=0)
     with SessionLocal() as db:

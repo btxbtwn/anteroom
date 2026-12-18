@@ -197,8 +197,13 @@ _EBAY_POLICY_VIOLATION_RE = re.compile(
 
 
 def is_ebay_account_limit_error(message: str | None) -> bool:
-    """Whether an error message represents an expected eBay seller account selling limit."""
-    return bool(message and message in EBAY_ACCOUNT_LIMIT_ERRORS)
+    """Whether an error message represents an expected eBay seller account selling limit.
+
+    A failed native job keeps eBay's own message after the plain-English one, so match
+    the known sentence as a prefix as well as on its own.
+    """
+    text = str(message or "").strip()
+    return any(text == base or text.startswith(base + " ") for base in EBAY_ACCOUNT_LIMIT_ERRORS)
 
 
 _EBAY_FIELD_RULES: tuple[tuple[re.Pattern[str], str, str, str], ...] = (

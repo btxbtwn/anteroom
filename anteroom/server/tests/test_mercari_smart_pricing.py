@@ -1,4 +1,4 @@
-"""Mercari Smart Pricing minimum must stay below the listing price (#2244)."""
+"""Mercari Smart Pricing minimum must stay within $1 and 95% of the listing price (#2244, #3135)."""
 from __future__ import annotations
 
 from anteroom.services import auto_relist, direct_preflight, listing_readiness, mercari_form, native_contract
@@ -52,6 +52,22 @@ def test_minimum_at_or_above_listing_price_blocks_list_and_shows_in_review():
     missing = listing_readiness.missing(direct_preflight.gaps(_snapshot(11, {"enabled": True, "minimumPrice": 11}), "mercari"))
     assert any(item["field"] == "mercari_specifics.smartPricing.minimumPrice" and item["label"] == "Minimum price"
                for item in missing)
+
+
+def test_minimum_above_95_percent_of_price_blocks_list():
+    # Production 2026-12-18 (listing aea406eafc1c): $24 price, Smart Pricing $23.
+    # Mercari refused the listing: "Smart Pricing floor price needs to be between $1 and $22.80."
+    snapshot = _snapshot(24, {"enabled": True, "minimumPrice": 23})
+    gaps = _smart_gaps(snapshot)
+    assert len(gaps) == 1
+    assert gaps[0]["blocking"] is True
+    assert gaps[0]["field"] == "mercari_specifics.smartPricing.minimumPrice"
+    assert "$22.80" in gaps[0]["message"]
+    assert "$22" in gaps[0]["message"]
+    assert _smart_gaps(_snapshot(24, {"enabled": True, "minimumPrice": 22})) == []
+    # Whole-dollar minimum at or below the 95% cap still passes.
+    assert _smart_gaps(_snapshot(13, {"enabled": True, "minimumPrice": 12})) == []
+    assert len(_smart_gaps(_snapshot(13, {"enabled": True, "minimumPrice": 13}))) == 1
 
 
 def test_missing_or_zero_minimum_or_one_dollar_price_blocks_list():
@@ -126,6 +142,16 @@ def test_auto_relist_disables_mercari_smart_pricing_when_price_reaches_floor():
     assert above_floor["mercari_specifics"]["smartPricing"] == {"enabled": True, "minimumPrice": 11}
     assert auto_relist._mercari_smart_pricing_disabled_note(listing, above_floor) is None
     assert _smart_gaps(above_floor) == []
+
+    # A price drop that keeps the minimum below the price but above Mercari's 95% cap still turns Smart Pricing off.
+    capped_listing = _snapshot(25, {"enabled": True, "minimumPrice": 23})
+    capped = auto_relist._snapshot_with_relist_price(capped_listing, "mercari", 24.0)
+    assert capped["mercari_specifics"]["smartPricing"] == {"enabled": False, "minimumPrice": 23}
+    assert _smart_gaps(capped) == []
+    cap_preview_note = auto_relist._mercari_smart_pricing_disabled_note(capped_listing, capped, future=True)
+    cap_completed_note = auto_relist._mercari_smart_pricing_disabled_note(capped_listing, capped)
+    assert cap_preview_note is not None and "$22.80" in cap_preview_note and "$23" in cap_preview_note
+    assert cap_completed_note is not None and "$22.80" in cap_completed_note and "stays saved" in cap_completed_note
 
 
 def test_auto_relist_keeps_captured_mercari_native_form_valid_when_disabling_smart_pricing():

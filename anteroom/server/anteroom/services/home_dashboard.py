@@ -1091,6 +1091,9 @@ def _collect_attention_items(
             else f"{_market_name(ml.marketplace)} listing error."
         )
         detail = (ml.error or default_detail).strip()
+        own = (ml.marketplace_message or "").strip()
+        if own and own.casefold() not in detail.casefold():
+            detail = f"{detail} {own}"
         items.append({
             "key": f"publish-error:{ml.conversation_id}:{ml.marketplace}",
             "kind": "failed_job",
@@ -1102,7 +1105,7 @@ def _collect_attention_items(
             "occurred_at": _iso(ml.updated_at),
             # A new attempt runs as a new job; background saves (a price or
             # inventory read) touch updated_at and must not undo a Resolve.
-            "fingerprint": _fingerprint(ml.state, ml.error, ml.job_id),
+            "fingerprint": _fingerprint(ml.state, ml.error, ml.marketplace_message, ml.job_id),
         })
 
     ranked_jobs = (
