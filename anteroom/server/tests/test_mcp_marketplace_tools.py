@@ -44,12 +44,16 @@ PUBLISH_TOOLS = MARKETPLACE_TOOLS - {"save_marketplace_draft"}
 
 @pytest.fixture(autouse=True)
 def _clean_tables():
-    with SessionLocal() as db:
-        for model in (McpAccessToken, McpOAuthConnection, Message, JobEvent, Job, MarketplaceListing, Photo, Listing,
-                      ListingRevision, Conversation):
-            db.query(model).delete()
-        db.commit()
+    def clean():
+        with SessionLocal() as db:
+            for model in (McpAccessToken, McpOAuthConnection, Message, JobEvent, Job, ScheduledPublishLog,
+                          MarketplaceListing, Photo, Listing, ListingRevision, Conversation):
+                db.query(model).delete()
+            db.commit()
+
+    clean()
     yield
+    clean()
 
 
 class Recorder:
