@@ -24,6 +24,7 @@ function journaled(c) {
 const MERCARI_SESSION = { csrf: 'private-csrf', accessToken: 'private-session', user: { userId: 7, name: 'seller' } };
 const MERCARI_PHOTOS = [{ imageUrl: 'https://u-mercari-images.mercdn.net/photos/m12345678_1.jpg' },
   { imageUrl: 'https://u-mercari-images.mercdn.net/photos/m12345678_2.jpg' }];
+const MERCARI_PHOTO_IDS = ['m12345678_1', 'm12345678_2'];
 const mercariItem = () => ({
   itemId: 'm12345678', name: 'Test jacket', description: 'Private description', price: 2000, status: 'on_sale',
   photos: MERCARI_PHOTOS, itemCondition: { id: 3 }, itemCategory: { id: 303 }, brand: { id: 55 }, itemSize: { id: 9 },
@@ -73,22 +74,25 @@ test('a Mercari update sends one editListing with the live photos and values, ch
   const result = plain(await c.runMercariNative(mercariUpdate()));
   assert.deepEqual(result, { ok: true, state: 'published', listing_url: 'https://www.mercari.com/us/item/m12345678/', observedAccountId: '7' });
   assert.deepEqual(ops(), ['sellFetchItemsDetails', 'smartSalesFeeQuery', 'editListing', 'sellFetchItemsDetails']);
+  assert.match(requests[0].query, /photos\s*\{\s*id\s+imageUrl\s*\}/);
   const quote = requests[1];
   assert.deepEqual(quote.variables, { input: {
     itemId: 'm12345678',
-    sellItem: { id: 'm12345678', photoIds: MERCARI_PHOTOS.map(photo => photo.imageUrl),
+    sellItem: { id: 'm12345678', photoIds: MERCARI_PHOTO_IDS,
       price: 2500, categoryId: 303, conditionId: 3, brandId: 55, zipCode: '70125', shippingPayerId: 1,
       shippingClassIds: [2509], shippingPackageWeight: 10, shippingWeightUnit: 'OUNCE',
       sizeId: 9, shippingDeliveryType: 'MERCARI' },
   } });
+  assert.ok(!quote.variables.input.sellItem.photoIds.some(id => id.includes('://')));
   const edit = requests[2];
   assert.equal(edit.extensions.persistedQuery.sha256Hash, '53785e33b5b6ddeaedd8a31b9cfdccc0b00cd6e571810e369c87e5c74ddf591d');
   assert.equal(edit.query, undefined);
   assert.deepEqual(edit.variables.input, {
-    id: 'm12345678', photoIds: MERCARI_PHOTOS.map(photo => photo.imageUrl), name: 'Test jacket', description: 'Private description',
+    id: 'm12345678', photoIds: MERCARI_PHOTO_IDS, name: 'Test jacket', description: 'Private description',
     price: 2500, categoryId: 303, conditionId: 3, brandId: 55, sizeId: 9, zipCode: '70125', shippingPayerId: 1,
     shippingClassIds: [2509], shippingPackageWeight: 10, shippingWeightUnit: 'OUNCE', salesFee: 250,
   });
+  assert.ok(Number.isInteger(edit.variables.input.salesFee));
 });
 
 test('a Mercari update sums every fee in the smartSalesFee quote into salesFee, including a zero fee', async () => {
@@ -105,6 +109,29 @@ test('a Mercari update sums every fee in the smartSalesFee quote into salesFee, 
   const second = plain(await free.c.runMercariNative(mercariUpdate()));
   assert.equal(second.ok, true);
   assert.equal(free.requests.find(body => body.operationName === 'editListing').variables.input.salesFee, 0);
+  assert.ok(Number.isInteger(free.requests.find(body => body.operationName === 'editListing').variables.input.salesFee));
+
+  const fractional = mercari({ quote: { data: { smartSalesFee: { fees: [
+    { calculatedFee: '225.4', message: 'Selling fee' },
+    { calculatedFee: 24.8, message: 'Fee adjustment' },
+  ] } } } });
+  const third = plain(await fractional.c.runMercariNative(mercariUpdate()));
+  assert.equal(third.ok, true);
+  const fractionalFee = fractional.requests.find(body => body.operationName === 'editListing').variables.input.salesFee;
+  assert.equal(fractionalFee, 250);
+  assert.ok(Number.isInteger(fractionalFee));
+});
+
+test('a Mercari update normalizes photo IDs from live photo objects, URLs and uploaded IDs', async () => {
+  const { c, requests } = mercari({ item: { ...mercariItem(), photos: [
+    { id: 'live-photo-1', imageUrl: 'https://u-mercari-images.mercdn.net/photos/m12345678_1.jpg' },
+    { imageUrl: 'https://u-mercari-images.mercdn.net/photos/m12345678_2.jpg?width=600' },
+    'uploaded-photo-3',
+  ] } });
+  const result = plain(await c.runMercariNative(mercariUpdate()));
+  assert.equal(result.ok, true, result.error);
+  const edit = requests.find(body => body.operationName === 'editListing');
+  assert.deepEqual(edit.variables.input.photoIds, ['live-photo-1', 'm12345678_2', 'uploaded-photo-3']);
 });
 
 test('a missing Mercari sales fee quote stops the update before editListing and is safe to retry', async () => {

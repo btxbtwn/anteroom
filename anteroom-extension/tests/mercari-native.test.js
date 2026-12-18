@@ -298,11 +298,29 @@ test('a PersistedQueryNotFound that repeats is sent only once more', async () =>
   assert.equal(opsOf().filter(op => op === 'addDraftItemMutation').length, 2);
 });
 
-test('a send-exactly-once Mercari request is not sent again after PersistedQueryNotFound', async () => {
-  const { c, opsOf } = worker({ respond: () => ({ errors: [{ message: 'PersistedQueryNotFound' }] }) });
-  await assert.rejects(c.mercariRequest(c.mercariOperation('listDraftItemMutation', { input: { draftItemId: 'm9AbC123' } }),
+test('a send-exactly-once Mercari request is sent once more with its query after PersistedQueryNotFound', async () => {
+  let calls = 0;
+  const recovered = worker({ http: op => {
+    if (op !== 'listDraftItemMutation') return null;
+    calls += 1;
+    return calls === 1 ? reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] })
+      : reply(200, { data: { listDraftItem: 'm12345678901' } });
+  } });
+  const data = await recovered.c.mercariRequest(
+    recovered.c.mercariOperation('listDraftItemMutation', { input: { draftItemId: 'm9AbC123' } }),
+    { deadline: Date.now() + 30000, resend: false });
+  assert.equal(data.listDraftItem, 'm12345678901');
+  assert.deepEqual(recovered.opsOf(), ['listDraftItemMutation', 'listDraftItemMutation']);
+  const { MERCARI_OPERATION_QUERIES } = vm.runInContext('({ MERCARI_OPERATION_QUERIES })', recovered.c);
+  const lists = recovered.requests.filter(r => r.body.operationName === 'listDraftItemMutation');
+  assert.equal(lists[0].body.query, undefined);
+  assert.equal(lists[1].body.query, MERCARI_OPERATION_QUERIES.listDraftItemMutation);
+
+  const repeated = worker({ respond: () => ({ errors: [{ message: 'PersistedQueryNotFound' }] }) });
+  await assert.rejects(repeated.c.mercariRequest(
+    repeated.c.mercariOperation('listDraftItemMutation', { input: { draftItemId: 'm9AbC123' } }),
     { deadline: Date.now() + 30000, resend: false }), error => error.code === 'schema_drift');
-  assert.deepEqual(opsOf(), ['listDraftItemMutation']);
+  assert.deepEqual(repeated.opsOf(), ['listDraftItemMutation', 'listDraftItemMutation']);
 });
 
 test('Mercari prices are whole dollars, sent in cents', () => {
@@ -421,6 +439,31 @@ test('a READY Mercari draft is listed with one request, the way its drafts page 
   assert.deepEqual(opsOf(), ['draftItemQuery', 'listDraftItemMutation']);
   assert.deepEqual(requests[1].body.variables, { input: { draftItemId: 'm9AbC123' } });
   assert.equal(journal['native_operation_op-1'].listing_url, 'https://www.mercari.com/us/item/m12345678901/');
+});
+
+test('a Mercari relist whose persisted query hash missed is sent once more with its query and listed', async () => {
+  let missed = false;
+  const { c, requests, opsOf, setDraft } = worker({ http: op => {
+    if (op !== 'listDraftItemMutation') return null;
+    if (!missed) {
+      missed = true;
+      return reply(200, { errors: [{ message: 'PersistedQueryNotFound' }] });
+    }
+    return reply(200, { data: { listDraftItem: 'm987654321' } });
+  } });
+  c.readMercariItem = async () => ({ status: 'on_sale', seller: { id: 7 } });
+  setDraft({ ...KEPT, itemId: 'm9AbC123', name: listing.title, description: listing.description, price: 2500,
+    photos: [{ id: 'i1' }, { id: 'i2' }], draftItemStatus: 'DRAFT_ITEM_STATUS_READY' });
+  const result = await c.runNativeMarketplace(message({ action: 'publish_relist', confirm: true, draft_url: DRAFT_URL,
+    listing_id: 'm123456789', expected_photo_ids: ['i1', 'i2'] }));
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.state, 'published');
+  assert.equal(result.listing_url, 'https://www.mercari.com/us/item/m987654321/');
+  assert.deepEqual(opsOf(), ['draftItemQuery', 'listDraftItemMutation', 'listDraftItemMutation']);
+  const { MERCARI_OPERATION_QUERIES } = vm.runInContext('({ MERCARI_OPERATION_QUERIES })', c);
+  const lists = requests.filter(r => r.body.operationName === 'listDraftItemMutation');
+  assert.equal(lists[0].body.query, undefined);
+  assert.equal(lists[1].body.query, MERCARI_OPERATION_QUERIES.listDraftItemMutation);
 });
 
 test('Mercari refuses Save Draft, Publish, and Update when expected_account_id mismatches signed-in seller', async () => {
@@ -924,4 +967,3 @@ test('a safe Mercari read retries a temporary GraphQL error; writes never do', a
   assert.equal(disabledCommon.isAutoPriceDrop, false);
   assert.equal('minPriceForAutoPriceDrop' in disabledCommon, false);
 });
-
