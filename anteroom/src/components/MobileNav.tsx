@@ -4,7 +4,6 @@ import {
   CalendarClockIcon,
   ChartColumnIcon,
   HomeIcon,
-  InboxIcon,
   MenuIcon,
   MessageCircleIcon,
   Rows3Icon,
@@ -16,14 +15,13 @@ import { Sheet, SheetPopup, SheetTitle } from "./ui/sheet";
 import type { WorkspaceView } from "./workspaceCrumbs";
 import { pageLoaders } from "../app/pageLoaders";
 
-export type MobileNavTarget = "home" | "assistant" | "listings" | "inbox" | "analytics" | "settings" | "automations";
+export type MobileNavTarget = "home" | "assistant" | "listings" | "analytics" | "settings" | "automations";
 
 /** Same order as the desktop navigation rail: today, assistant and inventory, insight, settings. */
 const ITEMS: { id: MobileNavTarget; label: string; icon: ComponentType<{ className?: string }> }[] = [
   { id: "home", label: "Today", icon: HomeIcon },
   { id: "assistant", label: "Assistant", icon: MessageCircleIcon },
   { id: "listings", label: "Inventory", icon: Rows3Icon },
-  { id: "inbox", label: "Buyer inbox", icon: InboxIcon },
   { id: "analytics", label: "Analytics", icon: ChartColumnIcon },
   { id: "automations", label: "Automations", icon: CalendarClockIcon },
   { id: "settings", label: "Settings", icon: SettingsIcon },

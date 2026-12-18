@@ -77,11 +77,6 @@ struct PushNotificationTests {
             "kind": "expired_session", "view": "settings", "settings_section": "connections",
         ]) == PushDeepLink(kind: "expired_session", destination: .settings(section: "connections")))
         precondition(PushDeepLink(userInfo: ["view": "today"]) == PushDeepLink(destination: .today))
-        precondition(PushDeepLink(userInfo: [
-            "kind": "buyer_offer", "view": "inbox", "thread_id": "thread-1",
-        ]) == PushDeepLink(kind: "buyer_offer", destination: .today))
-        precondition(PushDeepLink(url: URL(string: "anteroom://inbox/thread-1")!) == PushDeepLink(
-            destination: .today))
         precondition(PushDeepLink(userInfo: ["view": "unknown"]) == nil)
         precondition(PushDeepLink(userInfo: ["kind": "item_sold"]) == nil)
         precondition(PushDeepLink(userInfo: [

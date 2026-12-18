@@ -1,11 +1,7 @@
 import { listingScreenRead } from "./listingScreen";
 import { reportError } from "./errorReports";
 import type {
-  BuyerInboxDraftInput, BuyerInboxDraftResult, BuyerInboxList, BuyerInboxOfferActionInput,
-  BuyerInboxOfferActionResult, BuyerInboxReplyInput, BuyerInboxReplyResult,
-  BuyerInboxSyncResult, BuyerInboxThreadDetail, FormRefreshInput, FormRefreshResult, ListRequest,
-  BuyerOfferApproval, BuyerOfferApprovalExecuteInput, BuyerOfferApprovalList, BuyerOfferApprovalResult,
-  BuyerOfferRuleInput, BuyerOfferRuleList, BuyerOfferRuleView,
+  FormRefreshInput, FormRefreshResult, ListRequest,
 } from "./contract.gen";
 import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResult, AttentionResolveInput, AttentionResolveResult, AttentionRestoreInput, AttentionRestoreResult, AttentionSnoozeInput, AttentionSnoozeResult, ConnectionStatus, CsvInput, CsvResult, CurrencyReport, DescriptionFormulaBlock, Expense, ExpenseInput, ExpenseUpdate, GoalInput, GoalUpdate, LabelCostsResponse, ListingFormulas, ListingFormulasUpdate, MarketplaceCloudResult, MarketplaceCloudSessions, MileageAmount, MileageInput, OfferLogResponse, PlaidExchange, PlaidLinkToken, PlaidStatus, PreferredName, PreferredNameInput, DraftHoldInput, DraftScheduleInput, ReadyToListInput } from "./contract.gen";
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
@@ -1822,33 +1818,6 @@ export const api = {
       postJson<AttentionRestoreResult>("/home/attention/restore", { item_key: itemKey } satisfies AttentionRestoreInput),
     setAttentionPreferences: (hiddenKinds: AttentionKind[]) =>
       putJson<AttentionPreferencesResult>("/home/attention/preferences", { hidden_kinds: hiddenKinds } satisfies AttentionPreferencesInput),
-  },
-
-  buyerInbox: {
-    list: (signal: AbortSignal) => read<BuyerInboxList>("/buyer-inbox", { signal }),
-    sync: (marketplace?: string) =>
-      postJson<BuyerInboxSyncResult[]>(`/buyer-inbox/sync${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`),
-    thread: (threadId: string, signal: AbortSignal) =>
-      read<BuyerInboxThreadDetail>(`/buyer-inbox/threads/${seg(threadId)}`, { signal }),
-    markRead: (threadId: string) =>
-      postJson<BuyerInboxThreadDetail>(`/buyer-inbox/threads/${seg(threadId)}/read`),
-    reply: (threadId: string, body: BuyerInboxReplyInput) =>
-      postJson<BuyerInboxReplyResult>(`/buyer-inbox/threads/${seg(threadId)}/reply`, body),
-    respondOffer: (threadId: string, messageId: string, body: BuyerInboxOfferActionInput) =>
-      postJson<BuyerInboxOfferActionResult>(
-        `/buyer-inbox/threads/${seg(threadId)}/offers/${seg(messageId)}/action`, body,
-      ),
-    draft: (threadId: string, body: BuyerInboxDraftInput, signal?: AbortSignal) =>
-      postJson<BuyerInboxDraftResult>(`/buyer-inbox/threads/${seg(threadId)}/draft`, body, { signal }),
-    offerRules: (signal: AbortSignal) => read<BuyerOfferRuleList>("/buyer-inbox/offer-rules", { signal }),
-    saveOfferRule: (marketplace: string, body: BuyerOfferRuleInput) =>
-      putJson<BuyerOfferRuleView>(`/buyer-inbox/offer-rules/${seg(marketplace)}`, body),
-    offerApprovals: (signal: AbortSignal) =>
-      read<BuyerOfferApprovalList>("/buyer-inbox/offer-approvals?status=pending", { signal }),
-    executeOfferApproval: (approvalId: string, body: BuyerOfferApprovalExecuteInput) =>
-      postJson<BuyerOfferApprovalResult>(`/buyer-inbox/offer-approvals/${seg(approvalId)}/execute`, body),
-    dismissOfferApproval: (approvalId: string) =>
-      postJson<BuyerOfferApproval>(`/buyer-inbox/offer-approvals/${seg(approvalId)}/dismiss`),
   },
 
   changelog: () =>

@@ -262,20 +262,6 @@ account as other relayed commands, rejects extra fields and uses the desktop
 operation lock and durable journal. A repeated action ID never sends again.
 These commands cannot list, publish, update or delist a listing.
 
-Bridge 0.2.129 adds `marketplace.buyer_inbox` and
-`marketplace.buyer_inbox.reply`. The read captures the seller's buyer
-conversations and incoming offers on Poshmark, Mercari, Depop and Etsy; eBay is
-read through its official API instead. The reply sends one seller-confirmed
-message and returns a fixed error code, never the marketplace's own text. The
-server journals every reply before sending it and never retries a lost send.
-
-Bridge 0.2.130 adds `marketplace.buyer_offer_actions` under the
-`marketplace.buyer_offer_actions` capability. It accepts, declines or counters
-one incoming buyer offer on Poshmark, Mercari or Depop (eBay uses its official
-Trading API). The command requires `confirm: true`, a fixed decision and any
-counter amount, and returns only a receipt ID or fixed error code; the server
-journals each attempt before sending and never retries an unknown outcome.
-
 The hosted promotion timer uses each connected seller's row-secured context.
 Rules are saved off; enabling one requires the seller's confirmation. Existing
 minimums, daily caps, cooldowns and stop conditions apply. The first timer pass

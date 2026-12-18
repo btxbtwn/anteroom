@@ -25,11 +25,6 @@ function channel(origin = ORIGIN) {
 }
 
 describe("cloud extension transport", () => {
-  it("keeps buyer inbox and offer action capabilities in the hosted relay", () => {
-    expect(RELAY_CAPABILITIES).toContain("marketplace.buyer_inbox");
-    expect(RELAY_CAPABILITIES).toContain("marketplace.buyer_offer_actions");
-  });
-
   it("sends only connection identity fields and correlates exact-origin replies", async () => {
     const c = channel(); const pending = cloudExtension(ACCOUNT, c.target).connect();
     expect(c.sent[0].origin).toBe(ORIGIN);
