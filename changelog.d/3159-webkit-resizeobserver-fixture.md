@@ -1,0 +1,1 @@
+- Ignore harmless browser resize notices while checking pages for errors.
