@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1616 — 2026-12-18
+
+- Show a Needs Attention notice and optional email alert when a scheduled listing is still waiting for Chrome, and recover the web relay promptly when the tab comes back online.
+
 ## 0.1.1615 — 2026-12-18
 
 - Let connected agents turn on Auto-Relist floor refresh and set a marketplace's incoming buyer offer rule (shared floor, counter band, and below-band action) from the automation tools.
