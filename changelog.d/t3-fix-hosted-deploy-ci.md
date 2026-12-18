@@ -1,0 +1,1 @@
+- Keep hosted release checks running through brief GitHub connectivity interruptions.

@@ -213,6 +213,16 @@ snapshot, so a Hub outage or 429 does not fail backend CI when the cache is
 warm. Update the pin and both backend jobs' cache keys together;
 `.github/scripts/test-semble-model.py` checks the configuration.
 
+Every job in `ci.yml` and its reusable `dependency-audit.yml` job waits for
+GitHub's git endpoint before checking out, with a bounded retry loop (20
+attempts, a 15-second probe timeout, and 5-second backoff doubling to 60
+seconds). A transient `github.com` outage that would otherwise fail `Changed
+components` or another job at checkout delays the job instead of blocking the
+hosted deploy; if GitHub stays unreachable past the bound the job still fails
+closed and needs a rerun like any other failure.
+`.github/scripts/test-required-checks.py` checks the workflow contract and the
+retry behavior.
+
 On PRs, standalone `*.e2e.ts` specs at the top of `anteroom/e2e/` or
 `anteroom/hosted-e2e/` select their owning browser suite. Treat shared helpers
 as inputs to both. For example, hosted specs import `e2e/fixtures.ts`. A rename

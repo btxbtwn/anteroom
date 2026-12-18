@@ -9,6 +9,24 @@ on:
 permissions:
   contents: read
 
+env:
+  # Wait for GitHub's git endpoint before checkout; see ci.yml.
+  WAIT_FOR_GITHUB: |
+    url="https://github.com/${GITHUB_REPOSITORY}.git"
+    for attempt in $(seq 1 20); do
+      if timeout 15 git ls-remote --exit-code "$url" HEAD >/dev/null 2>&1; then
+        exit 0
+      fi
+      if [ "$attempt" -eq 20 ]; then
+        echo "::error::GitHub remained unreachable after $attempt attempts." >&2
+        exit 1
+      fi
+      delay=$(( 5 * (1 << (attempt - 1)) ))
+      if [ "$delay" -gt 60 ]; then delay=60; fi
+      echo "GitHub unreachable (attempt $attempt/20); retrying in ${delay}s."
+      sleep "$delay"
+    done
+
 jobs:
   audit:
     name: Audit locked Python dependencies
@@ -17,6 +35,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

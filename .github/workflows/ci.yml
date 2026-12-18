@@ -31,6 +31,28 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # actions/checkout already retries a failed fetch three times over about 35
+  # seconds. A github.com outage can outlast that, and a checkout failure in
+  # any job blocks the hosted deploy until a later merge passes the same jobs.
+  # Wait for GitHub's git endpoint before checkout, bounded to about 16
+  # minutes of backoff; exhaustion still fails the job closed.
+  WAIT_FOR_GITHUB: |
+    url="https://github.com/${GITHUB_REPOSITORY}.git"
+    for attempt in $(seq 1 20); do
+      if timeout 15 git ls-remote --exit-code "$url" HEAD >/dev/null 2>&1; then
+        exit 0
+      fi
+      if [ "$attempt" -eq 20 ]; then
+        echo "::error::GitHub remained unreachable after $attempt attempts." >&2
+        exit 1
+      fi
+      delay=$(( 5 * (1 << (attempt - 1)) ))
+      if [ "$delay" -gt 60 ]; then delay=60; fi
+      echo "GitHub unreachable (attempt $attempt/20); retrying in ${delay}s."
+      sleep "$delay"
+    done
+
 jobs:
   # Which components this change touches. Jobs for untouched components are
   # skipped, and the CI job below counts a skip as a pass. Release commits from
@@ -61,6 +83,9 @@ jobs:
       relay: ${{ steps.changes.outputs.relay }}
       source_contracts: ${{ steps.changes.outputs.source_contracts }}
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -94,6 +119,9 @@ jobs:
     name: Changelog
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Include the tested merge's parents for the PR comparison.
@@ -123,6 +151,9 @@ jobs:
     name: Repo checks
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The secrets scan reads the commits this change adds.
@@ -251,6 +282,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -311,6 +345,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -414,6 +451,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -517,6 +557,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -572,6 +615,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -651,6 +697,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -742,6 +791,9 @@ jobs:
       run:
         working-directory: anteroom
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -871,6 +923,9 @@ jobs:
     if: needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Include the tested merge's parents for the version comparison.
@@ -914,6 +969,9 @@ jobs:
     if: needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -965,6 +1023,9 @@ jobs:
       - webhook-relay
     runs-on: ubuntu-latest
     steps:
+      - name: Wait for GitHub connectivity
+        working-directory: ${{ github.workspace }}
+        run: bash -e -c "$WAIT_FOR_GITHUB"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

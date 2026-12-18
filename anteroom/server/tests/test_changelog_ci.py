@@ -59,7 +59,10 @@ def run_step(
     root: Path, event_base: str, event: str = "pull_request", head_ref: str = "feature"
 ) -> subprocess.CompletedProcess[str]:
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
-    step = next(step for step in workflow["jobs"]["changelog"]["steps"] if "run" in step)
+    step = next(
+        step for step in workflow["jobs"]["changelog"]["steps"]
+        if step.get("name") == "Require a changelog entry for the version being shipped"
+    )
     return subprocess.run(
         ["bash", "-e", "-c", step["run"]],
         cwd=root,
