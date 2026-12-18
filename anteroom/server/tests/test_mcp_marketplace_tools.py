@@ -19,12 +19,12 @@ from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
-from anteroom.database import SessionLocal
+from anteroom.database import Base, SessionLocal, load_models
 from anteroom.main import app
 from anteroom.models.automation import ScheduledPublishLog
-from anteroom.models.conversation import Conversation, Message, Photo
-from anteroom.models.job import Job, JobEvent
-from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.conversation import Conversation, Photo
+from anteroom.models.job import Job
+from anteroom.models.listing import Listing
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
 from anteroom.repositories.queries import ConversationRepo, JobRepo
@@ -44,11 +44,30 @@ PUBLISH_TOOLS = MARKETPLACE_TOOLS - {"save_marketplace_draft"}
 
 @pytest.fixture(autouse=True)
 def _clean_tables():
+    def conversation_tree() -> list:
+        load_models()
+        tables = list(Base.metadata.sorted_tables)
+        children: dict[str, set[str]] = {}
+        for table in tables:
+            for fk in table.foreign_keys:
+                children.setdefault(fk.column.table.name, set()).add(table.name)
+        names = {"conversations"}
+        pending = ["conversations"]
+        while pending:
+            parent = pending.pop()
+            for child in children.get(parent, ()):
+                if child not in names:
+                    names.add(child)
+                    pending.append(child)
+        return [table for table in reversed(tables) if table.name in names]
+
     def clean():
+        tables = conversation_tree()
         with SessionLocal() as db:
-            for model in (McpAccessToken, McpOAuthConnection, Message, JobEvent, Job, ScheduledPublishLog,
-                          MarketplaceListing, Photo, Listing, ListingRevision, Conversation):
+            for model in (McpAccessToken, McpOAuthConnection):
                 db.query(model).delete()
+            for table in tables:
+                db.execute(table.delete())
             db.commit()
 
     clean()
