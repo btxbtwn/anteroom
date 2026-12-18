@@ -19,7 +19,7 @@ from anteroom.main import app
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Message, Photo
 from anteroom.models.home import AttentionDismissal
-from anteroom.models.job import Job
+from anteroom.models.job import Job, JobEvent, VendooDraftCache
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_evidence import ListingCorrection
 from anteroom.models.marketplace_listing import MarketplaceListing
@@ -33,7 +33,8 @@ def _clean_tables():
     with SessionLocal() as db:
         for model in (
             McpAccessToken, SimilarItemReview, AttentionDismissal, BackgroundTask, ListingCorrection,
-            Message, Job, MarketplaceListing, Photo, Listing, ListingRevision, Conversation,
+            Message, JobEvent, VendooDraftCache, Job, MarketplaceListing, Photo, Listing, ListingRevision,
+            Conversation,
         ):
             db.query(model).delete()
         db.commit()

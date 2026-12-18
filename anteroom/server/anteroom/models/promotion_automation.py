@@ -16,10 +16,12 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -32,6 +34,12 @@ class PromotionAutomation(SellerOwned, Base):
     __tablename__ = "promotion_automations"
     __table_args__ = (
         UniqueConstraint("user_id", "id", name="uq_promotion_automations_seller_id"),
+        Index(
+            "ix_promotion_automations_poshmark_share_pause",
+            "user_id", "marketplace", "action", "enabled", "paused_at",
+            sqlite_where=text("marketplace = 'poshmark' AND action = 'share'"),
+            postgresql_where=text("marketplace = 'poshmark' AND action = 'share'"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)
@@ -67,6 +75,10 @@ class PromotionAutomation(SellerOwned, Base):
     # Poshmark automatic follows: reciprocal 24h, new active sellers cap, unfollow cap, live-show unsubscribe.
     follow_config: Mapped[Any] = mapped_column(JSON, nullable=True)
     paused_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Start of the current automatic pause, preserved while it stays paused.
+    # pause_code is structured (challenge, signed_out, unconfirmed, seller, ...).
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pause_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     like_events_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

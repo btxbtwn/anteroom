@@ -18,6 +18,8 @@ from anteroom.models.marketplace_listing import (
     MarketplaceListing,
 )
 
+_WRITE_ONLY_FIELDS = frozenset({"last_shared_at", "last_activity_at"})
+
 
 def _read_state(marketplace: str, state: str, listing_url: str | None) -> str:
     # Older Depop publish replies could lack the product reference needed to check or delist.
@@ -200,7 +202,7 @@ class MarketplaceListingRepo:
         commit: bool = True,
     ) -> dict[str, Any]:
         """Write ``values`` onto the record, creating it. ``replace`` clears every field not named."""
-        unknown = set(values) - set(FIELDS)
+        unknown = set(values) - set(FIELDS) - _WRITE_ONLY_FIELDS
         if unknown:
             raise KeyError(f"Unknown marketplace listing fields: {sorted(unknown)}")
         row = self.row(conv_id, marketplace, job_id=job_id) if job_id is not None else None

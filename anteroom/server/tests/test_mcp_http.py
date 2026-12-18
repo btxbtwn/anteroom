@@ -21,7 +21,7 @@ from anteroom.database import SessionLocal
 from anteroom.main import app
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Message, Photo
-from anteroom.models.job import Job
+from anteroom.models.job import Job, JobEvent, VendooDraftCache
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
@@ -63,6 +63,8 @@ def _wipe_mcp_tables():
             ListingCorrection,
             SaleSnapshot,
             Message,
+            JobEvent,
+            VendooDraftCache,
             Job,
             MarketplaceSale,
             MarketplaceListing,

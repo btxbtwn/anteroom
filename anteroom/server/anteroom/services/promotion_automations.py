@@ -39,7 +39,7 @@ from anteroom.models.promotion_automation import PromotionAutomation, PromotionR
 from anteroom.repositories.item_summaries import ItemSummary, listing_dates
 from anteroom.repositories.queries import JobRepo
 from anteroom.services import listing_promotions as promotions
-from anteroom.services import offer_preview_refusals, seller_catalog_cache
+from anteroom.services import offer_preview_refusals, poshmark_health, seller_catalog_cache
 from anteroom.services.automation_age import ListedIndex, resolve_listed_at
 from anteroom.services.automation_schedule import (
     ScheduleError,
@@ -347,6 +347,7 @@ def save(db: Session, body: dict, automation_id: str | None = None) -> dict:
     for key, value in fields.items():
         setattr(row, key, value)
     row.enabled, row.paused_reason, row.next_run_at = False, None, None
+    poshmark_health.clear_pause(row)
     db.add(row)
     db.commit()
     return out(db, row)
@@ -396,15 +397,22 @@ def _schedule_enabled(row: PromotionAutomation, now: datetime) -> None:
     else:
         row.next_run_at = now + OFFER_INTERVAL
     row.enabled, row.paused_reason = True, None
+    poshmark_health.clear_pause(row)
     row.like_events_since = now
 
 
 def pause_for_cloud_disconnect(db: Session, seller: str, marketplace: str) -> None:
+    now = _now()
     db.execute(update(PromotionAutomation).where(
         PromotionAutomation.user_id == seller,
         PromotionAutomation.marketplace == marketplace,
         PromotionAutomation.enabled.is_(True),
-    ).values(enabled=False, paused_reason=CLOUD_DISCONNECTED))
+    ).values(
+        enabled=False,
+        paused_reason=CLOUD_DISCONNECTED,
+        pause_code="cloud_disconnected",
+        paused_at=func.coalesce(PromotionAutomation.paused_at, now),
+    ))
 
 
 def resume_after_cloud_reconnect(db: Session, seller: str, marketplace: str) -> int:
@@ -427,7 +435,13 @@ def pause(db: Session, automation_id: str | None = None, reason: str | None = No
     if automation_id:
         query = query.filter(PromotionAutomation.id == automation_id)
     # Write both fields even if this session saw the rule disabled before reconnect.
-    paused = query.update({"enabled": False, "paused_reason": reason}, synchronize_session="fetch")
+    now = _now()
+    paused = query.update({
+        "enabled": False,
+        "paused_reason": reason,
+        "pause_code": "seller",
+        "paused_at": func.coalesce(PromotionAutomation.paused_at, now),
+    }, synchronize_session="fetch")
     db.commit()
     return paused
 
@@ -782,6 +796,7 @@ def _record_review_failure(
     automation_id: str,
     pause_reason: str | None,
     signed_out: bool = False,
+    code: str | None = None,
 ) -> str | None:
     from anteroom.services.hosted_database import quiet_changes
 
@@ -795,7 +810,7 @@ def _record_review_failure(
     if pause_reason is not None:
         row = db.get(PromotionAutomation, automation_id)
         if row is not None:
-            return _pause(db, row, pause_reason, signed_out=signed_out)
+            return _pause(db, row, pause_reason, signed_out=signed_out, code=code)
     return None
 
 
@@ -823,11 +838,13 @@ def _mark_send_skipped(db: Session, send_id: str, exc: PromotionError) -> str:
     return _skip_reason(exc, send)
 
 
-def _pause_by_id(db: Session, automation_id: str, reason: str, signed_out: bool = False) -> str:
+def _pause_by_id(
+    db: Session, automation_id: str, reason: str, signed_out: bool = False, code: str | None = None,
+) -> str:
     row = db.get(PromotionAutomation, automation_id)
     if row is None:
         return f"Paused: {reason}"[:300]
-    return _pause(db, row, reason, signed_out=signed_out)
+    return _pause(db, row, reason, signed_out=signed_out, code=code)
 
 
 def _finish_round(
@@ -907,6 +924,7 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                 if follow_result["state"] == "unknown":
                     stop_note = await in_worker_session(
                         _pause_by_id, automation_id, follow_result.get("note") or "The marketplace asked Anteroom to stop.",
+                        False, "unconfirmed",
                     )
                 elif follow_result.get("stop"):
                     reason = follow_result.get("note") or "The marketplace asked Anteroom to stop."
@@ -914,7 +932,9 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                     if signed_out and follow_result.get("executor") == "cloud":
                         stop_note = f"Stopped: {reason}"
                     else:
-                        stop_note = await in_worker_session(_pause_by_id, automation_id, reason, signed_out)
+                        stop_note = await in_worker_session(
+                            _pause_by_id, automation_id, reason, signed_out, follow_result.get("error_code"),
+                        )
                 else:
                     reasons[str(follow_result.get("note") or "refused")[:120]] += 1
             return await in_worker_session(_finish_round, run_id, counts, stop_note, reasons)
@@ -1031,6 +1051,7 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                     _record_review_failure, send, automation_id,
                     str(exc) if exc.code in STOP_CODES and not exc.cloud_signed_out else None,
                     exc.code == "signed_out",
+                    exc.code,
                 )
                 if exc.code in STOP_CODES:
                     stop_note = f"Stopped: {exc}" if exc.cloud_signed_out else paused
@@ -1080,6 +1101,7 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
             if result["state"] == "unknown":
                 stop_note = await in_worker_session(
                     _pause_by_id, automation_id, "A send was not confirmed. Check it in the activity log, then turn this back on.",
+                    False, "unconfirmed",
                 )
                 break
             if result.get("stop"):
@@ -1088,7 +1110,9 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                 if signed_out and result.get("executor") == "cloud":
                     stop_note = f"Stopped: {reason}"
                 else:
-                    stop_note = await in_worker_session(_pause_by_id, automation_id, reason, signed_out)
+                    stop_note = await in_worker_session(
+                        _pause_by_id, automation_id, reason, signed_out, result.get("error_code"),
+                    )
                 break
             reasons[str(result.get("note") or "refused")[:120]] += 1
 
@@ -1106,6 +1130,7 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                 elif community_result["state"] == "unknown":
                     stop_note = await in_worker_session(
                         _pause_by_id, automation_id, community_result.get("note") or "The marketplace asked Anteroom to stop.",
+                        False, "unconfirmed",
                     )
                 elif community_result.get("stop"):
                     reason = community_result.get("note") or "The marketplace asked Anteroom to stop."
@@ -1113,7 +1138,9 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                     if signed_out and community_result.get("executor") == "cloud":
                         stop_note = f"Stopped: {reason}"
                     else:
-                        stop_note = await in_worker_session(_pause_by_id, automation_id, reason, signed_out)
+                        stop_note = await in_worker_session(
+                            _pause_by_id, automation_id, reason, signed_out, community_result.get("error_code"),
+                        )
     except PromotionError as exc:
         stop_note = str(exc)
         log.warning("%s automation %s could not finish its round: %s", marketplace, automation_id, scrub(str(exc)))
@@ -1188,11 +1215,14 @@ def _shipping_choice_for(marketplace: str, shipping_label: str | None, send: Lis
     return match["id"]
 
 
-def _pause(db: Session, row: PromotionAutomation, reason: str, *, signed_out: bool = False) -> str:
+def _pause(
+    db: Session, row: PromotionAutomation, reason: str, *, signed_out: bool = False, code: str | None = None,
+) -> str:
     if signed_out and row.paused_reason == CLOUD_DISCONNECTED:
         return CLOUD_DISCONNECTED
     note = f"Paused: {reason}"[:300]
     row.enabled, row.paused_reason = False, note
+    poshmark_health.mark_paused(row, code)
     db.commit()
     log.warning("%s automation %s paused: %s", row.marketplace, row.id, scrub(reason))
     return note
@@ -1454,6 +1484,7 @@ async def check_new_likes(
                 await in_worker_session(
                     _pause_by_id, automation_id, str(answer.get("error") or "The marketplace asked Anteroom to stop."),
                     code == "signed_out",
+                    code,
                 )
             continue
         events: dict[str, datetime] = {}
@@ -1469,7 +1500,10 @@ async def check_new_likes(
                     listing_id = event["listing_id"]
                     events[listing_id] = max(events.get(listing_id, at), at)
         except (ValueError, KeyError, TypeError, AttributeError):
-            await in_worker_session(_pause_by_id, automation_id, "The recent-like feed changed. Anteroom needs an update.")
+            await in_worker_session(
+                _pause_by_id, automation_id, "The recent-like feed changed. Anteroom needs an update.",
+                False, "schema_drift",
+            )
             continue
         if not events:
             continue

@@ -165,7 +165,9 @@
                 "relist_gap",
                 "duplicate_listing",
                 "return_review",
-                "scheduled_waiting"
+                "scheduled_waiting",
+                "poshmark_listing_inactive",
+                "poshmark_sharing_paused"
               ],
               "type": "string"
             },
@@ -253,7 +255,9 @@
               "relist_gap",
               "duplicate_listing",
               "return_review",
-              "scheduled_waiting"
+              "scheduled_waiting",
+              "poshmark_listing_inactive",
+              "poshmark_sharing_paused"
             ],
             "title": "Kind",
             "type": "string"
@@ -337,7 +341,9 @@
                 "relist_gap",
                 "duplicate_listing",
                 "return_review",
-                "scheduled_waiting"
+                "scheduled_waiting",
+                "poshmark_listing_inactive",
+                "poshmark_sharing_paused"
               ],
               "type": "string"
             },
@@ -362,7 +368,9 @@
                 "relist_gap",
                 "duplicate_listing",
                 "return_review",
-                "scheduled_waiting"
+                "scheduled_waiting",
+                "poshmark_listing_inactive",
+                "poshmark_sharing_paused"
               ],
               "type": "string"
             },
@@ -3087,7 +3095,9 @@
                 "relist_gap",
                 "duplicate_listing",
                 "return_review",
-                "scheduled_waiting"
+                "scheduled_waiting",
+                "poshmark_listing_inactive",
+                "poshmark_sharing_paused"
               ],
               "type": "string"
             },

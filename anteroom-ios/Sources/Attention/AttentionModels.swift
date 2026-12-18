@@ -21,6 +21,8 @@ enum AttentionText {
         case "relist_gap": "Relist gap"
         case "duplicate_listing": "Possible duplicate"
         case "return_review": "Return"
+        case "poshmark_listing_inactive": "Poshmark stale"
+        case "poshmark_sharing_paused": "Sharing paused"
         default: "Alert"
         }
     }

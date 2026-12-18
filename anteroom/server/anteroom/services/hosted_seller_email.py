@@ -56,6 +56,8 @@ SUMMARY_LABELS = {
     "automation_run_failed": "Automation runs to review",
     "auto_relist_failed": "Auto-Relist attempts to review",
     "scheduled_waiting": "Scheduled listings waiting for Chrome",
+    "poshmark_listing_inactive": "Poshmark listings approaching the 60-day limit",
+    "poshmark_sharing_paused": "Poshmark sharing paused",
 }
 MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
@@ -259,6 +261,9 @@ def _overview_cards(
 
     counts: dict[str, int] = defaultdict(int)
     for item in home_dashboard.attention_inbox(db, now=now)["needs_attention"]:
+        if item["kind"] in {"poshmark_listing_inactive", "poshmark_sharing_paused"}:
+            cards.append(AlertCard(item["title"], item["detail"]))
+            continue
         if item["key"].startswith("auto-relist:"):
             counts["auto_relist_failed"] += 1
         elif item["key"].startswith("automation-run:"):

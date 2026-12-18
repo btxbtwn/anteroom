@@ -1234,6 +1234,9 @@ def swap_tracked_listing_id(
     if marketplace == "ebay":
         row.ebay_listing_id = new_listing_id
     row.listed_at = now
+    from anteroom.services import poshmark_health
+
+    poshmark_health.reset_for_relist(row, now)
     if new_price is not None:
         row.listed_price = new_price
         row.price_recorded_at = now

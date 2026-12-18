@@ -103,6 +103,8 @@ const KIND_LABELS: Record<AttentionKind, string> = {
   duplicate_listing: "Duplicate",
   return_review: "Return",
   scheduled_waiting: "Waiting",
+  poshmark_listing_inactive: "Poshmark stale",
+  poshmark_sharing_paused: "Sharing paused",
 };
 
 const KIND_MENU_LABELS: Record<AttentionKind, string> = {
@@ -116,6 +118,8 @@ const KIND_MENU_LABELS: Record<AttentionKind, string> = {
   duplicate_listing: "Duplicates",
   return_review: "Returns",
   scheduled_waiting: "Scheduled waiting on Chrome",
+  poshmark_listing_inactive: "Poshmark listings approaching the 60-day limit",
+  poshmark_sharing_paused: "Poshmark sharing paused",
 };
 
 function formatCurrency(value: number | null): string {
