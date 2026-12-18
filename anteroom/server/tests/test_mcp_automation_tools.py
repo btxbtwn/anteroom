@@ -18,10 +18,15 @@ from anteroom.models.automation import (
     RelistScheduleCadence,
     ScheduledPublishLog,
 )
+from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.ebay_offer import EbayOfferPolicy, EbayOfferRule
+from anteroom.models.job import Job, JobEvent, VendooDraftCache
 from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
+from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
+from anteroom.models.conversation import Message
 from anteroom.models.promotion_automation import PromotionAutomation, PromotionRun
 from anteroom.services import draft_scheduling, ebay_offers, mcp_automation_tools, user_settings
 from anteroom.services.listing_persistence import save_revision
@@ -42,6 +47,14 @@ def _wipe_tables() -> None:
         for model in (
             McpAccessToken,
             McpOAuthConnection,
+            BackgroundTask,
+            ListingCorrection,
+            SaleSnapshot,
+            Message,
+            JobEvent,
+            VendooDraftCache,
+            Job,
+            MarketplaceListing,
             MarketplaceRelistSchedule,
             MarketplaceRelistLog,
             MarketplaceRelistRule,

@@ -59,6 +59,8 @@ ATTENTION_KINDS = (
     "duplicate_listing",
     "return_review",
     "scheduled_waiting",
+    "poshmark_listing_inactive",
+    "poshmark_sharing_paused",
 )
 _ATTENTION_KIND_SET = frozenset(ATTENTION_KINDS)
 _HIDDEN_KINDS_PREF_KEY = "attention_hidden_kinds"
@@ -1072,7 +1074,7 @@ def _collect_attention_items(
     preloaded_reviews: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
     from anteroom.repositories.note_fields import note_fields
-    from anteroom.services import similar_items
+    from anteroom.services import poshmark_health, similar_items
     from anteroom.services.pending_edits import pending_edit_ids
 
     items: list[dict[str, Any]] = []
@@ -1120,6 +1122,9 @@ def _collect_attention_items(
                 conversation_notes=sale_check_notes,
                 conversation_created_at=sale_check_created,
             ))
+            items.extend(
+                poshmark_health.attention_items(db, now_utc=now_utc, conversation_notes=sale_check_notes)
+            )
     except Exception:
         pass
 

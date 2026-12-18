@@ -461,6 +461,12 @@ def _apply_result(db: Session, conv_id: str, marketplace: str, job_id: str, acti
         if action in {"publish", "list"}:
             # A new listing went up, so its age starts over. An Update keeps the date.
             values["listed_at"] = datetime.now(UTC).replace(tzinfo=None)
+    if isinstance(result, dict) and result.get("ok") is True:
+        from anteroom.services import poshmark_health
+
+        values = poshmark_health.apply_confirmed_listing_result(
+            marketplace, action, record, values, result,
+        )
     pinned_connection_id = record.get("connection_id")
     if isinstance(result, dict) and result.get("ok") is True and marketplace in ("poshmark", "depop", "mercari"):
         from anteroom.services import marketplace_connections

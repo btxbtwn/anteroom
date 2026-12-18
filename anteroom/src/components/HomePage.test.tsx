@@ -934,7 +934,7 @@ describe("HomePage", () => {
 
     expect(api.home.setAttentionPreferences).toHaveBeenCalledWith(["unsent_edits"]);
     expect(container.textContent).not.toContain("Cashmere Sweater has unsent edits");
-    expect(container.textContent).toContain("Categories (9/10)");
+    expect(container.textContent).toContain("Categories (11/12)");
     expect(container.textContent).toContain("1 category is hidden.");
 
     const showAllBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Show all");

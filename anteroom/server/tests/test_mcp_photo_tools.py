@@ -22,7 +22,7 @@ from anteroom.database import SessionLocal
 from anteroom.main import app
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Message, Photo
-from anteroom.models.job import Job
+from anteroom.models.job import Job, JobEvent, VendooDraftCache
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.mcp_photo_upload import McpPhotoUpload
 from anteroom.models.mcp_token import McpAccessToken
@@ -40,7 +40,8 @@ def _clean():
     from anteroom.models.sourcing import SourceBox
 
     with SessionLocal() as db:
-        for model in (McpPhotoUpload, McpAccessToken, BackgroundTask, ListingCorrection, SaleSnapshot, Message, Job,
+        for model in (McpPhotoUpload, McpAccessToken, BackgroundTask, ListingCorrection, SaleSnapshot, Message,
+                      JobEvent, VendooDraftCache, Job,
                       MarketplaceSale, MarketplaceListing, Photo, Listing, ListingRevision, Conversation, SourceBox):
             db.query(model).delete()
         db.commit()

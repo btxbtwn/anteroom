@@ -27,6 +27,8 @@ export const ATTENTION_KINDS: readonly AttentionKind[] = [
   "duplicate_listing",
   "return_review",
   "scheduled_waiting",
+  "poshmark_listing_inactive",
+  "poshmark_sharing_paused",
 ];
 
 export type HomeSummaryResponse = HomeSummary;

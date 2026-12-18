@@ -422,5 +422,7 @@ def _pause_local_automations(source) -> int:
             automation.status = "paused"
         for promotion in promotions:
             promotion.enabled = False
+            promotion.paused_at = None
+            promotion.pause_code = "account_move"
         db.commit()
         return len(active) + len(promotions)

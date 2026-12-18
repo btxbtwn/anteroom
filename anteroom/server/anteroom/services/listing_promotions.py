@@ -33,6 +33,7 @@ from anteroom.models.listing_promotion import ListingPromotion, MarketplaceOffer
 from anteroom.models.promotion_automation import PromotionAutomation
 from anteroom.repositories.queries import JobRepo, ListingRepo
 from anteroom.services import browser_bridge, mercari_offer_cooldown, offer_preview_refusals
+from anteroom.services import poshmark_health
 from anteroom.services.depop_offer_eligibility import expected_preview_refusal
 from anteroom.services.api_job_lock import claim_api_job, release_api_job, start_gate
 from anteroom.services.ebay_api import dollars, money_cents
@@ -966,6 +967,7 @@ def _finish_send(db: Session, promotion_id: str, job_id: str | None, result: dic
     row = _get(db, promotion_id)
     automated = bool(row.automation_id)
     _settle(row, result)
+    poshmark_health.record_promotion_activity(db, row)
     error_code = (result or {}).get("error_code")
     with quiet_changes(db, enabled=automated):
         db.commit()
@@ -1145,8 +1147,9 @@ def _record_check(db: Session, promotion_id: str, answer: dict) -> dict:
         confirmation=staged.confirmation, recipient_count=staged.recipient_count, finished_at=staged.finished_at,
         price_cents=staged.price_cents, offer_price_cents=staged.offer_price_cents, floor_cents=staged.floor_cents,
         follow_budget=staged.follow_budget))
-    db.commit()
     db.refresh(row)
+    poshmark_health.record_promotion_activity(db, row)
+    db.commit()
     return out(row)
 
 
@@ -1178,5 +1181,6 @@ def mark_interrupted(db: Session, job_id: str | None = None) -> int:
         if automation and automation.enabled:
             automation.enabled = False
             automation.paused_reason = "Paused: a send was not confirmed. Check it in the activity log, then turn this back on."
+            poshmark_health.mark_paused(automation, "unconfirmed")
     db.commit()
     return len(rows)

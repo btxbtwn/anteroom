@@ -840,6 +840,7 @@ class ListingSheetResponse(ContractModel):
 AttentionKind = Literal[
     "still_listed", "expired_session", "sale_check_stale", "failed_job", "unsent_edits", "pending_approval",
     "relist_gap", "duplicate_listing", "return_review", "scheduled_waiting",
+    "poshmark_listing_inactive", "poshmark_sharing_paused",
 ]
 
 
@@ -1126,4 +1127,3 @@ class ListingFormulasUpdate(ContractModel):
     blocks: list[str] | None = None
     title_enabled: bool | None = None
     description_enabled: bool | None = None
-

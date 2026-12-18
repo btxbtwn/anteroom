@@ -58,12 +58,14 @@ def _tool_names(client: TestClient, extra_headers: dict | None = None) -> set[st
 
 @pytest.fixture(autouse=True)
 def _clean_tables():
+    from anteroom.models.job import JobEvent, VendooDraftCache
     from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 
     def clean():
         with SessionLocal() as db:
             for model in (McpAccessToken, McpOAuthConnection, BackgroundTask, ListingCorrection, SaleSnapshot, Message,
-                          Job, MarketplaceSale, MarketplaceListing, Photo, Listing, ListingRevision, Conversation,
+                          JobEvent, VendooDraftCache, Job, MarketplaceSale, MarketplaceListing, Photo, Listing,
+                          ListingRevision, Conversation,
                           SourceBox, BusinessExpense):
                 db.query(model).delete()
             db.commit()

@@ -70,6 +70,13 @@ class MarketplaceListing(SellerOwned, Base):
             sqlite_where=text("state IN ('saving', 'publishing', 'updating', 'unknown', 'published', 'pending_review')"),
             postgresql_where=text("state IN ('saving', 'publishing', 'updating', 'unknown', 'published', 'pending_review')"),
         ),
+        Index(
+            "ix_marketplace_listings_poshmark_activity",
+            "user_id",
+            "marketplace",
+            "state",
+            "last_activity_at",
+        ),
         ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
             name="fk_marketplace_listings_seller_conversation_id", deferrable=True, initially="DEFERRED"),
         ForeignKeyConstraint(["user_id", "connection_id"], ["marketplace_connections.user_id", "marketplace_connections.id"],
@@ -151,6 +158,11 @@ class MarketplaceListing(SellerOwned, Base):
     # When Anteroom's last confirmed List put this listing up. An Update keeps
     # it; a relist replaces it. Null for a listing the seller linked by hand.
     listed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Internal Poshmark freshness timestamps. They are not serialized in FIELDS:
+    # alerts use them locally, and the public listing record stays unchanged.
+    # Nullable for legacy rows; migration backfills a baseline for every row.
+    last_shared_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_activity_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=utcnow)
 
     # Latest verified direct inventory read; listing identity and read-start time
     # keep a later sale or replacement link from reusing stale stock.
@@ -164,5 +176,8 @@ class MarketplaceListing(SellerOwned, Base):
 # The fields services read and write as a plain dict.
 FIELDS = tuple(
     column.name for column in MarketplaceListing.__table__.columns
-    if column.name not in {"id", "conversation_id", "marketplace", "created_at", "updated_at", "price_recorded_at", "removal_check_at"}
+    if column.name not in {
+        "id", "conversation_id", "marketplace", "created_at", "updated_at", "price_recorded_at",
+        "removal_check_at", "last_shared_at", "last_activity_at",
+    }
 )

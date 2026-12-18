@@ -20,7 +20,7 @@ from anteroom.database import SessionLocal
 from anteroom.main import app
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation, Message, Photo
-from anteroom.models.job import Job
+from anteroom.models.job import Job, JobEvent, VendooDraftCache
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.mcp_token import McpAccessToken
 from anteroom.services import listing_provider, measure_read, mcp_http, mcp_reading_tools, mcp_tokens
@@ -34,7 +34,8 @@ def _clean():
     from anteroom.models.listing_evidence import ListingCorrection, SaleSnapshot
 
     with SessionLocal() as db:
-        for model in (McpAccessToken, BackgroundTask, ListingCorrection, SaleSnapshot, Message, Job,
+        for model in (McpAccessToken, BackgroundTask, ListingCorrection, SaleSnapshot, Message, JobEvent,
+                      VendooDraftCache, Job,
                       Photo, Listing, ListingRevision, Conversation):
             db.query(model).delete()
         db.commit()
