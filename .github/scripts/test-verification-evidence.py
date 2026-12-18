@@ -36,6 +36,8 @@ SECOND_FAILURE = 'd1' * 20
 INCIDENT_BLOB = '9' * 40
 CHANGED_PATH = 'anteroom/server/tests/test_fixed.py'
 REQUIRED_NODEID = 'server/tests/test_fixed.py::test_fixed'
+# First main merge carrying the reviewed #2742 manifest and corrected test blob.
+WEBKIT_EVIDENCE_TARGET = '17f48e5c2e128c48d0a920c011a3d1e0fb4c9a69'
 
 
 def incident_manifest():
@@ -114,27 +116,24 @@ class WebKitIncidentEvidence(unittest.TestCase):
         text = (ROOT / evidence.WEBKIT_MANIFEST).read_text()
         manifest = json.loads(text)
         head = evidence.git('rev-parse', 'HEAD')
-        if subprocess.run(['git', 'merge-base', '--is-ancestor', evidence.WEBKIT_CORRECTED, head],
+        if subprocess.run(['git', 'merge-base', '--is-ancestor', WEBKIT_EVIDENCE_TARGET, head],
                           cwd=ROOT).returncode:
             self.skipTest('this checkout does not contain the #2742 correction history')
         blob = hashlib.sha1(f'blob {len(text.encode())}\0'.encode() + text.encode()).hexdigest()
+        self.assertEqual(evidence.git('rev-parse', f'{head}:{evidence.WEBKIT_MANIFEST}'), blob)
         spec = next(iter(manifest['unchanged_browser_files']))
 
         def read_git(*args, drift=False):
             if args == ('rev-list', '--first-parent', 'origin/main'):
                 return evidence.git('rev-list', '--first-parent', head)
-            if args == ('rev-parse', f'{head}:{evidence.WEBKIT_MANIFEST}'):
-                return blob
-            if args == ('cat-file', 'blob', blob):
-                return text
-            if drift and args == ('rev-parse', f'{head}:{spec}'):
+            if drift and args == ('rev-parse', f'{WEBKIT_EVIDENCE_TARGET}:{spec}'):
                 return '0' * 40
             return evidence.git(*args)
 
-        args = (head, manifest['production_base'], manifest['repository'], '42', '1')
+        args = (WEBKIT_EVIDENCE_TARGET, manifest['production_base'], manifest['repository'], '42', '1')
         source = evidence.build_source(read_git, *args, incident_id='2742')
         self.assertEqual(source['incident_manifest'], evidence.WEBKIT_MANIFEST)
-        self.assertEqual(source['incident_blob'], read_git('rev-parse', f"{head}:{source['incident_manifest']}"))
+        self.assertEqual(source['incident_blob'], read_git('rev-parse', f"{WEBKIT_EVIDENCE_TARGET}:{source['incident_manifest']}"))
         self.assertEqual(source['historical_failure'], evidence.WEBKIT_HISTORICAL)
         self.assertEqual(source['correcting_merge'], evidence.WEBKIT_CORRECTED)
         self.assertEqual([(run['run_id'], run['attempt']) for run in source['failures']], [(47705575506, 2)])
