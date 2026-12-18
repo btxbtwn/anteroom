@@ -4,17 +4,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChromeBridge } from "../app/chromeBridge";
 
-const { status, connect, markLiveBridge, startChromeRelay, stopRelay } = vi.hoisted(() => ({
+const { status, connect, setRelayToken, markLiveBridge, startChromeRelay, stopRelay, studioFetch } = vi.hoisted(() => ({
   status: vi.fn(),
   connect: vi.fn(),
+  setRelayToken: vi.fn(),
   markLiveBridge: vi.fn(),
   startChromeRelay: vi.fn(),
   stopRelay: vi.fn(),
+  studioFetch: vi.fn(),
 }));
 vi.mock("../api/cloudExtension", () => ({
-  cloudExtension: () => ({ status, connect, disconnect: vi.fn() }),
+  cloudExtension: () => ({ status, setRelayToken, connect, disconnect: vi.fn() }),
   markLiveBridge,
 }));
+vi.mock("../api/transport", () => ({ studioFetch }));
 vi.mock("./chromeRelay", async (original) => ({
   ...await original<typeof import("./chromeRelay")>(),
   startChromeRelay,
@@ -29,6 +32,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   status.mockResolvedValue({ ok: true, state: "connected", extensionVersion: "9.9.9", supportedActions: ["marketplace.actions"] });
   startChromeRelay.mockReturnValue(stopRelay);
+  setRelayToken.mockResolvedValue(true);
+  studioFetch.mockResolvedValue({ ok: true, json: async () => ({ token: `seller.${"s".repeat(32)}` }) });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -137,5 +142,16 @@ it("reschedules the status check immediately when Connect returns pending", asyn
     container.querySelector("button")!.click();
     await Promise.resolve();
   });
+  expect(status.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
+
+it("mints and hands the Bridge a scoped relay token only when its worker has none", async () => {
+  status
+    .mockResolvedValueOnce({ ok: true, state: "connected", extensionVersion: "0.2.131", supportedActions: ["marketplace.actions"], relay: false })
+    .mockResolvedValue({ ok: true, state: "connected", extensionVersion: "0.2.131", supportedActions: ["marketplace.actions"], relay: true });
+  await render(["account-menu"]);
+  expect(studioFetch).toHaveBeenCalledWith("/api/browser-relay/token", expect.objectContaining({ method: "POST" }));
+  expect(JSON.parse(String(studioFetch.mock.calls[0]![1]?.body))).toEqual({ account_id: "seller" });
+  expect(setRelayToken).toHaveBeenCalledWith(`seller.${"s".repeat(32)}`);
   expect(status.mock.calls.length).toBeGreaterThanOrEqual(2);
 });

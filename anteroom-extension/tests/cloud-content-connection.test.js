@@ -97,6 +97,26 @@ test('content script forwards Cloud sign-in only for Poshmark', async () => {
   assert.deepEqual(s.sent.map(message => message.marketplace), ['poshmark']);
 });
 
+test('content script forwards only a matching scoped relay token', async () => {
+  const token = `${ACCOUNT}.${'s'.repeat(32)}`;
+  const s = setup(() => ({ ok: true, relay: true }));
+  const relayMessage = extra => {
+    const data = { ...s.data, action: 'relay_token', token, ...extra };
+    delete data.email;
+    return data;
+  };
+  s.emit({ data: relayMessage({}) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(s.sent)), [{ type: 'cloud.connection', action: 'relay_token', accountId: ACCOUNT, token }]);
+  assert.equal(s.replies[0][0].relay, true);
+  const other = '33333333-3333-4333-8333-333333333333';
+  const mismatched = setup();
+  mismatched.emit({ data: relayMessage({ token: token.replace(ACCOUNT, other) }) });
+  mismatched.emit({ data: relayMessage({ extra: 'secret' }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(mismatched.sent, []);
+});
+
 test('late disconnect from an old account does not invalidate the new document identity', async () => {
   const s = setup();
   const bob = '33333333-3333-4333-8333-333333333333';

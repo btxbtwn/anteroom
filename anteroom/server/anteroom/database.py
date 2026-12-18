@@ -289,6 +289,7 @@ _MODEL_MODULES: tuple[str, ...] = (
     "anteroom.models.api_usage",
     "anteroom.models.subscription",
     "anteroom.models.cloud_session",
+    "anteroom.models.browser_relay",
     "anteroom.models.mcp_token",
     "anteroom.models.mcp_feedback",
     "anteroom.models.mcp_photo_upload",

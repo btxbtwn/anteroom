@@ -171,6 +171,101 @@ def test_page_relays_commands_and_replies_for_its_own_seller(cloud, signing_keys
     assert client.get('/api/browser-relay/jobs/missing/photos/p1', headers=alice).status_code == 404
 
 
+def test_scoped_relay_token_lets_the_bridge_worker_relay_without_a_page(cloud, signing_keys):  # noqa: F811
+    client, _engine = cloud
+    alice, bob = headers(signing_keys), headers(signing_keys, BOB)
+    hosted_browser_relay._relays.clear()
+    assert client.post('/api/browser-relay/token', json={'account_id': USER_ID}).status_code == 401
+    assert client.post('/api/browser-relay/token', headers=bob, json={'account_id': USER_ID}).status_code == 400
+    minted = client.post('/api/browser-relay/token', headers=alice, json={'account_id': USER_ID})
+    assert minted.status_code == 200
+    token = minted.json()['token']
+    relay_headers = {'X-Anteroom-Relay-Token': token}
+    bob_token = client.post('/api/browser-relay/token', headers=bob, json={'account_id': BOB}).json()['token']
+    assert client.post('/api/bridge-relay/heartbeat', json={'capabilities': [MARKETPLACE_ACTIONS]}).status_code == 401
+    assert client.post('/api/bridge-relay/heartbeat', headers={'Authorization': alice['Authorization']},
+                       json={'capabilities': [MARKETPLACE_ACTIONS]}).status_code == 401
+    beat = client.post('/api/bridge-relay/heartbeat', headers=relay_headers,
+                       json={'capabilities': [MARKETPLACE_ACTIONS], 'version': '0.2.131'})
+    assert beat.status_code == 200
+    assert hosted_browser_relay.relay_for(USER_ID).connected
+    assert not hosted_browser_relay.relay_for(BOB).connected
+
+    relay = hosted_browser_relay.relay_for(USER_ID)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        waiter = asyncio.run_coroutine_threadsafe(_send(relay), loop).result(5)
+        command = client.get('/api/bridge-relay/next?capabilities=marketplace.actions', headers=relay_headers)
+        assert command.status_code == 200 and command.json()['type'] == 'marketplace.delete'
+        request_id = command.json()['message_id']
+        assert client.post('/api/bridge-relay/replies', headers={'X-Anteroom-Relay-Token': bob_token},
+                           json={'request_id': request_id, 'payload': {'ok': True}}).status_code == 404
+        assert client.post('/api/bridge-relay/replies', headers=relay_headers,
+                           json={'request_id': request_id, 'payload': {'ok': True, 'state': 'deleted'}}).status_code == 200
+        assert asyncio.run_coroutine_threadsafe(asyncio.wait_for(waiter, 5), loop).result(6) == {
+            'ok': True, 'state': 'deleted',
+        }
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+    assert client.get('/api/bridge-relay/jobs/missing/photos/p1', headers=relay_headers).status_code == 404
+    assert client.delete('/api/bridge-relay/token', headers=relay_headers).status_code == 200
+    assert client.post('/api/bridge-relay/heartbeat', headers=relay_headers,
+                       json={'capabilities': [MARKETPLACE_ACTIONS]}).status_code == 401
+    assert client.get('/api/bridge-relay/next?capabilities=marketplace.actions',
+                      headers=relay_headers).status_code == 401
+
+
+def test_scoped_relay_token_reads_only_its_sellers_job_photo(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from sqlalchemy.orm import Session
+
+    from test_hosted_inventory import image_bytes
+    from anteroom.models.job import Job
+    from anteroom.services import hosted_photos, hosted_storage
+
+    client, engine = cloud
+    alice, bob = headers(signing_keys), headers(signing_keys, BOB)
+    identity = client.post('/api/drafts', headers=alice, json={'title': 'Relay photo draft'}).json()['id']
+    data = image_bytes()
+    monkeypatch.setattr(hosted_photos, 'storage_call', lambda method, *_args, **_kw: data)
+    monkeypatch.setattr(hosted_storage, 'photo_call', lambda method, *_args, **_kw: data)
+    uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=data)
+    photo_id = uploaded.json()['id']
+    with Session(engine) as db:
+        job = Job(user_id=USER_ID, conversation_id=identity, approved_revision_id='', status='dispatched',
+                  current_step='vendoo_photos', listing_snapshot={})
+        db.add(job)
+        db.commit()
+        job_id = job.id
+    token = client.post('/api/browser-relay/token', headers=alice,
+                        json={'account_id': USER_ID}).json()['token']
+    bob_token = client.post('/api/browser-relay/token', headers=bob,
+                            json={'account_id': BOB}).json()['token']
+    path = f'/api/bridge-relay/jobs/{job_id}/photos/{photo_id}'
+    response = client.get(path, headers={'X-Anteroom-Relay-Token': token})
+    assert response.status_code == 200 and response.content == data
+    assert client.get(path, headers={'X-Anteroom-Relay-Token': bob_token}).status_code == 404
+
+
+def test_bridge_relay_failed_auth_is_rate_limited(cloud):  # noqa: F811
+    from anteroom.services import mcp_tokens
+
+    client, _engine = cloud
+    mcp_tokens.clear_auth_failures()
+    headers_ = {'X-Anteroom-Relay-Token': f'{USER_ID}.{"x" * 32}'}
+    body = {'capabilities': [MARKETPLACE_ACTIONS]}
+    try:
+        for _ in range(mcp_tokens.AUTH_FAIL_MAX):
+            assert client.post('/api/bridge-relay/heartbeat', headers=headers_, json=body).status_code == 401
+        limited = client.post('/api/bridge-relay/heartbeat', headers=headers_, json=body)
+        assert limited.status_code == 429
+        assert limited.headers['retry-after'] == '60'
+    finally:
+        mcp_tokens.clear_auth_failures()
+
+
 def test_a_replys_timing_is_kept_on_its_job(cloud, signing_keys):  # noqa: F811
     from sqlalchemy import text
     from sqlalchemy.orm import Session

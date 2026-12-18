@@ -4,12 +4,17 @@
   const KEY = 'anteroom_cloud_connections';
   const APPROVALS_KEY = 'anteroom_cloud_approvals';
   const CLOUD_SESSION_KEY = 'anteroom_cloud_session_connects';
+  const RELAY_TOKENS_KEY = 'anteroom_cloud_relay_tokens';
   const TTL = 2 * 60 * 1000;
   const CLOUD_SESSION_TTL = 3 * 60 * 1000;
   // A remembered approval lasts this long; then the seller approves the account again.
   const APPROVAL_TTL = 30 * 24 * 60 * 60 * 1000;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const UPLOAD_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{20,200}$/i;
+  const RELAY_TOKEN_RE = UPLOAD_TOKEN_RE;
+  const RELAY_HEARTBEAT_MS = 10000;
+  const RELAY_RETRY_MS = 3000;
+  const RELAY_MAX_RUNNING = 8;
   const CLOUD_SESSION_MARKET = 'poshmark';
   const PAGE_ACTIONS = new Set(['status', 'connect', 'disconnect']);
   const APPROVAL_ACTIONS = new Set(['details', 'approve', 'deny']);
@@ -93,10 +98,21 @@
   }
 
   function createCloudConnection(api, { now = Date.now, randomId = () => crypto.randomUUID(), readForm = null, runCommand = null,
-    verifyApproval = null, uploadCloudSession = null } = {}) {
+    verifyApproval = null, uploadCloudSession = null, relayFetch = null, deadline = null,
+    timers = null, protocol = null } = {}) {
     // A Bridge that runs relayed commands must check the hosted API's signature on each one.
     if (runCommand && !verifyApproval) throw new Error('Relayed commands need an approval check.');
     const performCloudUpload = uploadCloudSession || (opts => defaultUploadCloudSession(api, opts));
+    const fetchRelay = relayFetch || ((url, options) => fetch(url, options));
+    const clock = timers || {
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: id => clearTimeout(id),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: id => clearInterval(id),
+    };
+    const timeoutSignal = deadline || (ms => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+      ? AbortSignal.timeout(ms) : undefined));
+    const RelayProtocol = protocol || (typeof CloudMarketplaceProtocol !== 'undefined' ? CloudMarketplaceProtocol : null);
     // Serializing state changes prevents two tabs from overwriting each other's
     // session records across asynchronous chrome.storage operations.
     let tail = Promise.resolve();
@@ -118,16 +134,223 @@
     const page = sender => sender.id === api.runtime.id && Number.isInteger(sender.tab?.id)
       && sender.frameId === 0 && typeof sender.documentId === 'string'
       && site(sender.url) && site(sender.tab.url) && (!sender.origin || sender.origin === ORIGIN);
-    const status = state => ({ ok: true, state, extensionVersion: api.runtime.getManifest().version, supportedActions: [...(readForm ? ['poshmark.form.read'] : []), ...(runCommand ? RELAY_CAPABILITIES : [])] });
+    const status = (state, relay = false) => ({ ok: true, state, extensionVersion: api.runtime.getManifest().version,
+      supportedActions: [...(readForm ? ['poshmark.form.read'] : []), ...(runCommand ? RELAY_CAPABILITIES : [])], relay });
     async function read() { return (await api.storage.session.get(KEY))[KEY] || {}; }
     async function write(records) { await api.storage.session.set({ [KEY]: records }); }
     async function readCloudSessions() { return (await api.storage.session.get(CLOUD_SESSION_KEY))[CLOUD_SESSION_KEY] || {}; }
     async function writeCloudSessions(records) { await api.storage.session.set({ [CLOUD_SESSION_KEY]: records }); }
     async function readApprovals() { return (await api.storage.local.get(APPROVALS_KEY))[APPROVALS_KEY] || {}; }
     async function writeApprovals(records) { await api.storage.local.set({ [APPROVALS_KEY]: records }); }
+    async function readRelayTokens() { return (await api.storage.local.get(RELAY_TOKENS_KEY))[RELAY_TOKENS_KEY] || {}; }
+    async function writeRelayTokens(records) { await api.storage.local.set({ [RELAY_TOKENS_KEY]: records }); }
     // An approval from before approvals expired has no time and counts as expired.
     const live = approval => UUID.test(approval?.connectionId || '') && Number.isFinite(approval.approvedAt)
       && now() - approval.approvedAt < APPROVAL_TTL && approval.approvedAt <= now();
+    const workerRelays = new Map();
+    const relayVersion = () => {
+      try { return api.runtime.getManifest().version; } catch { return ''; }
+    };
+    async function revokeRelayToken(token) {
+      try {
+        await fetchRelay(`${ORIGIN}/api/bridge-relay/token`, {
+          method: 'DELETE', credentials: 'omit', redirect: 'error', signal: timeoutSignal(3000),
+          headers: { 'X-Anteroom-Relay-Token': token },
+        });
+      } catch { /* Best effort; the token also expires. */ }
+    }
+    function stopWorkerRelay(accountId) {
+      const state = workerRelays.get(accountId);
+      if (!state) return;
+      state.active = false;
+      if (state.beatTimer != null) clock.clearInterval(state.beatTimer);
+      if (state.retryTimer != null) clock.clearTimeout(state.retryTimer);
+      if (state.wakeRetry) { const wake = state.wakeRetry; state.wakeRetry = null; wake(); }
+      workerRelays.delete(accountId);
+    }
+    async function forgetRelayTokens(accountId, { revoke = true } = {}) {
+      const tokens = await readRelayTokens();
+      const entry = tokens[accountId];
+      stopWorkerRelay(accountId);
+      if (!entry) return;
+      delete tokens[accountId];
+      await writeRelayTokens(tokens);
+      if (revoke && typeof entry.token === 'string' && entry.token) await revokeRelayToken(entry.token);
+    }
+    const relayPaused = state => new Promise(resolve => {
+      const done = () => { state.retryTimer = null; state.wakeRetry = null; resolve(undefined); };
+      state.wakeRetry = done;
+      state.retryTimer = clock.setTimeout(done, RELAY_RETRY_MS);
+    });
+    async function workerHeartbeat(accountId, state) {
+      if (state && !state.active) return;
+      const tokens = await readRelayTokens();
+      const entry = tokens[accountId];
+      const approvals = await readApprovals();
+      if (state && !state.active) return;
+      if (!entry?.token || !live(approvals[accountId])) {
+        if (entry?.token) await forgetRelayTokens(accountId, { revoke: true });
+        else stopWorkerRelay(accountId);
+        return;
+      }
+      try {
+        const response = await fetchRelay(`${ORIGIN}/api/bridge-relay/heartbeat`, {
+          method: 'POST', credentials: 'omit', redirect: 'error', signal: timeoutSignal(15000),
+          headers: { 'Content-Type': 'application/json', 'X-Anteroom-Relay-Token': entry.token },
+          body: JSON.stringify({ capabilities: RELAY_CAPABILITIES, version: relayVersion() }),
+        });
+        if (state && !state.active) return;
+        if (response?.status === 401 || response?.status === 403) await forgetRelayTokens(accountId, { revoke: false });
+      } catch { /* The relay loop retries; presence expires without another beat. */ }
+      // Chrome may end an idle worker; extension API calls reset its idle timer.
+      try { await api.runtime?.getPlatformInfo?.(); } catch { /* Older test double. */ }
+    }
+    function bytesToBase64(bytes) {
+      let binary = '';
+      for (let index = 0; index < bytes.length; index += 32768) binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
+      return btoa(binary);
+    }
+    function approvedPhotoRefs(command) {
+      if (command?.type !== 'marketplace.execute' || !Array.isArray(command.payload?.photos)) return [];
+      return command.payload.photos.filter(photo => typeof photo?.id === 'string' && typeof photo?.mime_type === 'string');
+    }
+    async function relayPhoto(accountId, token, jobId, photo) {
+      const response = await fetchRelay(
+        `${ORIGIN}/api/bridge-relay/jobs/${encodeURIComponent(jobId)}/photos/${encodeURIComponent(photo.id)}`,
+        { credentials: 'omit', redirect: 'error', signal: timeoutSignal(60000), headers: { 'X-Anteroom-Relay-Token': token } },
+      );
+      if (!response?.ok) throw new Error('Could not read a listing photo.');
+      return { id: photo.id, mime_type: photo.mime_type, base64: bytesToBase64(new Uint8Array(await response.arrayBuffer())) };
+    }
+    async function postWorkerReply(token, requestId, payload, timing) {
+      try {
+        await fetchRelay(`${ORIGIN}/api/bridge-relay/replies`, {
+          method: 'POST', credentials: 'omit', redirect: 'error', signal: timeoutSignal(30000),
+          headers: { 'Content-Type': 'application/json', 'X-Anteroom-Relay-Token': token },
+          body: JSON.stringify({ request_id: requestId, payload, timing }),
+        });
+      } catch { /* The server's waiting action settles on its own deadline. */ }
+    }
+    async function executeWorkerCommand(accountId, token, raw) {
+      const timing = { photos_ms: 0, photo_bytes: 0, chrome_ms: 0 };
+      let command = null;
+      let reply = null;
+      let sent = false;
+      try {
+        command = RelayProtocol?.command ? RelayProtocol.command(raw) : null;
+        if (!command) {
+          reply = { ok: false, safe_to_retry: true, error: 'Chrome refused this action before starting it. Reload Anteroom and try again.', error_code: 'rejected' };
+        } else {
+          const startingApproval = (await readApprovals())[accountId];
+          if (!startingApproval || !live(startingApproval)) {
+            reply = { ok: false, safe_to_retry: true, error: 'Chrome disconnected before starting this action.', error_code: 'rejected' };
+          } else {
+            const startedPhotos = now();
+            const photos = await Promise.all(approvedPhotoRefs(command).map(photo => relayPhoto(accountId, token, String(command.job_id), photo)));
+            const validPhotos = RelayProtocol.photos ? RelayProtocol.photos(photos) : photos;
+            if (!validPhotos) {
+              reply = { ok: false, safe_to_retry: true, error: 'Could not read the listing photos. Try again.' };
+            } else {
+              timing.photos_ms = Math.max(0, now() - startedPhotos);
+              timing.photo_bytes = validPhotos.reduce((total, photo) => total + photo.base64.length, 0);
+              const refusal = await verifyApproval(command, accountId, validPhotos);
+              if (refusal) reply = refusal;
+              else {
+                const tokens = await readRelayTokens();
+                const approvals = await readApprovals();
+                const current = approvals[accountId];
+                if (tokens[accountId]?.token !== token || !live(current)
+                    || current?.connectionId !== startingApproval.connectionId) {
+                  reply = { ok: false, safe_to_retry: true, error: 'Chrome disconnected before starting this action.', error_code: 'rejected' };
+                } else {
+                  const { approval: _approval, ...payload } = command.payload;
+                  const startedRun = now();
+                  sent = true;
+                  try { reply = await runCommand({ ...command, payload }, validPhotos); }
+                  catch { reply = { ok: false, safe_to_retry: false, error: 'Chrome did not finish this action.', error_code: 'uncertain' }; }
+                  timing.chrome_ms = Math.max(0, now() - startedRun);
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        reply = sent
+          ? { ok: false, safe_to_retry: false, error: 'Chrome did not finish this action.', error_code: 'uncertain' }
+          : { ok: false, safe_to_retry: true, error: 'Could not read the listing photos. Try again.' };
+      }
+      if (command && reply && typeof raw?.message_id === 'string' && /^[0-9a-f]{32}$/.test(raw.message_id)) {
+        await postWorkerReply(token, raw.message_id, reply, timing);
+      }
+    }
+    function startWorkerRelay(accountId) {
+      if (!runCommand || !verifyApproval || workerRelays.has(accountId)) return;
+      const state = { active: true, beatTimer: null, retryTimer: null, wakeRetry: null };
+      workerRelays.set(accountId, state);
+      void workerHeartbeat(accountId, state);
+      state.beatTimer = clock.setInterval(() => { if (state.active) void workerHeartbeat(accountId, state); }, RELAY_HEARTBEAT_MS);
+      const running = new Set();
+      void (async () => {
+        while (state.active) {
+          const tokens = await readRelayTokens();
+          const approvals = await readApprovals();
+          const entry = tokens[accountId];
+          if (!entry?.token || !live(approvals[accountId])) {
+            if (entry?.token) await forgetRelayTokens(accountId, { revoke: true });
+            else stopWorkerRelay(accountId);
+            return;
+          }
+          if (running.size >= RELAY_MAX_RUNNING) { await Promise.race(running); continue; }
+          try {
+            const response = await fetchRelay(
+              `${ORIGIN}/api/bridge-relay/next?capabilities=${RELAY_CAPABILITIES.join(',')}&version=${encodeURIComponent(relayVersion())}`,
+              { credentials: 'omit', redirect: 'error', cache: 'no-store', signal: timeoutSignal(45000),
+                headers: { 'X-Anteroom-Relay-Token': entry.token } },
+            );
+            if (response?.status === 401 || response?.status === 403) {
+              if (!state.active) return;
+              await forgetRelayTokens(accountId, { revoke: false });
+              return;
+            }
+            if (!state.active) {
+              if (response?.ok && response.status !== 204) {
+                try {
+                  const command = await response.json();
+                  const requestId = command?.message_id;
+                  if (typeof requestId === 'string' && /^[0-9a-f]{32}$/.test(requestId)) {
+                    await postWorkerReply(entry.token, requestId,
+                      { ok: false, safe_to_retry: true, error: 'Chrome disconnected before starting this action.', error_code: 'rejected' },
+                      { photos_ms: 0, photo_bytes: 0, chrome_ms: 0 });
+                  }
+                } catch { /* No reply could be posted; the server deadline settles it. */ }
+              }
+              return;
+            }
+            if (response?.status === 204) {
+              await new Promise(resolve => clock.setTimeout(resolve, 0));
+              continue;
+            }
+            if (!response?.ok) throw new Error(`The relay answered ${response?.status}.`);
+            const command = await response.json();
+            const work = executeWorkerCommand(accountId, entry.token, command)
+              .catch(() => undefined).finally(() => running.delete(work));
+            running.add(work);
+          } catch {
+            if (!state.active) return;
+            await relayPaused(state);
+          }
+        }
+      })();
+    }
+    async function wakeWorkerRelays() {
+      if (!runCommand || !verifyApproval) return;
+      const tokens = await readRelayTokens();
+      const approvals = await readApprovals();
+      for (const accountId of Object.keys(tokens)) {
+        if (tokens[accountId]?.token && live(approvals[accountId])) startWorkerRelay(accountId);
+        else if (tokens[accountId]?.token) await forgetRelayTokens(accountId, { revoke: true });
+      }
+    }
     async function closeApproval(record) {
       if (Number.isInteger(record?.pending?.windowId)) {
         try { await api.windows.remove(record.pending.windowId); } catch { /* Already closed. */ }
@@ -177,6 +400,7 @@
       const approvals = await readApprovals();
       delete approvals[accountId];
       await writeApprovals(approvals);
+      await forgetRelayTokens(accountId, { revoke: true });
       const records = await read();
       for (const [id, record] of Object.entries(records)) {
         if (record.accountId !== accountId) continue;
@@ -193,6 +417,28 @@
         await closeWindow(item.windowId);
       }
       if (changed) await writeCloudSessions(pending);
+    }
+    async function handleRelayToken(message, sender) {
+      const allowed = ['type', 'action', 'accountId', 'token'];
+      if (!page(sender) || !UUID.test(message.accountId || '') || Object.keys(message).some(key => !allowed.includes(key))
+          || typeof message.token !== 'string' || message.token.length > 260 || !RELAY_TOKEN_RE.test(message.token)
+          || message.token.slice(0, 36).toLowerCase() !== message.accountId.toLowerCase()) {
+        return { ok: false, relay: false };
+      }
+      const approvals = await readApprovals();
+      if (!live(approvals[message.accountId])) return { ok: false, relay: false };
+      const tokens = await readRelayTokens();
+      const previous = tokens[message.accountId]?.token;
+      if (previous) {
+        // Keep the active worker's token; revoke the extra one a second tab minted.
+        if (previous !== message.token) void revokeRelayToken(message.token);
+        if (!workerRelays.has(message.accountId)) startWorkerRelay(message.accountId);
+        return { ok: true, relay: true };
+      }
+      tokens[message.accountId] = { token: message.token };
+      await writeRelayTokens(tokens);
+      startWorkerRelay(message.accountId);
+      return { ok: true, relay: true };
     }
     async function handleCloudSessionConnect(message, sender) {
       const allowed = ['type', 'action', 'accountId', 'email', 'marketplace', 'uploadToken', 'sellerRegion'];
@@ -292,6 +538,7 @@
       if (!message || typeof message !== 'object' || message.type !== 'cloud.connection') return undefined;
       if (message.action === 'cloud_session_connect') return handleCloudSessionConnect(message, sender);
       if (CLOUD_SESSION_APPROVAL_ACTIONS.has(message.action)) return handleCloudSessionApproval(message, sender);
+      if (message.action === 'relay_token') return handleRelayToken(message, sender);
       if (PAGE_ACTIONS.has(message.action)) {
         const allowed = ['type', 'action', 'accountId', ...(message.action === 'connect' ? ['email'] : [])];
         if (!page(sender) || !UUID.test(message.accountId || '') || Object.keys(message).some(key => !allowed.includes(key))) return { ok: false };
@@ -323,12 +570,14 @@
           // Expired: forget it, so Connect asks the seller in the extension's window again.
           delete approvals[message.accountId];
           await writeApprovals(approvals);
+          await forgetRelayTokens(message.accountId, { revoke: true });
         }
         if (live(approval)) {
           await closeApproval(record);
           records[id] = { accountId: message.accountId, approved: true, connectionId: approval.connectionId };
           await write(records);
-          return status('connected');
+          const tokens = await readRelayTokens();
+          return status('connected', Boolean(tokens[message.accountId]?.token));
         }
         if (record?.approved) {
           delete records[id];
@@ -363,7 +612,10 @@
             return status('pending');
           }
         }
-        if (message.action === 'status') return status('disconnected');
+        if (message.action === 'status') {
+          await forgetRelayTokens(message.accountId, { revoke: true });
+          return status('disconnected');
+        }
         const requestId = randomId();
         const pending = { requestId, documentId: sender.documentId, createdAt: now(), email: message.email };
         records[id] = { accountId: message.accountId, pending };
@@ -466,6 +718,7 @@
         ? readMarketplace(message, sender)
         : message?.type === 'cloud.connection' && message.action === 'marketplace_command'
           ? relayCommand(message, sender) : serial(() => handle(message, sender)).then(result => typeof result === 'function' ? result() : result),
+      wake: () => wakeWorkerRelays(),
       clear: id => serial(() => clear(id)),
       navigated: (id, change) => change.url && !site(change.url) ? serial(() => clear(id)) : Promise.resolve(),
       closedApproval: windowId => serial(async () => {
@@ -493,7 +746,14 @@
   if (typeof module !== 'undefined') module.exports = { createCloudConnection, defaultUploadCloudSession, reinjectCloudTabs, ORIGIN, RELAY_CAPABILITIES };
   else {
     const bridge = createCloudConnection(chrome, { readForm: readCloudPoshmarkForm, runCommand: runCloudMarketplaceCommand,
-      verifyApproval: CloudApprovals.createApprovalVerifier(chrome).verify });
+      verifyApproval: CloudApprovals.createApprovalVerifier(chrome).verify, protocol: CloudMarketplaceProtocol });
+    const CLOUD_RELAY_ALARM = 'anteroom-cloud-relay';
+    try { chrome.alarms?.create?.(CLOUD_RELAY_ALARM, { periodInMinutes: 0.5 }); } catch { /* Alarms unavailable. */ }
+    chrome.alarms?.onAlarm?.addListener?.(alarm => {
+      if (alarm?.name === CLOUD_RELAY_ALARM) void bridge.wake();
+    });
+    chrome.runtime.onStartup?.addListener?.(() => { void bridge.wake(); });
+    chrome.runtime.onInstalled?.addListener?.(() => { void bridge.wake(); });
     chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (message?.type !== 'cloud.connection') return;
       if (typeof beginBridgeRequest === 'function') beginBridgeRequest();

@@ -1,0 +1,1 @@
+- Keep Mercari and Depop scheduled listings working when the Anteroom tab is closed, reloaded, or frozen, because the Bridge background worker now polls the hosted relay with its own scoped token while Chrome stays open.

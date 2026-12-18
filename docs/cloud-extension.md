@@ -23,10 +23,29 @@ start a marketplace job.
    Bridge does not require approval again. After 30 days, **Connect Chrome**
    opens the same confirmation window again. The signed-in page reconnects automatically when the
    Bridge returns. Keep an Anteroom tab open for marketplace reads and actions;
-   remembered permission does not make a closed or sleeping browser available.
+   with Bridge 0.2.131 or later the background worker relays without an open tab
+   while Chrome runs. Remembered permission does not make a closed or sleeping
+   browser available.
 5. **Disconnect**, signing out or changing accounts revokes the old account's
    remembered approval and disconnects its open tabs. Another account needs its
    own approval. Pending requests still expire after two minutes.
+
+Since Bridge 0.2.131, an approved account also lets the extension's background
+worker keep the hosted relay connected without an open Anteroom tab. After the
+approval, the signed-in page mints a scoped relay token (`POST
+/api/browser-relay/token`) and hands it to the worker through the same content
+script. Only the token's SHA-256 hash is stored server-side; the Supabase
+session never reaches the extension. The worker stores the token in
+`chrome.storage.local` (trusted extension contexts only) and polls
+`/api/bridge-relay/next`, `heartbeat` and `replies`, and reads only that
+seller's approved job photos, with `X-Anteroom-Relay-Token`. Every relayed
+command still carries the server-signed approval checked by the Bridge, and
+confirmation, concurrency and publishing rules are unchanged. Closing,
+reloading or freezing the page tab no longer disconnects Chrome while Chrome is
+running and the remembered approval is live; the worker wakes on Chrome alarms
+and browser startup. Disconnect, sign-out, account change, a 401 or token
+expiry removes the token, and the token also expires after 30 days. Chrome
+still has to be running and the computer awake for marketplace actions.
 
 The extension has no toolbar popup. The new extension-owned window exists only
 to confirm a requested connection. Chrome on iPhone cannot run this extension.

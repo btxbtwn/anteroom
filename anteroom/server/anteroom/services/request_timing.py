@@ -71,6 +71,7 @@ ROUTE_SECONDS: dict[tuple[str, str], float] = {
 # Long polls wait this long for work before they answer 200 or 204.
 POLL_SECONDS = {
     ("GET", "/api/browser-relay/next"): WAIT_S,
+    ("GET", "/api/bridge-relay/next"): WAIT_S,
     ("POST", "/api/mac-ai/next"): POLL_WAIT_S,
 }
 # Fields a route adds to its own slow-response line. Alert grouping replaces

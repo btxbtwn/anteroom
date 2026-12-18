@@ -50,6 +50,7 @@ TOPIC_BY_TABLE: dict[str, str | None] = {
     "user_preferences": "settings",
     "user_secret_references": "settings",
     "cloud_marketplace_sessions": "settings",
+    "browser_relay_tokens": None,
     "mcp_access_tokens": "settings",
     "mcp_oauth_connections": "settings",
     "mcp_feedback": None,

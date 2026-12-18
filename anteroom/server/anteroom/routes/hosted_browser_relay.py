@@ -1,18 +1,28 @@
-"""The seller's Anteroom tab relays marketplace commands to their Chrome and posts back replies."""
+"""The seller's browser relays marketplace commands to their Chrome and posts back replies.
+
+The signed-in tab uses the seller's Supabase session. Since Bridge 0.2.131, the
+extension's background worker can also poll the same relay with a scoped,
+hashed token under ``/api/bridge-relay``, so scheduled Mercari and Depop work
+does not depend on an open Anteroom tab.
+"""
 import asyncio
 import os
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 
+from anteroom import database
 from anteroom.routes import jobs
-from anteroom.services import extension_connection, process_handoff
+from anteroom.services import browser_relay_tokens, extension_connection, process_handoff
+from anteroom.services.hosted_context import for_seller
 from anteroom.services.device_routes import claim, lookup, replay_instance
 from anteroom.services.hosted_browser_relay import WAIT_S, relay_for
 from anteroom.services.hosted_limits import bounded_route_class
 from anteroom.services.service_context import current
+from anteroom.services.service_context import use
 from anteroom.services.request_timing import note, reply_step
 
 # Chrome replies carry marketplace page data or sales history, never unbounded blobs.
@@ -20,6 +30,10 @@ MAX_RELAY_BODY_BYTES = 16 * 1024 * 1024
 
 router = APIRouter(
     prefix='/api/browser-relay',
+    route_class=bounded_route_class(lambda: MAX_RELAY_BODY_BYTES, too_large_detail='Relay payload is too large'),
+)
+bridge_router = APIRouter(
+    prefix='/api/bridge-relay',
     route_class=bounded_route_class(lambda: MAX_RELAY_BODY_BYTES, too_large_detail='Relay payload is too large'),
 )
 # Settings → Connections: which marketplaces the seller's Chrome is signed in to, as on the Mac.
@@ -60,8 +74,7 @@ def _maybe_schedule_reconnect(relay, capabilities: set[str]) -> None:
     extension_reconnect.schedule_hosted_reconnect(context.seller_id, frozenset(capabilities), relay=relay)
 
 
-@router.get('/next')
-async def next_command(capabilities: str = Query('', max_length=400), version: str | None = Query(None, max_length=32)):
+async def _next_command(capabilities: str, version: str | None):
     """The next command for this seller's Chrome. Waits up to 20 seconds; 204 when there is none."""
     if pinned := await asyncio.to_thread(_pinned, claim_route=True):
         return pinned
@@ -72,6 +85,28 @@ async def next_command(capabilities: str = Query('', max_length=400), version: s
     message = await relay.next_message(caps, WAIT_S, on_reconnect=lambda: _maybe_schedule_reconnect(relay, caps),
                                        version=version)
     return message if message is not None else Response(status_code=204)
+
+
+@router.get('/next')
+async def next_command(capabilities: str = Query('', max_length=400), version: str | None = Query(None, max_length=32)):
+    return await _next_command(capabilities, version)
+
+
+class RelayTokenBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    account_id: str = Field(min_length=36, max_length=36)
+
+
+@router.post('/token')
+async def create_relay_token(body: RelayTokenBody):
+    """Mint a scoped token for this seller's own approved Chrome extension."""
+    from anteroom.database import in_worker_session
+
+    try:
+        token = await in_worker_session(browser_relay_tokens.mint_token, body.account_id)
+    except browser_relay_tokens.BrowserRelayTokenError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return JSONResponse(token, headers={'Cache-Control': 'no-store'})
 
 
 class Heartbeat(BaseModel):
@@ -86,8 +121,7 @@ class Heartbeat(BaseModel):
     version: str | None = Field(default=None, max_length=32)
 
 
-@router.post('/heartbeat')
-async def heartbeat(body: Heartbeat):
+async def _heartbeat(body: Heartbeat):
     """A connected tab remains present while Chrome is busy answering a long command."""
     if pinned := await asyncio.to_thread(_pinned, claim_route=True):
         return pinned
@@ -96,6 +130,11 @@ async def heartbeat(body: Heartbeat):
     if relay.note_seen(caps, version=body.version):
         _maybe_schedule_reconnect(relay, caps)
     return {'ok': True}
+
+
+@router.post('/heartbeat')
+async def heartbeat(body: Heartbeat):
+    return await _heartbeat(body)
 
 
 class PageTiming(BaseModel):
@@ -130,8 +169,7 @@ def _record_timing(timing: dict) -> None:
         JobRepo(db).add_event(job_id, 'relay_timing', timing['type'], timing)
 
 
-@router.post('/replies')
-async def post_reply(body: Reply):
+async def _post_reply(body: Reply):
     """Chrome's answer to one command this seller's relay sent. Resolved on the event
     loop that awaits it, so the waiting action wakes at once."""
     note(relay_lookup_ms=0, relay_lookup_calls=0, relay_persist_ms=0, relay_persist_calls=0)
@@ -154,5 +192,117 @@ async def post_reply(body: Reply):
     return {'ok': True}
 
 
+@router.post('/replies')
+async def post_reply(body: Reply):
+    return await _post_reply(body)
+
+
 # The Bridge uploads a job's approved photos, read here with the seller's session.
 router.add_api_route('/jobs/{job_id}/photos/{photo_id}', jobs.serve_job_photo, methods=['GET'])
+
+
+async def _bridge_identity(
+    request: Request,
+    x_anteroom_relay_token: str | None = Header(default=None, alias='X-Anteroom-Relay-Token'),
+) -> browser_relay_tokens.RelayTokenIdentity:
+    client_ip = _bridge_client_ip(request)
+    from anteroom.services import mcp_tokens
+
+    if mcp_tokens.is_auth_rate_limited(client_ip):
+        raise HTTPException(
+            429, 'Too many failed authentication attempts. Try again shortly.',
+            headers={'Retry-After': '60'},
+        )
+    token = (x_anteroom_relay_token or '').strip()
+    if not token or len(token) > 300:
+        raise HTTPException(401, 'A valid browser relay token is required.')
+    identity = await asyncio.to_thread(browser_relay_tokens.authenticate, database.engine, token)
+    if identity is None:
+        mcp_tokens.record_auth_failure(client_ip)
+        raise HTTPException(401, 'A valid browser relay token is required.')
+    return identity
+
+
+def _bridge_client_ip(request: Request) -> str:
+    forwarded = (request.headers.get('fly-client-ip') or '').strip()
+    if forwarded:
+        return forwarded
+    return (request.client.host if request.client and request.client.host else '') or 'unknown'
+
+
+@bridge_router.get('/next')
+async def bridge_next_command(
+    capabilities: str = Query('', max_length=400),
+    version: str | None = Query(None, max_length=32),
+    identity: browser_relay_tokens.RelayTokenIdentity = Depends(_bridge_identity),
+):
+    with use(for_seller(identity.seller_id)):
+        return await _next_command(capabilities, version)
+
+
+@bridge_router.post('/heartbeat')
+async def bridge_heartbeat(
+    body: Heartbeat,
+    identity: browser_relay_tokens.RelayTokenIdentity = Depends(_bridge_identity),
+):
+    with use(for_seller(identity.seller_id)):
+        return await _heartbeat(body)
+
+
+@bridge_router.post('/replies')
+async def bridge_post_reply(
+    body: Reply,
+    identity: browser_relay_tokens.RelayTokenIdentity = Depends(_bridge_identity),
+):
+    with use(for_seller(identity.seller_id)):
+        return await _post_reply(body)
+
+
+@bridge_router.get('/jobs/{job_id}/photos/{photo_id}')
+async def bridge_job_photo(
+    job_id: str,
+    photo_id: str,
+    identity: browser_relay_tokens.RelayTokenIdentity = Depends(_bridge_identity),
+):
+    from anteroom.database import SessionLocal
+    from starlette.background import BackgroundTask
+
+    context = for_seller(identity.seller_id)
+    def work():
+        with use(context):
+            with SessionLocal() as db:
+                return jobs.job_photo_response(db, job_id, photo_id)
+
+    response = await asyncio.to_thread(work)
+    previous = getattr(response, 'background', None)
+
+    def hold_context():
+        _ = context
+        if previous is not None:
+            previous()
+
+    response.background = BackgroundTask(hold_context)
+    return response
+
+
+@bridge_router.delete('/token')
+async def bridge_revoke_token(
+    request: Request,
+    x_anteroom_relay_token: str | None = Header(default=None, alias='X-Anteroom-Relay-Token'),
+):
+    client_ip = _bridge_client_ip(request)
+    from anteroom.services import mcp_tokens
+
+    if mcp_tokens.is_auth_rate_limited(client_ip):
+        raise HTTPException(
+            429, 'Too many failed authentication attempts. Try again shortly.',
+            headers={'Retry-After': '60'},
+        )
+    token = (x_anteroom_relay_token or '').strip()
+    if not token or len(token) > 300:
+        raise HTTPException(401, 'A valid browser relay token is required.')
+    revoked = await asyncio.to_thread(browser_relay_tokens.revoke, database.engine, token)
+    if not revoked:
+        mcp_tokens.record_auth_failure(client_ip)
+        raise HTTPException(401, 'A valid browser relay token is required.')
+    return {'ok': True}
