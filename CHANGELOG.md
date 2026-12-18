@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1617 — 2026-12-18
+
+- Keep Mercari and Depop scheduled listings working when the Anteroom tab is closed, reloaded, or frozen, because the Bridge background worker now polls the hosted relay with its own scoped token while Chrome stays open.
+
 ## 0.1.1616 — 2026-12-18
 
 - Show a Needs Attention notice and optional email alert when a scheduled listing is still waiting for Chrome, and recover the web relay promptly when the tab comes back online.
