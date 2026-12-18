@@ -40,7 +40,7 @@ def _postgres_database(worker: str, *, create: bool = True) -> None:
             # migrations install grants, rather than from a later per-test fixture.
             connection.execute("""DO $$ BEGIN
                 CREATE ROLE anteroom_api NOLOGIN;
-                EXCEPTION WHEN duplicate_object THEN NULL; END $$""")
+                EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$""")
             connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
             connection.execute(f'CREATE DATABASE "{name}"')
     os.environ["ANTEROOM_DATABASE_URL"] = base.set(database=name).render_as_string(hide_password=False)
