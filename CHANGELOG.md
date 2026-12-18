@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1615 — 2026-12-18
+
+- Let connected agents turn on Auto-Relist floor refresh and set a marketplace's incoming buyer offer rule (shared floor, counter band, and below-band action) from the automation tools.
+
 ## 0.1.1614 — 2026-12-18
 
 - Make the public FAQ, comparison, cross-listing, and llms.txt pages load on the hosted site instead of answering 500.
