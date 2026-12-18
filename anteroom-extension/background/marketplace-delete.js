@@ -73,8 +73,7 @@ async function deleteMercari(id, deadline, _region, readOnly = false, verifyRepl
   if (verifyReplacement) await verifyReplacement();
   // Mercari's own Delete button: updateItemStatus to "cancel". Its reply
   // carries the new status; an item already removed reports the same.
-  const data = await mercariRequest({ operationName: 'UpdateItemStatusMutation', variables: { input: { id, status: 'cancel' } },
-    extensions: { persistedQuery: { version: 1, sha256Hash: '55bd4e7d2bc2936638e1451da3231e484993635d7603431d1a2978e3d59656f8' } } },
+  const data = await mercariRequest(mercariOperation('UpdateItemStatusMutation', { input: { id, status: 'cancel' } }),
   { deadline, operationName: 'UpdateItemStatusMutation', resend: !verifyReplacement });
   // cancel / admin_cancel is the item status once it is gone. A delete that
   // just succeeded answers status OK instead of repeating the item status.

@@ -18,6 +18,7 @@ const MERCARI_OPERATIONS = {
   draftItemQuery: '2b70a457f8dc235775739039febdeb2e632648648085b92b46f8b1393734eeb4',
   listDraftItemMutation: '4278f248431b9448e423c8466457e2d4b819158cce67c38084d060b211e225a3',
   editListing: '53785e33b5b6ddeaedd8a31b9cfdccc0b00cd6e571810e369c87e5c74ddf591d',
+  UpdateItemStatusMutation: '55bd4e7d2bc2936638e1451da3231e484993635d7603431d1a2978e3d59656f8',
 };
 // Canonical Apollo APQ query documents whose SHA-256 digests match
 // MERCARI_OPERATIONS above. Sent on PersistedQueryNotFound so Mercari's APQ
@@ -824,8 +825,9 @@ function mercariWithQuery(body, multipart, operationName) {
 // requests retry Mercari's temporary GraphQL error. When Mercari answers a
 // persisted-query hash with PersistedQueryNotFound, it ran nothing; we resend
 // once with the canonical GraphQL query document attached (standard Apollo APQ
-// registration) before counting it as a changed form.
-// ``resend: false`` sends exactly once.
+// registration) before counting it as a changed form. That fallback is safe
+// even when ``resend: false`` limits other retries, because a persisted-query
+// miss is rejected before the mutation executes.
 async function mercariRequest(body, { multipart = null, deadline, operationName = body?.operationName, retry = false, resend = true }) {
   const write = !operationName.endsWith('Query') && !/^\s*query\b/.test(body?.query || '');
   const isRead = !multipart && (
@@ -852,8 +854,11 @@ async function mercariRequest(body, { multipart = null, deadline, operationName 
     const sessionRefused = failure.code === 'signed_out';
     const unreachable = retry && failure.code === 'network' && failure.marketplace_message === 'Unable to contact API';
     const temporaryRead = readOnly && failure.code === 'network' && failure.marketplace_message === MERCARI_TEMPORARY_READ_ERROR;
-    const missed = !queryMissed && failure.code === 'schema_drift' && /PersistedQueryNotFound|PERSISTED_QUERY_NOT_FOUND/i.test(failure.marketplace_message || '');
-    if (!resend || attempt >= 2 || !(sessionRefused || unreachable || temporaryRead || missed) || Date.now() + MERCARI_SESSION_RETRY_MS + 1000 >= deadline) throw failure;
+    const missed = !queryMissed && failure.code === 'schema_drift'
+      && /PersistedQueryNotFound|PERSISTED_QUERY_NOT_FOUND/i.test(failure.marketplace_message || '')
+      && Boolean(MERCARI_OPERATION_QUERIES[operationName]) && !requestBody?.query;
+    const mayResend = resend || missed;
+    if (!mayResend || attempt >= 2 || !(sessionRefused || unreachable || temporaryRead || missed) || Date.now() + MERCARI_SESSION_RETRY_MS + 1000 >= deadline) throw failure;
     marketplaceLog('mercari', operationName, { retry: attempt + 1, error_code: failure.code });
     await marketplaceSleep(MERCARI_SESSION_RETRY_MS);
     if (missed) {
@@ -1114,14 +1119,15 @@ async function publishMercariDraft(payload, storeReceipt, recovery) {
 // smartSalesFeeQuery for the selling fee on the item it is about to send, and
 // sends the whole form as one editListing. The form drops empty values, so a
 // field left out is cleared: every value starts from the live item and only
-// what this revision changes replaces it. photoIds are the item's own image
-// URLs, which keeps the photos already on the listing.
+// what this revision changes replaces it. photoIds are Mercari's own photo
+// IDs, taken from each live photo's id or its image URL, which keeps the
+// photos already on the listing.
 const MERCARI_LIVE_ITEM_QUERY = `query sellFetchItemsDetails($itemId: String!) {
   item(id: $itemId) {
     itemId: id
     name
     description
-    photos { imageUrl }
+    photos { id imageUrl }
     status
     itemCondition { id }
     shippingPayer { id }
@@ -1171,6 +1177,30 @@ async function readMercariItem(id, deadline) {
   return item;
 }
 
+// Mercari's photo ID from a live photo object or URL, or from an uploaded
+// photo ID. Draft uploads return IDs directly; live reads may carry either.
+function mercariPhotoId(photo) {
+  if (photo && typeof photo === 'object') {
+    return mercariPhotoId(photo.id) || mercariPhotoId(photo.photoId)
+      || mercariPhotoId(photo.imageUrl) || mercariPhotoId(photo.url);
+  }
+  const value = String(photo ?? '').trim();
+  if (!value) return '';
+  if (!/^(?:https?:)?\/\//i.test(value)) return /^[A-Za-z0-9_-]{1,120}$/.test(value) ? value : '';
+  try {
+    const url = new URL(value.startsWith('//') ? `https:${value}` : value);
+    const name = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
+    const id = name.replace(/\.[A-Za-z0-9]+$/, '');
+    return /^[A-Za-z0-9_-]{1,120}$/.test(id) ? id : '';
+  } catch {
+    return '';
+  }
+}
+
+function mercariPhotoIds(photos) {
+  return (Array.isArray(photos) ? photos : []).map(mercariPhotoId).filter(Boolean);
+}
+
 // The edit form's values for the item as Mercari has it now.
 function mercariLiveForm(item) {
   const dimension = item.shippingPackageDimension || {};
@@ -1178,7 +1208,7 @@ function mercariLiveForm(item) {
   const brandId = Number(item.brand?.id);
   return {
     id: String(item.itemId),
-    photoIds: (item.photos || []).map(photo => String(photo?.imageUrl || '')).filter(Boolean),
+    photoIds: mercariPhotoIds(item.photos),
     name: item.name ?? '', description: item.description ?? '', price: Number(item.price) || 0,
     categoryId: Number(item.itemCategory?.id) || 0, conditionId: Number(item.itemCondition?.id) || 0,
     brandId: brandId > 0 ? brandId : null, sizeId: Number(item.itemSize?.id) || null,
@@ -1280,7 +1310,12 @@ function mercariSalesFee(data) {
   }
   const fees = quote.fees ?? [];
   if (!Array.isArray(fees)) throw marketplaceError('Mercari did not return its selling fee.', { code: 'schema_drift' });
-  return fees.reduce((sum, row) => sum + (Number(row?.calculatedFee) || 0), 0);
+  const total = fees.reduce((sum, row) => {
+    const value = Number(row?.calculatedFee);
+    return Number.isFinite(value) ? sum + value : sum;
+  }, 0);
+  const fee = Math.round(total);
+  return fee === 0 ? 0 : fee;
 }
 
 // Seller-confirmed only, sent at most once. A lost reply is answered by

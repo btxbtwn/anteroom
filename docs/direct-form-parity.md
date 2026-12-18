@@ -72,9 +72,11 @@ only; none has run against a real listing yet.
   (`53785e33b5b6ddeaedd8a31b9cfdccc0b00cd6e571810e369c87e5c74ddf591d`) with a
   flat `EditListingInput`. It is a full replace, so the extension reads the item
   with `sellFetchItemsDetails`, starts from its live values and its own
-  `photoIds` (the item's image URLs), and changes only the fields the revision
-  differs on. If Mercari has rotated the hash, the request fails before anything
-  is written and is reported as a changed site.
+  `photoIds` (Mercari's photo IDs, read from each live photo or extracted from
+  its image URL), and changes only the fields the revision differs on. If
+  Mercari has rotated the hash, the request is sent once more with its full
+  query document to re-register it; if it still fails, nothing was written and
+  it is reported as a changed site.
 
 Still to check on a real listing the seller picks: that Mercari accepts the
 reads weight and dimensions back under the names used, and that likes and views
