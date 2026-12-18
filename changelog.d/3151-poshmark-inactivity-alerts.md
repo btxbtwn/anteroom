@@ -1,2 +1,0 @@
-- Warn in Needs Attention before active Poshmark listings reach the 60-day visibility cliff.
-- Alert when Poshmark self-sharing has stayed paused for more than a day, and clear the alert once sharing resumes.

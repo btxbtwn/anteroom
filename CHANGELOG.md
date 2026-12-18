@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1619 — 2026-12-18
+
+- Warn in Needs Attention before active Poshmark listings reach the 60-day visibility cliff.
+- Alert when Poshmark self-sharing has stayed paused for more than a day, and clear the alert once sharing resumes.
+
 ## 0.1.1618 — 2026-12-18
 
 - Remove Buyer Inbox, its incoming-offer rule cards, and its background message polling from the app; other automations and Etsy listings are unchanged.
