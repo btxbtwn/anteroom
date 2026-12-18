@@ -73,6 +73,7 @@ describe("itemNavDirectionFromEvent", () => {
     expect(itemNavDirectionFromEvent(keyEvent({ key: "/" }))).toBeNull();
     expect(itemNavDirectionFromEvent(keyEvent({ key: "j", defaultPrevented: true }))).toBeNull();
     expect(itemNavDirectionFromEvent(keyEvent({ key: "j", isComposing: true }))).toBeNull();
+    expect(itemNavDirectionFromEvent(keyEvent({ key: undefined as unknown as string }))).toBeNull();
   });
 });
 

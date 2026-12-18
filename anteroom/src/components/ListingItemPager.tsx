@@ -57,6 +57,7 @@ export function itemNavDirectionFromEvent(
   },
 ): ItemNavDirection | null {
   if (event.defaultPrevented || event.isComposing) return null;
+  if (typeof event.key !== "string") return null;
   if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
     if (event.key === "ArrowUp") return "prev";
     if (event.key === "ArrowDown") return "next";

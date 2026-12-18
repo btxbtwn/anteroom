@@ -46,3 +46,6 @@ def test_hosted_image_carries_the_favicon_the_server_serves():
     assert '!anteroom/public/robots.txt' in dockerignore
     assert 'web_dir / "sitemap.xml"' in hosted
     assert '!anteroom/public/sitemap.xml' in dockerignore
+    for public_file in ("llms.txt", "cross-listing.html", "compare.html", "faq.html"):
+        assert f'web_dir / "{public_file}"' in hosted
+        assert f"!anteroom/public/{public_file}" in dockerignore

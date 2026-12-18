@@ -351,6 +351,19 @@ def mark_source_error(db: Session, marketplace: str, state: str, error_code: str
         db.commit()
 
 
+def source_states(session_factory=None) -> dict[str, str]:
+    """Return this seller's stored inbox source state per marketplace."""
+    if session_factory is None:
+        from anteroom.database import SessionLocal
+        session_factory = SessionLocal
+    with session_factory() as db:
+        owner = _owner(db)
+        rows = db.execute(select(BuyerInboxSource.marketplace, BuyerInboxSource.state).where(
+            BuyerInboxSource.user_id == owner,
+        )).all()
+        return {marketplace: state for marketplace, state in rows}
+
+
 async def _capture_raw(marketplace: str) -> dict:
     if marketplace == "ebay":
         return await ebay_buyer_inbox.capture()
@@ -425,17 +438,19 @@ async def sync_marketplace(marketplace: str, *, session_factory=None, now: datet
     from anteroom.services.ebay_client import EbayFailure
     from anteroom.services.hosted_browser_relay import ChromeReadError
     from anteroom.services.marketplace_accounts import SignInRequired
+    from anteroom.services.marketplace_errors import background_operation
 
-    try:
-        async with asyncio.timeout(READ_TIMEOUT_S):
-            raw = await _capture_raw(marketplace)
-    except (SignInRequired, EbayFailure, ChromeReadError, browser_bridge.BrowserBridgeError,
-            cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError,
-            httpx.HTTPError, TimeoutError, OSError, ValueError, KeyError, TypeError) as exc:
-        state, code = _source_failure(exc)
-        await asyncio.to_thread(_mark_error, session_factory, marketplace, state, code, observed)
-        log.info("buyer inbox %s read failed (%s)", marketplace, code)
-        return {"marketplace": marketplace, "ok": False, "state": state, "error_code": code}
+    with background_operation("marketplace.buyer_inbox"):
+        try:
+            async with asyncio.timeout(READ_TIMEOUT_S):
+                raw = await _capture_raw(marketplace)
+        except (SignInRequired, EbayFailure, ChromeReadError, browser_bridge.BrowserBridgeError,
+                cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError,
+                httpx.HTTPError, TimeoutError, OSError, ValueError, KeyError, TypeError) as exc:
+            state, code = _source_failure(exc)
+            await asyncio.to_thread(_mark_error, session_factory, marketplace, state, code, observed)
+            log.info("buyer inbox %s read failed (%s)", marketplace, code)
+            return {"marketplace": marketplace, "ok": False, "state": state, "error_code": code}
     if not isinstance(raw, dict) or raw.get("ok") is not True:
         raw_code = raw.get("error_code") if isinstance(raw, dict) else None
         code: str = raw_code if isinstance(raw_code, str) and raw_code else "network"

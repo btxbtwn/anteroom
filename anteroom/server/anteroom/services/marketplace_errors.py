@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
 import logging
 import re
 from typing import Any, ParamSpec, TypeVar
+
+import httpx
 
 from anteroom.services import offer_preview_refusals
 from anteroom.services.depop_offer_eligibility import expected_preview_refusal
@@ -20,6 +24,54 @@ T = TypeVar("T")
 # marketplace.sales_history) exceed 24 chars and would otherwise be masked by
 # scrub()'s token pattern.
 _MARKETPLACE_OPERATION = re.compile(r"^marketplace\.[a-z][a-z0-9_.]*$")
+_BACKGROUND_OPERATION: ContextVar[str | None] = ContextVar(
+    "anteroom_marketplace_background_operation", default=None,
+)
+_BUYER_INBOX_QUIET_CODES = frozenset({
+    "signed_out", "challenge", "network", "unavailable", "chrome_disconnected",
+    "bridge_update", "not_supported",
+})
+_BUYER_INBOX_WARNING_CODES = frozenset({"schema_drift", "rejected"})
+
+
+@contextmanager
+def background_operation(operation: str):
+    """Mark a handled periodic background read so expected failures stay quiet."""
+    token = _BACKGROUND_OPERATION.set(operation)
+    try:
+        yield
+    finally:
+        _BACKGROUND_OPERATION.reset(token)
+
+
+def _buyer_inbox_result_level(operation: str, result: dict) -> str | None:
+    if operation != "marketplace.buyer_inbox":
+        return None
+    if (result.get("ok") is not False or result.get("state") is not None
+            or result.get("errors") or result.get("statusCode") is not None):
+        return None
+    code = result.get("error_code") or result.get("error")
+    if not isinstance(code, str):
+        return None
+    if code in _BUYER_INBOX_QUIET_CODES:
+        return "info"
+    if code in _BUYER_INBOX_WARNING_CODES:
+        return "warning"
+    return None
+
+
+def _buyer_inbox_exception_expected(exc: Exception) -> bool:
+    from anteroom.services import browser_bridge, cloud_marketplace, cloud_sessions
+    from anteroom.services.ebay_client import EbayFailure
+    from anteroom.services.hosted_browser_relay import ChromeReadError
+
+    if isinstance(exc, EbayFailure):
+        return exc.http_status in (401, 403) or exc.status in (401, 403) or exc.code == "signed_out"
+    return isinstance(exc, (
+        ChromeReadError, browser_bridge.BrowserBridgeError,
+        cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError,
+        httpx.HTTPError, TimeoutError, OSError,
+    ))
 
 
 def _operation_label(operation: str) -> str:
@@ -74,9 +126,10 @@ def report_result(marketplace: str, operation: str, result: Any, *, depth: int =
             or expected_preview_refusal(marketplace, operation, context.get("action"), result)
             or offer_preview_refusals.expected_preview(marketplace, operation, context.get("action"), result))
         transient_feed = _transient_background_feed_network(operation, result) if depth == 0 and not expected_preview else None
-        if expected_preview or transient_feed == "info":
+        buyer_inbox_level = _buyer_inbox_result_level(operation, result) if depth == 0 and not expected_preview else None
+        if expected_preview or transient_feed == "info" or buyer_inbox_level == "info":
             report = log.info
-        elif transient_feed == "warning":
+        elif transient_feed == "warning" or buyer_inbox_level == "warning":
             report = log.warning
         else:
             report = log.error
@@ -107,6 +160,8 @@ def report_exception(marketplace: str, operation: str, exc: Exception, *, contex
     # Disconnected or expired marketplace OAuth grants and seller account selling
     # limits are expected seller states, not transport crashes; callers handle them directly.
     expected = isinstance(exc, SignInRequired) or getattr(exc, "account_limit", False) is True
+    if not expected and _BACKGROUND_OPERATION.get() == "marketplace.buyer_inbox":
+        expected = _buyer_inbox_exception_expected(exc)
     report = log.info if expected else log.error
     if has_http_status:
         report("%s %s failed (HTTP %d): %s", scrub(marketplace), scrub(operation), http_status, scrub(str(exc)),

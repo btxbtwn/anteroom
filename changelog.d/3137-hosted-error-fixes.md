@@ -1,0 +1,3 @@
+- Make the public FAQ, comparison, cross-listing, and llms.txt pages load on the hosted site instead of answering 500.
+- Keep the listing viewer from crashing when a keyboard event has no key.
+- Stop buyer inbox background refreshes from flooding error alerts, and fix eBay buyer message reads so they stay within eBay's page limit.

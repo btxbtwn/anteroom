@@ -138,6 +138,7 @@ def test_sync_marketplace_stores_capture_and_records_signed_out_without_losing_d
     assert "private buyer question" not in caplog.text
     assert "buyer1" not in caplog.text
     assert buyer_inbox.inbox_list(db)["threads"][0]["id"]
+    assert buyer_inbox.source_states(sessions) == {"poshmark": "connected"}
 
     async def signed_out(_marketplace):
         return {"ok": False, "error_code": "signed_out"}
@@ -148,6 +149,7 @@ def test_sync_marketplace_stores_capture_and_records_signed_out_without_losing_d
     listing = buyer_inbox.inbox_list(db)
     assert listing["sources"][0]["state"] == "signed_out"
     assert len(listing["threads"]) == 1
+    assert buyer_inbox.source_states(sessions) == {"poshmark": "signed_out"}
 
     async def malformed(_marketplace):
         return {"ok": True, "threads": "bad"}
@@ -179,6 +181,23 @@ def test_sync_marketplace_bounds_slow_captures_and_records_network_errors(inbox_
     result = asyncio.run(buyer_inbox.sync_marketplace("poshmark", session_factory=sessions))
     assert result["error_code"] == "network"
     assert buyer_inbox.inbox_list(db)["sources"][0]["error_code"] == "network"
+
+
+def test_sync_marketplace_keeps_expected_source_failures_out_of_error_alerts(inbox_db, monkeypatch, caplog):
+    db, sessions = inbox_db
+    seed_item(db)
+
+    async def offline(_marketplace):
+        from anteroom.services.marketplace_errors import report_result
+        report_result("depop", "marketplace.buyer_inbox", {"ok": False, "error_code": "network"})
+        return {"ok": False, "error_code": "network"}
+
+    monkeypatch.setattr(buyer_inbox, "_capture_raw", offline)
+    with caplog.at_level(logging.INFO, logger="anteroom.marketplaces"):
+        result = asyncio.run(buyer_inbox.sync_marketplace("depop", session_factory=sessions))
+    assert result["error_code"] == "network"
+    levels = [record.levelname for record in caplog.records if record.name == "anteroom.marketplaces"]
+    assert levels == ["INFO"]
 
 
 def test_reply_is_journaled_first_idempotent_and_unconfirmed_is_never_resent(inbox_db):
@@ -316,9 +335,69 @@ def test_hosted_pollers_cover_cloud_sessions_and_ready_chrome_sellers(monkeypatc
     assert calls == [("chrome-seller", name) for name in buyer_inbox.MARKETPLACES]
 
 
+def test_hosted_poller_backs_off_failing_seller_marketplace(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from anteroom.routes.buyer_inbox import sync_inbox
+    from anteroom.services import hosted_browser_relay, hosted_buyer_inbox, service_context
+
+    hosted_buyer_inbox._retry_state.clear()
+    now = [1000.0]
+    monkeypatch.setattr(hosted_buyer_inbox, "_now", lambda: now[0])
+    calls: list[tuple[str, str]] = []
+    current_owner = {"value": ""}
+
+    async def fake_sync(marketplace, *, session_factory=None):
+        calls.append((current_owner["value"], marketplace))
+        return {"marketplace": marketplace, "ok": False, "state": "error", "error_code": "network"}
+
+    def fake_for_seller(owner):
+        current_owner["value"] = owner
+        return SimpleNamespace(seller_id=owner)
+
+    monkeypatch.setattr(buyer_inbox, "sync_marketplace", fake_sync)
+    recovered: set[str] = set()
+    monkeypatch.setattr(buyer_inbox, "source_states", lambda: {
+        name: "connected" if name in recovered else "error" for name in buyer_inbox.MARKETPLACES
+    })
+    monkeypatch.setattr(hosted_browser_relay, "ready_sellers", lambda _capability: ["backoff-seller"])
+    monkeypatch.setattr("anteroom.services.hosted_context.for_seller", fake_for_seller)
+    monkeypatch.setattr(service_context, "use", lambda _context: nullcontext())
+    expected = [("backoff-seller", name) for name in buyer_inbox.MARKETPLACES]
+    try:
+        asyncio.run(hosted_buyer_inbox.check_ready_sellers())
+        assert calls == expected
+        calls.clear()
+        now[0] += 60
+        asyncio.run(hosted_buyer_inbox.check_ready_sellers())
+        assert calls == []
+        # Manual Refresh does not wait for the background retry window.
+        result = asyncio.run(sync_inbox("poshmark"))
+        assert result == [{"marketplace": "poshmark", "ok": False, "state": "error", "error_code": "network"}]
+        assert calls == [("backoff-seller", "poshmark")]
+        calls.clear()
+        # A successful manual/other-process sync clears this process's backoff.
+        recovered.add("poshmark")
+        asyncio.run(hosted_buyer_inbox.check_ready_sellers())
+        assert calls == [("backoff-seller", "poshmark")]
+        calls.clear()
+        recovered.clear()
+        now[0] += hosted_buyer_inbox.RETRY_BASE_SECONDS - 60
+        asyncio.run(hosted_buyer_inbox.check_ready_sellers())
+        assert calls == [("backoff-seller", name) for name in buyer_inbox.MARKETPLACES if name != "poshmark"]
+        calls.clear()
+        now[0] += 60
+        asyncio.run(hosted_buyer_inbox.check_ready_sellers())
+        assert calls == [("backoff-seller", "poshmark")]
+    finally:
+        hosted_buyer_inbox._retry_state.clear()
+
+
 class FakeEbay:
     def __init__(self):
         self.sent = []
+        self.detail_params = []
 
     async def request(self, method, path, **kwargs):
         if method == "GET" and path == "/commerce/message/v1/conversation":
@@ -327,6 +406,7 @@ class FakeEbay:
                 "unreadCount": 1, "listingId": "123456789012", "listingTitle": "Wool coat",
             }]}
         if method == "GET" and path == "/commerce/message/v1/conversation/conv-1":
+            self.detail_params.append(kwargs.get("params"))
             return {"messages": [
                 {"messageId": "msg-1", "senderUsername": "buyer1", "messageBody": "Is this available?",
                  "createdDate": "2026-12-17T10:00:00.000Z"},
@@ -362,3 +442,35 @@ def test_ebay_capture_uses_official_message_and_best_offer_apis_and_sends_once()
     receipt = asyncio.run(ebay_buyer_inbox.send_reply("conv-1", "Still available", client=fake))
     assert receipt == "sent-msg-1"
     assert fake.sent[0]["body"] == {"conversationId": "conv-1", "messageText": "Still available"}
+    assert all(params["limit"] <= 50 for params in fake.detail_params)
+
+
+def test_ebay_capture_pages_conversation_messages_within_the_api_limit():
+    class LongConversationEbay(FakeEbay):
+        async def request(self, method, path, **kwargs):
+            if method == "GET" and path == "/commerce/message/v1/conversation":
+                return {"conversations": [{
+                    "conversationId": "conv-1", "otherPartyUsername": "buyer1",
+                    "conversationTitle": "Wool coat", "unreadCount": 0,
+                    "listingId": "123456789012", "listingTitle": "Wool coat",
+                }]}
+            if method == "GET" and path == "/commerce/message/v1/conversation/conv-1":
+                params = kwargs["params"]
+                self.detail_params.append(params)
+                start = params["offset"]
+                all_messages = [
+                    {"messageId": f"msg-{index}", "senderUsername": "buyer1",
+                     "messageBody": f"Message {index}", "createdDate": "2026-12-17T10:00:00.000Z"}
+                    for index in range(75)
+                ]
+                return {"messages": all_messages[start:start + params["limit"]]}
+            return await super().request(method, path, **kwargs)
+
+    fake = LongConversationEbay()
+    raw = asyncio.run(ebay_buyer_inbox.capture(client=fake))
+    messages = buyer_inbox.parse_capture(raw)[0].messages
+    assert len([message for message in messages if message.kind == "message"]) == 75
+    assert len([message for message in messages if message.kind == "offer"]) == 1
+    assert [params["limit"] for params in fake.detail_params] == [50, 50]
+    assert [params["offset"] for params in fake.detail_params] == [0, 50]
+    assert all(params["limit"] <= 50 for params in fake.detail_params)
