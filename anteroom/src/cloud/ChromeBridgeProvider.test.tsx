@@ -4,14 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChromeBridge } from "../app/chromeBridge";
 
-const { status, markLiveBridge, startChromeRelay, stopRelay } = vi.hoisted(() => ({
+const { status, connect, markLiveBridge, startChromeRelay, stopRelay } = vi.hoisted(() => ({
   status: vi.fn(),
+  connect: vi.fn(),
   markLiveBridge: vi.fn(),
   startChromeRelay: vi.fn(),
   stopRelay: vi.fn(),
 }));
 vi.mock("../api/cloudExtension", () => ({
-  cloudExtension: () => ({ status, connect: vi.fn(), disconnect: vi.fn() }),
+  cloudExtension: () => ({ status, connect, disconnect: vi.fn() }),
   markLiveBridge,
 }));
 vi.mock("./chromeRelay", async (original) => ({
@@ -42,6 +43,11 @@ afterEach(() => {
 function Reader({ name }: { name: string }) {
   const bridge = useChromeBridge();
   return <p data-reader={name}>{bridge?.connected ? "connected" : "waiting"}</p>;
+}
+
+function Connector() {
+  const bridge = useChromeBridge();
+  return <button onClick={() => void bridge?.connect()}>Connect</button>;
 }
 
 async function render(pages: string[]) {
@@ -101,4 +107,35 @@ it("rechecks Chrome immediately when a newly injected Bridge announces ready on 
   expect(markLiveBridge).toHaveBeenCalledTimes(1);
   expect(status).toHaveBeenCalledTimes(2);
   expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
+});
+
+it("recovers immediately when the tab comes back online or visible after a transient failure", async () => {
+  status
+    .mockResolvedValueOnce({ ok: false, state: "unavailable", extensionVersion: "" })
+    .mockResolvedValueOnce({ ok: true, state: "connected", extensionVersion: "0.2.130", supportedActions: ["marketplace.actions"] });
+  await render(["account-menu"]);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("waiting");
+
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+    await Promise.resolve();
+  });
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[data-reader="account-menu"]')?.textContent).toBe("connected");
+  expect(startChromeRelay).toHaveBeenCalledTimes(1);
+});
+
+it("reschedules the status check immediately when Connect returns pending", async () => {
+  status.mockResolvedValue({ ok: false, state: "unavailable", extensionVersion: "" });
+  connect.mockResolvedValue({ ok: true, state: "pending", extensionVersion: "0.2.130" });
+  await act(async () => {
+    root.render(<ChromeBridgeProvider account={{ id: "seller", email: "" }}><Connector /></ChromeBridgeProvider>);
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(status).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    container.querySelector("button")!.click();
+    await Promise.resolve();
+  });
+  expect(status.mock.calls.length).toBeGreaterThanOrEqual(2);
 });

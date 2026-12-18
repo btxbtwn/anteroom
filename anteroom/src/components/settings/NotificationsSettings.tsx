@@ -16,6 +16,7 @@ const categories = [
   { value: "still_listed", label: "Sold item still listed" },
   { value: "expired_session", label: "Marketplace needs to reconnect" },
   { value: "relist_gap", label: "Auto-Relist needs attention" },
+  { value: "scheduled_waiting", label: "Scheduled listing waiting for Chrome" },
   { value: "daily_digest", label: "Daily listing summary" },
   { value: "weekly_review", label: "Weekly business review" },
 ] as const;

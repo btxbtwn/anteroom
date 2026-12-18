@@ -58,12 +58,15 @@ ATTENTION_KINDS = (
     "relist_gap",
     "duplicate_listing",
     "return_review",
+    "scheduled_waiting",
 )
 _ATTENTION_KIND_SET = frozenset(ATTENTION_KINDS)
 _HIDDEN_KINDS_PREF_KEY = "attention_hidden_kinds"
 _SENT_PROMOTION_STATES = ("sent", "confirmed", "completed")
 _DISCONNECTED_CLOUD_STATES = ("expired", "error", "revoked")
 _FAILED_LISTING_STATES = ("failed", "error", "unknown")
+# A due scheduled draft that still waits for Chrome this long is worth surfacing.
+CHROME_WAIT_ALERT_AFTER = timedelta(minutes=5)
 _PRIORITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 _MARKETPLACE_LABELS = {
     "ebay": "eBay",
@@ -794,6 +797,62 @@ def _relative_span(elapsed: timedelta) -> str:
     return f"{days} day{'s' if days != 1 else ''} ago"
 
 
+def _scheduled_waiting_items(db: Session, now_utc: datetime) -> list[dict[str, Any]]:
+    """Scheduled drafts past their time that still wait for disconnected Chrome."""
+    from anteroom.services.draft_scheduling import _partition_scheduled_markets
+    from anteroom.services.extension_connection import chrome_unavailable_for
+    from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
+
+    clock = (_utc(now_utc) or datetime.now(UTC)).replace(tzinfo=None)
+    cutoff = clock - CHROME_WAIT_ALERT_AFTER
+    rows = db.query(Listing, Conversation.title).join(
+        Conversation, Conversation.id == Listing.conversation_id,
+    ).filter(
+        Listing.ready_to_list.is_(True),
+        Listing.scheduled_status == "scheduled",
+        Listing.scheduled_confirmed_at.isnot(None),
+        Listing.scheduled_publish_at.isnot(None),
+        Listing.scheduled_publish_at <= cutoff,
+    ).order_by(Listing.scheduled_publish_at.asc()).limit(100).all()
+    unavailable: dict[str, bool] = {}
+    items: list[dict[str, Any]] = []
+    for listing, title in rows:
+        scheduled = [str(market) for market in (listing.scheduled_marketplaces or []) if str(market) in BROWSER_MARKETPLACES]
+        if not scheduled:
+            continue
+        _, _, _, remaining, _ = _partition_scheduled_markets(
+            db, listing.conversation_id, scheduled, confirmed_at=listing.scheduled_confirmed_at,
+        )
+        markets = [str(market) for market in remaining if str(market) in BROWSER_MARKETPLACES]
+        waiting: list[str] = []
+        for market in markets:
+            if market not in unavailable:
+                try:
+                    unavailable[market] = chrome_unavailable_for(market, db=db, allow_cloud=True)
+                except Exception:
+                    unavailable[market] = False
+            if unavailable[market] and market not in waiting:
+                waiting.append(market)
+        if not waiting:
+            continue
+        names = ", ".join(_market_name(market) for market in waiting)
+        items.append({
+            "key": f"scheduled-waiting:{listing.conversation_id}",
+            "kind": "scheduled_waiting",
+            "priority": "high",
+            "title": title or "Untitled listing",
+            "detail": f"Waiting for Chrome to list on {names}. Keep Chrome open with Anteroom Bridge connected.",
+            "action_label": "Open listing",
+            "target": {"view": "listings", "conversation_id": listing.conversation_id},
+            "occurred_at": _iso(listing.scheduled_publish_at),
+            "fingerprint": _fingerprint(
+                _iso(listing.scheduled_publish_at), listing.scheduled_revision_id,
+                tuple(waiting), tuple(listing.scheduled_marketplaces or []),
+            ),
+        })
+    return items
+
+
 def _sale_check_connection_up(db: Session, marketplace: str) -> bool:
     """Whether this marketplace has an active cloud session or Chrome can read its orders."""
     from anteroom.services import cloud_sessions
@@ -1020,6 +1079,11 @@ def _collect_attention_items(
 
     items.extend(_still_listed_items(db, strict=False))
     items.extend(_connection_items(db, now_utc, strict=False))
+    try:
+        with db.begin_nested():
+            items.extend(_scheduled_waiting_items(db, now_utc))
+    except Exception:
+        pass
 
     if preloaded_similar_convs is not None:
         conversations = db.query(
@@ -1481,6 +1545,8 @@ def email_attention_items(
     if "relist_gap" in kinds:
         gaps, _ = _relist_gap_items(db)
         items.extend(gaps)
+    if "scheduled_waiting" in kinds:
+        items.extend(_scheduled_waiting_items(db, clock))
     return [
         item for item in items
         if item["key"] not in snoozed

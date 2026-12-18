@@ -353,6 +353,28 @@ def test_connection_email_deduplicates_until_the_issue_clears(alerts_db, monkeyp
     assert records[1].cleared_at is None
 
 
+def test_scheduled_waiting_email_names_the_waiting_marketplaces_and_clears(alerts_db, monkeypatch):
+    _set_preferences(alerts_db, enabled=True, kinds={"scheduled_waiting": "instant"}, format="plain")
+    incident = {"kind": "scheduled_waiting", "key": "scheduled-waiting:conv-1", "title": "Wool Coat",
+                "detail": "Waiting for Chrome to list on Mercari. Keep Chrome open with Anteroom Bridge connected.",
+                "target": {"view": "listings", "conversation_id": "conv-1"}}
+    rows = [incident]
+    monkeypatch.setattr(worker.home_dashboard, "email_attention_items", lambda *_args, **_kw: rows)
+    calls, _ = _send(alerts_db, [NOW, NOW + timedelta(minutes=3)])
+    assert len(calls) == 1
+    text = calls[0].kwargs["message"].text
+    assert "Scheduled listing waiting for Chrome" in text
+    assert "Mercari" in text and "Wool Coat" in text
+
+    rows.clear()
+    assert _send(alerts_db, [NOW + timedelta(minutes=6)])[0] == []
+    with alerts_db() as db:
+        record = db.scalars(select(SellerEmailDelivery).where(
+            SellerEmailDelivery.kind == "scheduled_waiting",
+        )).one()
+        assert record.cleared_at == NOW + timedelta(minutes=6)
+
+
 def test_digest_follows_local_hour_and_sends_once(alerts_db, monkeypatch):
     _set_preferences(alerts_db, enabled=True, kinds={"daily_digest": "daily", "relist_gap": "daily"},
                      timezone="America/Chicago", digest_hour=8, include_prices=True)

@@ -23,6 +23,7 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
   const [relayed, setRelayed] = useState("");
   const relay = useRef({ relayed: "", missed: 0 });
   const versionRef = useRef<string | undefined>(undefined);
+  const checkRef = useRef<(() => void) | null>(null);
   const apply = useCallback((status: CloudConnection) => {
     setConnection(status);
     if (status.ok && status.state === "connected" && status.extensionVersion) {
@@ -35,7 +36,22 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
   }, []);
   useEffect(() => {
     let active = true;
-    const check = () => { void bridge.status().catch(() => UNAVAILABLE).then(status => { if (active) apply(status); }); };
+    let timer: number | undefined;
+    let misses = 0;
+    const check = () => {
+      window.clearTimeout(timer);
+      void bridge.status().catch(() => UNAVAILABLE).then(status => {
+        if (!active) return;
+        apply(status);
+        if (status.ok && status.state === "connected") misses = 0;
+        else if (status.state === "unavailable") misses = Math.min(misses + 1, 4);
+        // Retry transient failures with capped backoff; recover immediately on focus/online/visibility.
+        const delay = status.ok && status.state === "pending" ? 1500
+          : status.state === "unavailable" ? Math.min(15000, 3000 * 2 ** Math.max(0, misses - 1))
+          : 15000;
+        timer = window.setTimeout(check, delay);
+      });
+    };
     const onMessage = (event: MessageEvent) => {
       const data = event.data as { source?: unknown; version?: unknown; event?: unknown } | null;
       if (event.source === window && event.origin === ORIGIN && data?.source === "anteroom-extension" && data.version === 1 && data.event === "ready") {
@@ -43,27 +59,34 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
         check();
       }
     };
+    const onVisible = () => { if (document.visibilityState === "visible") check(); };
+    checkRef.current = check;
     check();
     window.addEventListener("focus", check);
+    window.addEventListener("online", check);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("message", onMessage);
-    return () => { active = false; window.removeEventListener("focus", check); window.removeEventListener("message", onMessage); };
+    return () => {
+      active = false;
+      if (checkRef.current === check) checkRef.current = null;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("online", check);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("message", onMessage);
+    };
   }, [bridge, apply]);
-  useEffect(() => {
-    let active = true;
-    const interval = window.setInterval(() => {
-      void bridge.status().catch(() => UNAVAILABLE).then(status => { if (active) apply(status); });
-    }, connection?.state === "pending" ? 1500 : 15000);
-    return () => { active = false; window.clearInterval(interval); };
-  }, [bridge, apply, connection?.state]);
   // While this tab is connected, it carries the seller's approved marketplace commands and reads to Chrome.
   useEffect(() => relayed ? startChromeRelay(bridge, relayed.split(","), () => versionRef.current) : undefined, [bridge, relayed]);
   const connect = useCallback(async () => {
     setBusy(true); setAttempted(true);
-    try { apply(await bridge.connect()); } finally { setBusy(false); }
+    try { apply(await bridge.connect()); checkRef.current?.(); } finally { setBusy(false); }
   }, [bridge, apply]);
   const disconnect = useCallback(async () => {
     setBusy(true);
-    try { apply(await bridge.disconnect()); } finally { setBusy(false); }
+    try { apply(await bridge.disconnect()); checkRef.current?.(); } finally { setBusy(false); }
   }, [bridge, apply]);
   const value = useMemo<ChromeBridge>(() => {
     const notice = chromeNotice(connection, attempted);

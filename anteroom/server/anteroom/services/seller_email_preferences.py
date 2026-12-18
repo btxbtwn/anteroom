@@ -16,7 +16,9 @@ from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.models.seller_email import SellerEmailPreference
 from anteroom.services.seller_email_content import EmailAppearance
 
-EmailAlertKind = Literal["item_sold", "still_listed", "expired_session", "relist_gap", "daily_digest", "weekly_review"]
+EmailAlertKind = Literal[
+    "item_sold", "still_listed", "expired_session", "relist_gap", "scheduled_waiting", "daily_digest", "weekly_review",
+]
 EmailAlertMode = Literal["off", "instant", "daily", "weekly"]
 
 

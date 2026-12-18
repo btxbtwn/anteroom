@@ -72,6 +72,20 @@ def test_email_preview_uses_unsaved_appearance(client, signing_keys):  # noqa: F
     assert "3 sales yesterday" in preview["text"]
 
 
+def test_scheduled_waiting_email_kind_can_be_chosen_and_previewed(client, signing_keys):  # noqa: F811
+    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
+    path = "/api/settings/email-alerts/preview"
+    response = client.post(path, headers=headers, json={
+        "preferences": {"format": "plain"}, "example": "scheduled_waiting",
+    })
+    assert response.status_code == 200, response.text
+    assert "Waiting for Chrome" in response.json()["text"]
+    assert "Mercari" in response.json()["text"]
+    assert seller_email_preferences.SellerEmailPreferences.model_validate(
+        {"enabled": True, "kinds": {"scheduled_waiting": "instant"}},
+    ).kinds == {"scheduled_waiting": "instant"}
+
+
 def test_weekly_review_preview_respects_price_content_setting(client, signing_keys):  # noqa: F811
     headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
     path = "/api/settings/email-alerts/preview"
