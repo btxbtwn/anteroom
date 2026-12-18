@@ -1,4 +1,8 @@
 """Seller-scoped buyer messages, incoming offers, replies and sync state."""
+
+# Legacy schema only: the Buyer Inbox feature is retired from the production app.
+# These table definitions stay so the Alembic history and database metadata agree;
+# no service, route or marketplace reader uses them.
 from __future__ import annotations
 
 from datetime import datetime

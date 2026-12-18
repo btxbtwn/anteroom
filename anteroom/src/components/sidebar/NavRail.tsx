@@ -4,7 +4,6 @@ import {
   CalendarClockIcon,
   ChartColumnIcon,
   HomeIcon,
-  InboxIcon,
   MessageCircleIcon,
   PinIcon,
   PinOffIcon,
@@ -118,7 +117,6 @@ export function NavRail({
   onOpenAnalytics,
   onOpenAutomations,
   onOpenAssistant,
-  onOpenInbox,
   onOpenSettings,
 }: {
   activeView: WorkspaceView;
@@ -127,7 +125,6 @@ export function NavRail({
   onOpenAnalytics: () => void;
   onOpenAutomations: () => void;
   onOpenAssistant: () => void;
-  onOpenInbox?: () => void;
   onOpenSettings: () => void;
 }) {
   const runtime = useWorkspaceRuntime();
@@ -206,7 +203,6 @@ export function NavRail({
             expanded={expanded}
             onClick={onOpenInventory}
           />
-          <RailButton page="inbox" label="Buyer inbox" icon={InboxIcon} active={activeView === "inbox"} expanded={expanded} onClick={() => onOpenInbox?.()} />
           <RailButton page="analytics" label="Analytics" icon={ChartColumnIcon} active={activeView === "analytics"} expanded={expanded} onClick={onOpenAnalytics} />
           <RailButton page="automations" label="Automations" icon={CalendarClockIcon} active={activeView === "automations"} expanded={expanded} onClick={onOpenAutomations} />
           <div className="flex-1" />

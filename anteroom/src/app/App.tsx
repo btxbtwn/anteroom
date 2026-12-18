@@ -65,7 +65,7 @@ import type { AttentionTarget } from "../api/home";
 import type { ListingDocument } from "../api/types";
 import { initialOpenListing, openListingReducer, phonePaneOnOpen } from "./openListing";
 import {
-  AnalyticsPage, AssistantPage, AutomationsPage, BuyerInboxPage, HomePage, InventoryTablePage, SettingsPage,
+  AnalyticsPage, AssistantPage, AutomationsPage, HomePage, InventoryTablePage, SettingsPage,
   loadListingEditor, loadChatPanel, pageLoaders, preloadListingCode,
 } from "./pageLoaders";
 import { ListingChatPane, ListingEditorPane, pageLoading, type ListingPaneActions } from "./ListingPanes";
@@ -343,8 +343,6 @@ export function App() {
       ? "Analytics"
       : activeView === "automations"
         ? "Automations"
-      : activeView === "inbox"
-        ? "Buyer inbox"
       : activeView === "assistant"
         ? (assistantThreads.data?.find((thread) => thread.id === assistantThreadId)?.title || "Assistant")
       : activeView === "inventory"
@@ -405,7 +403,7 @@ export function App() {
     closeMobileSidebar();
   }, [closeMobileSidebar]);
 
-  const openPage = (view: "home" | "analytics" | "automations" | "inbox") => {
+  const openPage = (view: "home" | "analytics" | "automations") => {
     if (!runtime.views.has(view)) return;
     if (view === "analytics") setAnalyticsMounted(true);
     setMobilePane(runtime.hosted ? "editor" : "workspace");
@@ -445,7 +443,6 @@ export function App() {
     closeMobileSidebar();
   };
   const openAutomations = () => openPage("automations");
-  const openInbox = () => openPage("inbox");
   const openInventory = () => {
     if (!runtime.views.has("listings")) return;
     setMobilePane(runtime.hosted ? "editor" : "workspace");
@@ -962,7 +959,6 @@ export function App() {
             onOpenAnalytics={openAnalytics}
             onOpenAutomations={openAutomations}
             onOpenAssistant={openAssistant}
-            onOpenInbox={openInbox}
             onOpenSettings={openSettings}
           />
         )}
@@ -1120,10 +1116,6 @@ export function App() {
                 ) : activeView === "analytics" ? null : activeView === "automations" ? (
                   <Suspense fallback={pageLoading}>
                     <AutomationsPage onOpenListing={openListing} />
-                  </Suspense>
-                ) : activeView === "inbox" ? (
-                  <Suspense fallback={pageLoading}>
-                    <BuyerInboxPage onOpenListing={openListing} onOpenConnections={openConnections} />
                   </Suspense>
                 ) : activeView === "assistant" ? (
                   <Suspense fallback={pageLoading}>

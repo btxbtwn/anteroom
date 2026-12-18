@@ -52,8 +52,6 @@ const pushCategories = [
   { value: "pending_approval", label: "Approval waiting" },
   { value: "price_floor_hit", label: "Listing at offer floor" },
   { value: "return_review", label: "Return needs restock" },
-  { value: "buyer_offer", label: "New buyer offer" },
-  { value: "buyer_message", label: "New buyer message" },
 ] as const;
 
 

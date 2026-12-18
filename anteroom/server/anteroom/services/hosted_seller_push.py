@@ -11,7 +11,6 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
-from anteroom.models.buyer_inbox import BuyerInboxMessage, BuyerInboxThread
 from anteroom.models.conversation import Conversation, utcnow
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
@@ -49,13 +48,9 @@ ATTENTION_COPY = {
     "return_review": ("Return needs restock", "Record the return and choose whether to relist."),
 }
 PRICE_FLOOR_COPY = ("Listing at offer floor", "An active listing is priced at or below your saved offer floor.")
-BUYER_COPY = {
-    "buyer_offer": ("New buyer offer", "Open Anteroom to review the offer."),
-    "buyer_message": ("New buyer message", "Open Anteroom to read and reply."),
-}
 ATTENTION_KINDS = frozenset(ATTENTION_COPY)
 CLEARABLE_KINDS = frozenset((*ATTENTION_COPY, "price_floor_hit"))
-SAFE_VIEWS = frozenset(("listings", "automations", "settings", "today", "inbox"))
+SAFE_VIEWS = frozenset(("listings", "automations", "settings", "today"))
 
 
 @dataclass(frozen=True)
@@ -322,54 +317,6 @@ def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[t
     return alerts, active
 
 
-def _buyer_alerts(
-    db: Session, owner: str, kinds: set[str], started_at: datetime, now: datetime,
-) -> list[PushAlert]:
-    if not kinds:
-        return []
-    since = max(started_at, now - timedelta(days=2))
-    delivered = select(SellerPushDelivery.id).where(
-        SellerPushDelivery.user_id == owner,
-        SellerPushDelivery.kind.in_(kinds),
-        SellerPushDelivery.dedup_key == BuyerInboxMessage.id,
-        SellerPushDelivery.cleared_at.is_(None),
-    ).exists()
-    rows = db.execute(select(BuyerInboxMessage, BuyerInboxThread).join(
-        BuyerInboxThread,
-        (BuyerInboxThread.id == BuyerInboxMessage.thread_id)
-        & (BuyerInboxThread.user_id == BuyerInboxMessage.user_id),
-    ).where(
-        BuyerInboxMessage.user_id == owner,
-        BuyerInboxMessage.direction == "buyer",
-        BuyerInboxMessage.unread.is_(True),
-        BuyerInboxMessage.created_at >= since,
-        ~delivered,
-    ).order_by(BuyerInboxMessage.created_at, BuyerInboxMessage.id).limit(50)).all()
-    conversation_ids = {str(thread.conversation_id) for _message, thread in rows if thread.conversation_id}
-    titles = {
-        str(conv_id): (title or "Untitled listing").strip() or "Untitled listing"
-        for conv_id, title in db.execute(select(Conversation.id, Conversation.title).where(
-            Conversation.user_id == owner, Conversation.id.in_(conversation_ids),
-        )).all()
-    } if conversation_ids else {}
-    alerts = []
-    for message, thread in rows:
-        kind = "buyer_offer" if message.kind == "offer" else "buyer_message"
-        if kind not in kinds:
-            continue
-        title = titles.get(str(thread.conversation_id)) if thread.conversation_id else None
-        title = title or (thread.listing_title or "your item").strip() or "your item"
-        copy = BUYER_COPY[kind]
-        alerts.append(PushAlert(
-            kind,
-            message.id,
-            copy[0],
-            f"{title} — {copy[1]}",
-            _target(view="inbox", conversation_id=thread.conversation_id, thread_id=thread.id),
-        ))
-    return alerts
-
-
 def _clear_resolved(
     db: Session, owner: str, active: set[tuple[str, str]], now: datetime,
 ) -> None:
@@ -416,15 +363,12 @@ def _collect(db: Session, owner: str, now: datetime) -> SellerPushCheck | None:
     sales = _sale_alerts(db, owner, now, row.sales_started_at) if (
         "item_sold" in active_modes and row.sales_started_at is not None
     ) else []
-    buyer_alerts = _buyer_alerts(
-        db, owner, active_modes & {"buyer_offer", "buyer_message"}, revision, now,
-    )
     _clear_resolved(db, owner, attention_active | price_active, now)
     db.commit()
     return SellerPushCheck(
         values,
         revision,
-        tuple([*sales, *attention_alerts, *price_alerts, *buyer_alerts]),
+        tuple([*sales, *attention_alerts, *price_alerts]),
     )
 
 

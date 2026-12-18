@@ -32,7 +32,6 @@ const analytics = preloadablePage(() => import("../components/AnalyticsPage").th
 const assistant = preloadablePage(() => import("../components/AssistantPage").then(m => ({ default: m.AssistantPage })));
 const automations = preloadablePage(() => import("../components/AutomationsPage").then(m => ({ default: m.AutomationsPage })));
 const inventory = preloadablePage(() => import("../components/InventoryTablePage").then(m => ({ default: m.InventoryTablePage })));
-const buyerInbox = preloadablePage(() => import("../components/BuyerInboxPage").then(m => ({ default: m.BuyerInboxPage })));
 
 export const pageLoaders = {
   home: home.preload,
@@ -41,7 +40,6 @@ export const pageLoaders = {
   assistant: assistant.preload,
   automations: automations.preload,
   inventory: inventory.preload,
-  inbox: buyerInbox.preload,
 };
 
 export const HomePage = home.Page;
@@ -50,7 +48,6 @@ export const AnalyticsPage = analytics.Page;
 export const AssistantPage = assistant.Page;
 export const AutomationsPage = automations.Page;
 export const InventoryTablePage = inventory.Page;
-export const BuyerInboxPage = buyerInbox.Page;
 
 export function preloadListingCode() {
   void Promise.all([loadListingEditor(), loadChatPanel()]).catch(() => {});

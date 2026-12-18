@@ -45,9 +45,7 @@ SIGNED_APPROVALS = "marketplace.signed_approvals"
 # message to a buyer. ``marketplace.result`` is here because it may resume an
 # interrupted List.
 SIGNED_COMMANDS = frozenset({"marketplace.execute", "marketplace.result",
-                             "marketplace.delete", "marketplace.promote",
-                             "marketplace.buyer_inbox.reply",
-                             "marketplace.buyer_offer_action"})
+                             "marketplace.delete", "marketplace.promote"})
 # The commands whose photos the page reads and relays beside them (src/cloud/chromeRelay.ts).
 PHOTO_COMMANDS = frozenset({"marketplace.execute"})
 # The token is minted when the page takes the command, so this covers loading

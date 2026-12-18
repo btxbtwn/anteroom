@@ -44,17 +44,13 @@ MARKETPLACE_IMPORT = "marketplace.import"
 SALES_HISTORY = "marketplace.sales_history"
 MARKETPLACE_PROMOTIONS = "marketplace.promotions"
 MARKETPLACE_FORM_READ = "marketplace.form.read"
-BUYER_INBOX = "marketplace.buyer_inbox"
-BUYER_OFFER_ACTIONS = "marketplace.buyer_offer_actions"
 # The Bridge version that first declares each capability, and what it lets the web do.
 NEEDS = {MARKETPLACE_ACTIONS: ("0.2.40", "list on this marketplace"),
          MARKETPLACE_SESSIONS: ("0.2.44", "check marketplace sign-in"),
          MARKETPLACE_IMPORT: ("0.2.53", "import your listings"),
          SALES_HISTORY: ("0.2.47", "read marketplace orders"),
          MARKETPLACE_PROMOTIONS: ("0.2.52", "share listings and send offers"),
-         MARKETPLACE_FORM_READ: ("0.2.99", "refresh marketplace form choices"),
-         BUYER_INBOX: ("0.2.129", "read your buyer inbox"),
-         BUYER_OFFER_ACTIONS: ("0.2.130", "accept, decline or counter buyer offers")}
+         MARKETPLACE_FORM_READ: ("0.2.99", "refresh marketplace form choices")}
 
 # Each command, and the capability the Bridge must declare to receive it.
 COMMANDS = {"marketplace.execute": MARKETPLACE_ACTIONS, "marketplace.result": MARKETPLACE_ACTIONS,
@@ -65,8 +61,6 @@ COMMANDS = {"marketplace.execute": MARKETPLACE_ACTIONS, "marketplace.result": MA
             "marketplace.sales_history": SALES_HISTORY,
             "marketplace.promotion_check": MARKETPLACE_PROMOTIONS, "marketplace.promote": MARKETPLACE_PROMOTIONS,
             "marketplace.promotion_result": MARKETPLACE_PROMOTIONS, "marketplace.like_events": MARKETPLACE_PROMOTIONS}
-COMMANDS.update({"marketplace.buyer_inbox": BUYER_INBOX, "marketplace.buyer_inbox.reply": BUYER_INBOX})
-COMMANDS["marketplace.buyer_offer_action"] = BUYER_OFFER_ACTIONS
 # A relayed command's fields (``CloudMarketplaceProtocol.command`` in the Bridge).
 CONTRACT = ("type", "job_id", "message_id", "payload")
 # How long a tab stays connected after it last asked or beat. A background tab's

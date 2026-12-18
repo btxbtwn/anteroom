@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from anteroom.services.marketplace_errors import marketplace_call, report_exception, report_result
+from anteroom.services.marketplace_errors import marketplace_call, report_result
 
 
 @pytest.mark.parametrize("marketplace", ["ebay", "etsy", "poshmark", "mercari", "depop", "sellwild"])
@@ -249,35 +249,6 @@ def test_transient_background_feed_network_failures_avoid_error_alerts(caplog):
         )
     assert [record.levelname for record in caplog.records] == ['INFO', 'WARNING', 'WARNING']
     assert 'depop marketplace.sales_history failed (network): network' in caplog.records[1].getMessage()
-
-
-def test_buyer_inbox_source_failures_avoid_error_alerts(caplog):
-    with caplog.at_level(logging.INFO, logger='anteroom.marketplaces'):
-        report_result('depop', 'marketplace.buyer_inbox', {'ok': False, 'error_code': 'schema_drift'})
-        report_result('mercari', 'marketplace.buyer_inbox', {'ok': False, 'error_code': 'network'})
-        report_result('etsy', 'marketplace.buyer_inbox', {'ok': False, 'error_code': 'challenge'})
-        report_result('depop', 'marketplace.buyer_inbox', {'ok': False, 'error_code': 'unexpected'})
-        report_result('depop', 'marketplace.buyer_inbox',
-                      {'ok': False, 'error_code': 'network', 'statusCode': 500})
-    assert [record.levelname for record in caplog.records] == [
-        'WARNING', 'INFO', 'INFO', 'ERROR', 'ERROR',
-    ]
-
-
-def test_buyer_inbox_background_exception_suppression_is_narrow(caplog):
-    from anteroom.services.ebay_client import EbayFailure
-    from anteroom.services.marketplace_errors import background_operation
-
-    with caplog.at_level(logging.INFO, logger='anteroom.marketplaces'):
-        with background_operation('marketplace.buyer_inbox'):
-            report_exception('ebay', 'EbayClient.request', EbayFailure('signed out', 403))
-            report_exception('etsy', 'marketplace.buyer_inbox', TimeoutError())
-            report_exception('ebay', 'EbayClient.request', EbayFailure('bad details', 400))
-            report_exception('etsy', 'marketplace.buyer_inbox', ValueError('unexpected'))
-        report_exception('ebay', 'EbayClient.request', EbayFailure('signed out', 403))
-    assert [record.levelname for record in caplog.records] == [
-        'INFO', 'INFO', 'ERROR', 'ERROR', 'ERROR',
-    ]
 
 
 @pytest.mark.parametrize('operation,result', [

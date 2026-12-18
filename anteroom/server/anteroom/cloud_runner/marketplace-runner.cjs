@@ -26,7 +26,6 @@ const EXTENSION_SCRIPTS = [
   'marketplace-sessions.js',
   'marketplace-sales.js',
   'marketplace-order-history.js',
-  'marketplace-buyer-inbox.js',
   'marketplace-import.js',
   'direct-check.js',
   'native-forms.js',
@@ -434,14 +433,13 @@ async function executeMarketplaceOperation({
     'marketplace.promote', 'marketplace.promotion_check', 'marketplace.promotion_result',
     'marketplace.sessions', 'marketplace.verify_session', 'marketplace.sales', 'marketplace.sales_history',
     'marketplace.import.page', 'marketplace.import.listing', 'marketplace.like_events', 'marketplace.form',
-    'marketplace.buyer_inbox', 'marketplace.buyer_inbox.reply', 'marketplace.buyer_offer_action'];
+    ];
   if (!allowed.includes(type)) {
     return { result: { ok: false, safe_to_retry: true, error_code: 'rejected', error: 'Unsupported cloud command.' },
       cookies_changed: false, cookies };
   }
   const payload = command?.payload || {};
-  const write = ['marketplace.execute', 'marketplace.delete', 'marketplace.promote',
-    'marketplace.buyer_inbox.reply', 'marketplace.buyer_offer_action'].includes(type);
+  const write = ['marketplace.execute', 'marketplace.delete', 'marketplace.promote'].includes(type);
   const requiresConfirm = write && (type !== 'marketplace.execute' || payload.action !== 'save_draft');
   const refusal = (payload.marketplace && payload.marketplace !== marketplace) || (write && payload.marketplace !== marketplace)
     || (payload.context?.marketplace && payload.context.marketplace !== marketplace)

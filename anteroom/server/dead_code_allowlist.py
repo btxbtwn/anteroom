@@ -27,6 +27,28 @@ delete_password
 from jwt import PyJWKClient
 PyJWKClient.fetch_data
 
+# Alembic's forward-only history and the schema comparison tests keep these legacy
+# Buyer Inbox tables in SQLAlchemy metadata after the feature was retired.
+from anteroom.models.buyer_inbox import (
+    BuyerInboxMessage,
+    BuyerInboxOfferAction,
+    BuyerInboxReply,
+    BuyerInboxSource,
+    BuyerInboxThread,
+    BuyerOfferApproval,
+    BuyerOfferRule,
+    BuyerOfferRuleDecision,
+)
+
+BuyerInboxMessage
+BuyerInboxOfferAction
+BuyerInboxReply
+BuyerInboxSource
+BuyerInboxThread
+BuyerOfferApproval
+BuyerOfferRule
+BuyerOfferRuleDecision
+
 
 # SQLAlchemy's @compiles registry calls these for generated-column DDL.
 sqlite_projection

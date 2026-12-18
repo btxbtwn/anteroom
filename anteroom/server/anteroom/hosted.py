@@ -623,7 +623,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         if app.state.background_worker_enabled:
             from anteroom.database import engine
             from anteroom.services import (
-                background_worker, hosted_automation_scheduler, hosted_buyer_inbox, hosted_job_watchdog,
+                background_worker, hosted_automation_scheduler, hosted_job_watchdog,
                 hosted_offer_scheduler, hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks,
                 hosted_sales_scheduler, hosted_seller_email, hosted_seller_push, plaid_expenses,
                 runtime_invariant_auditor, sourcing_catalog,
@@ -666,20 +666,18 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 # Cloud marketplace sales and promotion schedulers run only on worker/all Machines.
                 (lambda: hosted_sale_checks.serve_cloud(engine), 'anteroom-cloud-sales'),
                 (lambda: hosted_promotion_scheduler.serve_cloud(engine), 'anteroom-cloud-promotions'),
-                (lambda: hosted_buyer_inbox.serve_cloud(engine), 'anteroom-cloud-buyer-inbox'),
                 (lambda: runtime_invariant_auditor.serve(engine), 'anteroom-invariant-auditor'),
                 (lambda: sourcing_catalog.serve(engine), 'anteroom-sourcing-catalog'),
                 (email_job, 'anteroom-seller-email'),
                 (push_job, 'anteroom-seller-push'),
             ])
         if os.environ.get('ANTEROOM_BACKGROUND_WORKER') == '1' and app.state.process_role != 'worker':
-            from anteroom.services import hosted_buyer_inbox, hosted_promotion_scheduler, hosted_sale_checks
+            from anteroom.services import hosted_promotion_scheduler, hosted_sale_checks
             # These act in sellers' Chrome tabs, which connect to the web
             # Machine; only that process knows which tabs are connected.
             starts[process_handoff.CHROME_LEASE] = scheduler_set([
                 (hosted_sale_checks.serve, 'anteroom-chrome-sales'),
                 (hosted_promotion_scheduler.serve, 'anteroom-promotions'),
-                (hosted_buyer_inbox.serve, 'anteroom-buyer-inbox'),
             ])
 
         from anteroom.database import engine as handoff_engine
@@ -821,15 +819,14 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
     app.include_router(mac_ai_router)
     from anteroom.routes.hosted_attachments import router as attachment_router
     app.include_router(attachment_router)
-    from anteroom.routes import analytics, bundles, buyer_inbox, home, mcp, sale_calendar, sales_ledger
+    from anteroom.routes import analytics, bundles, home, mcp, sale_calendar, sales_ledger
     from anteroom.routes import business_expenses, plaid, stock_locations
     # Ahead of the shared routers: these whole-shop reads are kept per seller.
     for snapshot_router in (analytics.hosted_router, home.hosted_router, sales_ledger.hosted_router,
                             business_expenses.hosted_router):
         app.include_router(snapshot_router)
     for shared_router in (analytics.router, home.router, mcp.router, sale_calendar.router, sales_ledger.router,
-                          business_expenses.router, plaid.router, stock_locations.router, bundles.router,
-                          buyer_inbox.router):
+                          business_expenses.router, plaid.router, stock_locations.router, bundles.router):
         app.include_router(shared_router)
     from anteroom.routes.photos import edit_router
     app.include_router(edit_router)
