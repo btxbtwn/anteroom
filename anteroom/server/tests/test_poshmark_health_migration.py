@@ -14,7 +14,7 @@ from anteroom.services import schema_migrations
 
 def test_upgrade_backfills_activity_and_pause_state(engine_at_revision):
     engine = engine_at_revision("b4e7c2a9d1f3")
-    config = schema_migrations.alembic_config(str(engine.url))
+    config = schema_migrations.alembic_config(engine.url.render_as_string(hide_password=False))
     with engine.begin() as connection:
         for conv_id, title in (
             ("c1", "No evidence"), ("c2", "Shared"), ("c3", "Relisted"), ("c4", "Relist log"),
