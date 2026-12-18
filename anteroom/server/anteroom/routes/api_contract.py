@@ -851,7 +851,7 @@ class ListingSheetResponse(ContractModel):
 
 AttentionKind = Literal[
     "still_listed", "expired_session", "sale_check_stale", "failed_job", "unsent_edits", "pending_approval",
-    "relist_gap", "duplicate_listing", "return_review",
+    "relist_gap", "duplicate_listing", "return_review", "scheduled_waiting",
 ]
 
 

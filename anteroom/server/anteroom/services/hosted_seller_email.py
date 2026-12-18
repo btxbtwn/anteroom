@@ -38,11 +38,12 @@ CHECK_INTERVAL = timedelta(minutes=3)
 SETTLE_INTERVAL = timedelta(minutes=5)
 SALE_WINDOW = timedelta(days=2)
 DIGEST_MAX_CARDS = 30
-INCIDENT_KINDS = frozenset(("still_listed", "expired_session", "relist_gap"))
+INCIDENT_KINDS = frozenset(("still_listed", "expired_session", "relist_gap", "scheduled_waiting"))
 ATTENTION_COPY = {
     "still_listed": ("Sold item still listed", "Review this listing to prevent a second sale."),
     "expired_session": ("Marketplace needs to reconnect", "Sign in again in Settings → Connections."),
     "relist_gap": ("Auto-Relist needs attention", "The old listing is down. Review the replacement in Anteroom."),
+    "scheduled_waiting": ("Scheduled listing waiting for Chrome", "Keep Chrome open with Anteroom Bridge connected to publish it."),
 }
 SUMMARY_LABELS = {
     "failed_job": "Listing changes to review",
@@ -54,6 +55,7 @@ SUMMARY_LABELS = {
     "return_review": "Returns to review",
     "automation_run_failed": "Automation runs to review",
     "auto_relist_failed": "Auto-Relist attempts to review",
+    "scheduled_waiting": "Scheduled listings waiting for Chrome",
 }
 MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
@@ -186,8 +188,8 @@ def _open_incidents(
         subject, intro = ATTENTION_COPY[kind]
         target = row["target"]
         # The dashboard's generic error text can include supplier details.
-        # The still-listed sentence itself comes entirely from marketplace names.
-        detail = row["detail"] if kind == "still_listed" else intro
+        # The still-listed and scheduled-waiting sentences come entirely from our own fields.
+        detail = row["detail"] if kind in ("still_listed", "scheduled_waiting") else intro
         if kind == "expired_session" and still_listed_count:
             item_label = "sold item is" if still_listed_count == 1 else "sold items are"
             detail += f" {still_listed_count} {item_label} still listed across marketplaces."

@@ -60,6 +60,9 @@ _EXAMPLES = {
     "relist_gap": ("Depop relist needs attention", "Review the listing in Anteroom.", [
         AlertCard("Vintage denim jacket", "The old listing is down and Depop did not confirm a replacement."),
     ]),
+    "scheduled_waiting": ("Scheduled listing waiting for Chrome", "Keep Chrome open with Anteroom Bridge connected to publish it.", [
+        AlertCard("Vintage denim jacket", "Waiting for Chrome to list on Mercari.", settings_section="connections"),
+    ]),
     "daily_digest": ("Your daily listing summary", "Yesterday’s sales and listings that need attention.", [
         AlertCard("3 sales yesterday", "", prices_and_profit="$126.50 total sale price"),
         AlertCard("Vintage denim jacket", "Still listed on Poshmark after a sale on eBay."),

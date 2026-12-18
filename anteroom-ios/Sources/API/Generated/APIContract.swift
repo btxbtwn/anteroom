@@ -68,7 +68,7 @@ struct AttentionInbox: Codable, Hashable, Sendable {
 /// One Needs Attention alert. Snoozing or resolving it only hides it in Anteroom.
 struct AttentionItem: Codable, Hashable, Sendable {
     var key: String
-    /// One of: still_listed, expired_session, sale_check_stale, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing, return_review.
+    /// One of: still_listed, expired_session, sale_check_stale, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing, return_review, scheduled_waiting.
     var kind: String
     /// One of: high, medium, low.
     var priority: String
@@ -128,7 +128,7 @@ struct AttentionPreferencesInput: Codable, Hashable, Sendable {
 
 struct AttentionPreferencesResult: Codable, Hashable, Sendable {
     var ok: Bool
-    /// One of: still_listed, expired_session, sale_check_stale, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing, return_review.
+    /// One of: still_listed, expired_session, sale_check_stale, failed_job, unsent_edits, pending_approval, relist_gap, duplicate_listing, return_review, scheduled_waiting.
     var hiddenKinds: [String]
     var inbox: AttentionInbox
 
@@ -2626,7 +2626,7 @@ struct SellerEmailPreview: Codable, Hashable, Sendable {
 
 struct SellerEmailPreviewInput: Codable, Hashable, Sendable {
     var preferences: SellerEmailPreferences
-    /// One of: item_sold, still_listed, expired_session, relist_gap, daily_digest, weekly_review.
+    /// One of: item_sold, still_listed, expired_session, relist_gap, scheduled_waiting, daily_digest, weekly_review.
     var example: String = "item_sold"
 }
 

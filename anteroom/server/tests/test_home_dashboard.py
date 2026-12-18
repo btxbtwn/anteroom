@@ -644,6 +644,76 @@ def test_stale_sale_check_alert_appears_and_clears_after_a_successful_check(monk
         assert row.last_success_at is not None
 
 
+def test_scheduled_chrome_wait_appears_after_five_minutes_and_clears_when_it_publishes():
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-scheduled-wait", title="Wool Coat", status="draft")
+        db.add(conv)
+        db.flush()
+        rev = _add_listing(db, conv, {"title": "Wool Coat", "price": 80.0})
+        listing = db.get(Listing, conv.id)
+        listing.ready_to_list = True
+        listing.scheduled_status = "scheduled"
+        listing.scheduled_marketplaces = ["mercari"]
+        listing.scheduled_confirmed_at = now - timedelta(minutes=10)
+        listing.scheduled_publish_at = now - timedelta(minutes=6)
+        listing.scheduled_revision_id = rev
+        db.commit()
+
+    with SessionLocal() as db:
+        items = home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))["needs_attention"]
+    alert = next(item for item in items if item["key"] == "scheduled-waiting:conv-scheduled-wait")
+    assert alert["kind"] == "scheduled_waiting"
+    assert alert["priority"] == "high"
+    assert alert["title"] == "Wool Coat"
+    assert "Mercari" in alert["detail"] and "Chrome" in alert["detail"]
+    assert alert["target"] == {"view": "listings", "conversation_id": "conv-scheduled-wait"}
+
+    # Just due is still inside the grace period; API-only schedules never wait on Chrome.
+    with SessionLocal() as db:
+        row = db.get(Listing, "conv-scheduled-wait")
+        row.scheduled_publish_at = now - timedelta(minutes=4)
+        db.commit()
+        assert not any(item["kind"] == "scheduled_waiting"
+                       for item in home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))["needs_attention"])
+        row.scheduled_publish_at = now - timedelta(minutes=6)
+        row.scheduled_marketplaces = ["ebay"]
+        db.commit()
+        assert not any(item["kind"] == "scheduled_waiting"
+                       for item in home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))["needs_attention"])
+        row.scheduled_marketplaces = ["mercari"]
+        row.scheduled_status = "published"
+        row.ready_to_list = False
+        db.commit()
+        assert not any(item["kind"] == "scheduled_waiting"
+                       for item in home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))["needs_attention"])
+
+
+def test_scheduled_chrome_wait_names_only_marketplaces_not_already_live():
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        conv = Conversation(id="conv-scheduled-mixed", title="Mixed Coat", status="draft")
+        db.add(conv)
+        db.flush()
+        rev = _add_listing(db, conv, {"title": "Mixed Coat", "price": 90.0})
+        listing = db.get(Listing, conv.id)
+        listing.ready_to_list = True
+        listing.scheduled_status = "scheduled"
+        listing.scheduled_marketplaces = ["poshmark", "mercari"]
+        listing.scheduled_confirmed_at = now - timedelta(minutes=10)
+        listing.scheduled_publish_at = now - timedelta(minutes=6)
+        listing.scheduled_revision_id = rev
+        db.add(MarketplaceListing(
+            conversation_id=conv.id, marketplace="poshmark", state="published",
+            listing_id="posh-live", revision_id=rev, listed_at=now - timedelta(hours=1),
+        ))
+        db.commit()
+        items = home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))["needs_attention"]
+    alert = next(item for item in items if item["key"] == "scheduled-waiting:conv-scheduled-mixed")
+    assert "Mercari" in alert["detail"]
+    assert "Poshmark" not in alert["detail"]
+
+
 def test_stale_sale_check_counts_live_items_and_waits_for_the_threshold():
     client = TestClient(app)
     now = datetime.now(UTC).replace(tzinfo=None)

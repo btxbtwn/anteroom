@@ -1,0 +1,1 @@
+- Show a Needs Attention notice and optional email alert when a scheduled listing is still waiting for Chrome, and recover the web relay promptly when the tab comes back online.

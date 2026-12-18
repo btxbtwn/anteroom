@@ -26,6 +26,7 @@ export const ATTENTION_KINDS: readonly AttentionKind[] = [
   "relist_gap",
   "duplicate_listing",
   "return_review",
+  "scheduled_waiting",
 ];
 
 export type HomeSummaryResponse = HomeSummary;
