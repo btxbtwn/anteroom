@@ -1,5 +1,6 @@
 import { expect, test as base, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { isIgnoredPageError } from "./pageErrors";
 
 // A 1x1 white PNG, enough for an upload; the sandbox provider never reads photos.
 const PIXEL = Buffer.from(
@@ -29,13 +30,10 @@ export const test = base.extend<{ phone: boolean; createConversation: (data: { t
   // Any uncaught error in the page fails the test, so a broken screen cannot pass quietly.
   page: async ({ page, baseURL }, use) => {
     const errors: string[] = [];
-    // WebKit logs a same-origin API read cut off by a reload or navigation (polls,
-    // page prefetches) as an access-control failure, even when the app handles it,
-    // and Playwright reports that log as a page error. A same-origin request cannot
-    // fail a real access-control check, so only that message is ignored.
-    const cancelledRead = new RegExp(`/${new URL(baseURL!).host.replace(/\./g, "\\.")}/api/\\S* due to access control checks\\.?$`, "i");
+    // Ignore WebKit's cancelled same-origin reads and benign ResizeObserver
+    // notices, which the app itself also treats as non-errors.
     page.on("pageerror", (error) => {
-      if (cancelledRead.test(error.message)) return;
+      if (isIgnoredPageError(error.message, baseURL)) return;
       errors.push(error.message);
     });
     await use(page);
