@@ -19,6 +19,7 @@ from anteroom.models.automation import (
     ScheduledPublishLog,
 )
 from anteroom.models.conversation import Conversation, Photo
+from anteroom.models.buyer_inbox import BuyerOfferRule
 from anteroom.models.ebay_offer import EbayOfferPolicy, EbayOfferRule
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.mcp_token import McpAccessToken, McpOAuthConnection
@@ -28,6 +29,7 @@ from anteroom.services.listing_persistence import save_revision
 
 AUTOMATION_WRITE_TOOLS = {
     "set_auto_relist_rule",
+    "set_buyer_offer_rule",
     "set_auto_relist_cadence",
     "set_draft_schedule_cadence",
     "unschedule_drafts",
@@ -50,6 +52,7 @@ def _wipe_tables() -> None:
             ScheduledPublishLog,
             PromotionRun,
             PromotionAutomation,
+            BuyerOfferRule,
             EbayOfferRule,
             EbayOfferPolicy,
             Photo,
@@ -259,6 +262,164 @@ def test_auto_relist_rule_and_cadence_partial_updates_and_confirm():
     posh_rule = next(r for r in snap["auto_relist"]["rules"] if r["marketplace"] == "poshmark")
     assert posh_rule["daily_cap"] == 20
     assert posh_rule["price_floor"] == 8.5
+    assert snap["buyer_offer_rules"]["rules"][0]["configured"] is False
+
+
+def test_auto_relist_floor_refresh_and_buyer_offer_rule():
+    client = TestClient(app)
+    hdrs = _make_token(
+        client,
+        name="Refresh Agent",
+        permissions={"listings": "read", "analytics": "none", "attention": "none", "marketplaces": "publish"},
+    )
+
+    # Seed a rule with a price adjustment and floor, then enable floor refresh.
+    data, err = _call(
+        client,
+        "set_auto_relist_rule",
+        {
+            "marketplace": "poshmark",
+            "enabled": True,
+            "min_age_days": 60,
+            "daily_cap": 20,
+            "price_adjust_mode": "percent",
+            "price_adjust_value": 10,
+            "price_floor": 8,
+            "confirm": True,
+        },
+        headers=hdrs,
+    )
+    assert err is None and data is not None
+    assert data["rule"]["refresh_enabled"] is False
+
+    refreshed, err = _call(
+        client,
+        "set_auto_relist_rule",
+        {
+            "marketplace": "poshmark",
+            "refresh_enabled": True,
+            "replace_locked_copy": False,
+            "max_refresh_cycles": 2,
+            "max_regenerations_per_day": 3,
+            "confirm": True,
+        },
+        headers=hdrs,
+    )
+    assert err is None and refreshed is not None
+    assert refreshed["rule"]["refresh_enabled"] is True
+    assert refreshed["rule"]["replace_locked_copy"] is False
+    assert refreshed["rule"]["max_refresh_cycles"] == 2
+    assert refreshed["rule"]["max_regenerations_per_day"] == 3
+    assert refreshed["rule"]["enabled"] is True
+    assert refreshed["rule"]["daily_cap"] == 20
+    assert refreshed["rule"]["price_floor"] == 8.0
+
+    # A partial update keeps the saved refresh settings.
+    data, err = _call(
+        client,
+        "set_auto_relist_rule",
+        {"marketplace": "poshmark", "daily_cap": 25, "confirm": True},
+        headers=hdrs,
+    )
+    assert err is None and data is not None
+    assert data["rule"]["daily_cap"] == 25
+    assert data["rule"]["refresh_enabled"] is True
+    assert data["rule"]["replace_locked_copy"] is False
+    assert data["rule"]["max_refresh_cycles"] == 2
+    assert data["rule"]["max_regenerations_per_day"] == 3
+
+    # Turning Auto-Relist off stops floor refresh with it, matching the web UI.
+    data, err = _call(
+        client,
+        "set_auto_relist_rule",
+        {"marketplace": "poshmark", "enabled": False, "confirm": True},
+        headers=hdrs,
+    )
+    assert err is None and data is not None
+    assert data["rule"]["enabled"] is False
+    assert data["rule"]["refresh_enabled"] is False
+    assert data["rule"]["price_floor"] == 8.0
+
+    # Refresh cannot be enabled without a positive price floor.
+    data, err = _call(
+        client,
+        "set_auto_relist_rule",
+        {"marketplace": "mercari", "enabled": True, "price_adjust_mode": "none", "refresh_enabled": True, "confirm": True},
+        headers=hdrs,
+    )
+    assert data is None and err is not None
+    assert "price adjustment and a positive price floor" in err
+
+    # Save and turn on an incoming buyer offer rule; dollars convert to cents.
+    data, err = _call(
+        client,
+        "set_buyer_offer_rule",
+        {
+            "marketplace": "poshmark",
+            "floor": 8,
+            "counter_band_min": 5,
+            "counter_band_max": 8,
+            "below_band_action": "decline",
+            "enabled": True,
+            "confirm": True,
+        },
+        headers=hdrs,
+    )
+    assert err is None and data is not None
+    assert data["rule"]["enabled"] is True
+    assert data["rule"]["floor_cents"] == 800
+    assert data["rule"]["counter_band_min_cents"] == 500
+    assert data["rule"]["counter_band_max_cents"] == 800
+    assert data["rule"]["below_band_action"] == "decline"
+
+    snap, err = _call(client, "get_automations", {}, headers=hdrs)
+    assert err is None and snap is not None
+    rules = {rule["marketplace"]: rule for rule in snap["buyer_offer_rules"]["rules"]}
+    assert set(rules) == {"ebay", "poshmark", "mercari", "depop"}
+    assert rules["poshmark"]["configured"] is True
+    assert rules["poshmark"]["enabled"] is True
+    assert rules["poshmark"]["floor_cents"] == 800
+
+    # Save paused (enabled=false) works and requires confirm.
+    data, err = _call(
+        client,
+        "set_buyer_offer_rule",
+        {
+            "marketplace": "ebay",
+            "counter_band_min": 5,
+            "counter_band_max": 10,
+            "enabled": False,
+            "confirm": True,
+        },
+        headers=hdrs,
+    )
+    assert err is None and data is not None
+    assert data["rule"]["enabled"] is False
+    assert data["rule"]["floor_cents"] is None
+
+    data, err = _call(
+        client,
+        "set_buyer_offer_rule",
+        {"marketplace": "ebay", "counter_band_min": 5, "counter_band_max": 10, "enabled": True, "confirm": False},
+        headers=hdrs,
+    )
+    assert data is None and err is not None and "confirm=true" in err
+
+    # Invalid marketplaces, bands, floors, and actions are refused.
+    for bad in (
+        {"marketplace": "etsy", "counter_band_min": 5, "counter_band_max": 10},
+        {"marketplace": "ebay", "counter_band_min": 10, "counter_band_max": 5},
+        {"marketplace": "ebay", "floor": 0, "counter_band_min": 5, "counter_band_max": 10},
+        {"marketplace": "ebay", "floor": 8.999, "counter_band_min": 5, "counter_band_max": 10},
+        {"marketplace": "ebay", "counter_band_min": 5, "counter_band_max": 10, "below_band_action": "ignore"},
+    ):
+        data, err = _call(
+            client,
+            "set_buyer_offer_rule",
+            {**bad, "enabled": True, "confirm": True},
+            headers=hdrs,
+        )
+        assert data is None and err is not None
 
 
 def test_draft_schedule_cadence_and_publish_listing_cadence_mode(monkeypatch):
@@ -532,4 +693,3 @@ def test_automation_validation_and_ebay_summary_regressions(monkeypatch):
         headers=hdrs,
     )
     assert data is None and err is not None
-

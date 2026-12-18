@@ -108,8 +108,8 @@ TOOLS: list[dict[str, Any]] = [
         "Get all automation settings",
         "Read the seller's configured automations in one snapshot: Auto-Relist rules and cadence, "
         "Scheduled Draft Publishing cadence, promotion automations (Poshmark sharing, offers to "
-        "likers, bundle offers, follows), eBay auto-offer policy/rules, and post-sale delist / "
-        "auto-adjust quantity settings. Read-only.",
+        "likers, bundle offers, follows), eBay auto-offer policy/rules, incoming buyer offer "
+        "rules, and post-sale delist / auto-adjust quantity settings. Read-only.",
         {
             "timezone": prop("string", "Optional IANA timezone fallback for unconfigured cadences (e.g. America/Chicago)."),
         },
@@ -132,10 +132,34 @@ TOOLS: list[dict[str, Any]] = [
             "price_adjust_value": prop("number", "Positive price drop step (percentage or dollar amount). Required when price_adjust_mode is percent or amount."),
             "price_floor": prop("number", "Minimum price floor in dollars (or null to clear). Protects margin during price drops.", minimum=0),
             "clear_price_floor": prop("boolean", "Set true to clear the saved price floor."),
+            "refresh_enabled": prop("boolean", "Rebuild the listing from sold comps when it reaches its price floor. Requires enabled and a positive price floor."),
+            "replace_locked_copy": prop("boolean", "Allow a floor refresh to replace seller-locked title, description, and tags."),
+            "max_refresh_cycles": prop("integer", "Maximum floor refresh cycles for one item (1–3).", minimum=1, maximum=3),
+            "max_regenerations_per_day": prop("integer", "Maximum floor refreshes prepared per day for this marketplace (1–100).", minimum=1, maximum=100),
             "filters": prop("object", "Optional eligibility filters (min_likes, max_likes, conditions, min_price, max_price, keywords, labels)."),
             "confirm": _CONFIRM_SCHEMA,
         },
         required=["marketplace", "confirm"],
+        annotations=_write_annotations(destructive=True),
+    ),
+    tool_def(
+        "set_buyer_offer_rule",
+        "Configure incoming buyer offer rule",
+        "Save one marketplace's incoming buyer offer rule (ebay, poshmark, mercari, or depop). "
+        "Offers at or above the floor queue an Accept approval, offers inside the counter band "
+        "queue a Counter approval at the floor, and lower offers follow below_band_action. "
+        "Nothing is sent without the seller's approval. Requires confirm=true and Marketplaces "
+        "permission set to Publish, update and delist.",
+        {
+            "marketplace": prop("string", "Marketplace for this offer rule.", enum=["ebay", "poshmark", "mercari", "depop"]),
+            "floor": prop("number", "Shared minimum offer in dollars; omit or null to use each item's saved offer floor."),
+            "counter_band_min": prop("number", "Lowest buyer offer in dollars that queues a Counter approval.", minimum=0.01),
+            "counter_band_max": prop("number", "Highest buyer offer in dollars that queues a Counter approval.", minimum=0.01),
+            "below_band_action": prop("string", "What to do with offers below the counter band.", enum=["decline", "leave_unanswered"]),
+            "enabled": prop("boolean", "Turn this offer rule on or save it paused."),
+            "confirm": _CONFIRM_SCHEMA,
+        },
+        required=["marketplace", "counter_band_min", "counter_band_max", "enabled", "confirm"],
         annotations=_write_annotations(destructive=True),
     ),
     tool_def(
@@ -389,7 +413,7 @@ def _tool_get_draft_schedule(db: Session, args: dict[str, Any], **_kw: Any) -> d
 
 
 def _tool_get_automations(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    from anteroom.services import auto_relist, draft_scheduling, promotion_automations, user_settings
+    from anteroom.services import auto_relist, buyer_inbox, draft_scheduling, promotion_automations, user_settings
 
     tz = _opt_str(args, "timezone")
     return {
@@ -399,6 +423,7 @@ def _tool_get_automations(db: Session, args: dict[str, Any], **_kw: Any) -> dict
         },
         "draft_schedule_cadence": draft_scheduling.get_cadence(db, timezone=tz),
         "promotion_automations": promotion_automations.listing(db),
+        "buyer_offer_rules": buyer_inbox.offer_rules(db),
         "ebay_offers": _ebay_offers_summary(db),
         "sale_detection": {
             "enabled": user_settings.get_sale_detection(),
@@ -429,6 +454,10 @@ def _tool_set_auto_relist_rule(db: Session, args: dict[str, Any], **_kw: Any) ->
         "min_age_days": existing.get("min_age_days", auto_relist.MIN_AGE_DAYS_STANDARD),
         "ebay_recreate_before_gtc_minutes": existing.get("ebay_recreate_before_gtc_minutes"),
         "daily_cap": existing.get("daily_cap", auto_relist.DEFAULT_DAILY_CAP),
+        "refresh_enabled": existing.get("refresh_enabled", False),
+        "replace_locked_copy": existing.get("replace_locked_copy", True),
+        "max_refresh_cycles": existing.get("max_refresh_cycles", 1),
+        "max_regenerations_per_day": existing.get("max_regenerations_per_day", 1),
         "price_adjust_mode": existing.get("price_adjust_mode"),
         "price_adjust_value": existing.get("price_adjust_value"),
         "price_floor": existing.get("price_floor"),
@@ -445,6 +474,14 @@ def _tool_set_auto_relist_rule(db: Session, args: dict[str, Any], **_kw: Any) ->
         body["ebay_recreate_before_gtc_minutes"] = None if val is None else _opt_int(args, "ebay_recreate_before_gtc_minutes")
     if "daily_cap" in args and args["daily_cap"] is not None:
         body["daily_cap"] = _opt_int(args, "daily_cap")
+    if "refresh_enabled" in args and args["refresh_enabled"] is not None:
+        body["refresh_enabled"] = _opt_bool(args, "refresh_enabled")
+    if "replace_locked_copy" in args and args["replace_locked_copy"] is not None:
+        body["replace_locked_copy"] = _opt_bool(args, "replace_locked_copy")
+    if "max_refresh_cycles" in args and args["max_refresh_cycles"] is not None:
+        body["max_refresh_cycles"] = _opt_int(args, "max_refresh_cycles")
+    if "max_regenerations_per_day" in args and args["max_regenerations_per_day"] is not None:
+        body["max_regenerations_per_day"] = _opt_int(args, "max_regenerations_per_day")
     if "price_adjust_mode" in args:
         mode = args["price_adjust_mode"]
         # "" stays accepted from clients still holding the schema from before "none" (#2911).
@@ -467,10 +504,57 @@ def _tool_set_auto_relist_rule(db: Session, args: dict[str, Any], **_kw: Any) ->
             raise ValueError("filters must be an object.")
         body["filters"] = args["filters"] or {}
 
+    if not body["enabled"] and "refresh_enabled" not in args:
+        # Disabling Auto-Relist turns floor refresh off with it, as the web UI does.
+        body["refresh_enabled"] = False
+
     if body["enabled"]:
         subscriptions.require_feature(db, "growth_automations")
 
     saved = auto_relist.save_rule(db, raw_market, body, confirm=True)
+    return {"ok": True, "rule": saved}
+
+
+def _tool_set_buyer_offer_rule(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+    from anteroom.services import buyer_inbox
+    from anteroom.services.ebay_api import money_cents
+
+    _require_confirm(args, "save an incoming buyer offer rule")
+    marketplace = str(args.get("marketplace") or "").strip().lower()
+    if marketplace not in buyer_inbox.OFFER_ACTION_MARKETPLACES:
+        raise ValueError(
+            f"Unknown marketplace: {marketplace or '(blank)'}. Use: {', '.join(buyer_inbox.OFFER_ACTION_MARKETPLACES)}."
+        )
+    floor_raw = args.get("floor")
+    floor = _opt_number(args, "floor") if floor_raw is not None else None
+    if floor is not None and floor <= 0:
+        raise ValueError("floor must be a positive dollar amount.")
+    band_min = _opt_number(args, "counter_band_min")
+    band_max = _opt_number(args, "counter_band_max")
+    if band_min is None or band_max is None:
+        raise ValueError("counter_band_min and counter_band_max are required dollar amounts.")
+    if band_min <= 0 or band_max <= 0:
+        raise ValueError("counter_band_min and counter_band_max must be positive dollar amounts.")
+    if band_min > band_max:
+        raise ValueError("counter_band_min cannot be more than counter_band_max.")
+    below = str(args.get("below_band_action") or "decline").strip().lower()
+    if below not in ("decline", "leave_unanswered"):
+        raise ValueError("below_band_action must be decline or leave_unanswered.")
+    enabled = _opt_bool(args, "enabled")
+    if enabled is None:
+        raise ValueError("enabled is required (true to turn the rule on, false to save it paused).")
+    try:
+        saved = buyer_inbox.save_offer_rule(
+            db, marketplace,
+            floor_cents=money_cents(floor) if floor is not None else None,
+            counter_band_min_cents=money_cents(band_min),
+            counter_band_max_cents=money_cents(band_max),
+            below_band_action=below,
+            enabled=enabled,
+            confirm=True,
+        )
+    except buyer_inbox.OfferRuleError as exc:
+        raise ValueError(str(exc)) from exc
     return {"ok": True, "rule": saved}
 
 
@@ -693,6 +777,7 @@ HANDLERS = {
     "get_draft_schedule": _tool_get_draft_schedule,
     "get_automations": _tool_get_automations,
     "set_auto_relist_rule": _tool_set_auto_relist_rule,
+    "set_buyer_offer_rule": _tool_set_buyer_offer_rule,
     "set_auto_relist_cadence": _tool_set_auto_relist_cadence,
     "set_draft_schedule_cadence": _tool_set_draft_schedule_cadence,
     "unschedule_drafts": _tool_unschedule_drafts,

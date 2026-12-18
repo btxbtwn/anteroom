@@ -1,0 +1,1 @@
+- Let connected agents turn on Auto-Relist floor refresh and set a marketplace's incoming buyer offer rule (shared floor, counter band, and below-band action) from the automation tools.
