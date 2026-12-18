@@ -4,6 +4,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -88,6 +90,110 @@ class RequiredChecksTests(unittest.TestCase):
         block = aggregate.split('    needs:\n', 1)[1].split('    runs-on:', 1)[0]
         actual = set(re.findall(r'^      - ([a-z-]+)$', block, re.MULTILINE))
         self.assertEqual(actual, set(needs()))
+
+    def _wait_script(self, workflow=None):
+        if workflow is None:
+            workflow = SCRIPT.parents[1] / 'workflows' / 'ci.yml'
+        lines = workflow.read_text().splitlines()
+        try:
+            start = lines.index('  WAIT_FOR_GITHUB: |') + 1
+        except ValueError as error:
+            raise AssertionError(f'{workflow.name} must define WAIT_FOR_GITHUB before any checkout') from error
+        script = []
+        for line in lines[start:]:
+            if not line:
+                break
+            if not line.startswith('    '):
+                break
+            script.append(line[4:])
+        return textwrap.dedent('\n'.join(script))
+
+    def test_every_workflow_checkout_waits_for_bounded_github_connectivity(self):
+        for relative, expected in (('workflows/ci.yml', 13), ('workflows/dependency-audit.yml', 1)):
+            with self.subTest(workflow=relative):
+                workflow = SCRIPT.parents[1] / relative
+                lines = workflow.read_text().splitlines()
+                checkouts = [
+                    index for index, line in enumerate(lines)
+                    if line.strip().startswith('- uses: actions/checkout@')
+                ]
+                self.assertEqual(len(checkouts), expected)
+                for index in checkouts:
+                    preceding = [line.strip() for line in lines[max(0, index - 4):index]]
+                    self.assertIn('- name: Wait for GitHub connectivity', preceding)
+                    self.assertIn('working-directory: ${{ github.workspace }}', preceding)
+                    self.assertIn('run: bash -e -c "$WAIT_FOR_GITHUB"', preceding)
+                script = self._wait_script(workflow)
+                self.assertIn('seq 1 20', script)
+                self.assertIn('timeout 15 git ls-remote --exit-code', script)
+                self.assertIn('sleep "$delay"', script)
+
+    def _run_wait_script(self, script, *, fails):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            state = root / 'attempts'
+            sleeps = root / 'sleeps'
+            args = root / 'args'
+            git = bin_dir / 'git'
+            git.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''\
+                import os, pathlib, sys
+                pathlib.Path(os.environ["STUB_ARGS"]).write_text("\\n".join(sys.argv[1:]))
+                state = pathlib.Path(os.environ["STUB_STATE"])
+                attempt = int(state.read_text()) if state.exists() else 0
+                state.write_text(str(attempt + 1))
+                sys.exit(0 if attempt >= int(os.environ["GIT_FAILS"]) else 128)
+            '''))
+            git.chmod(0o755)
+            sleep = bin_dir / 'sleep'
+            sleep.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$STUB_SLEEPS"\n')
+            sleep.chmod(0o755)
+            timeout = bin_dir / 'timeout'
+            timeout.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+            timeout.chmod(0o755)
+            result = subprocess.run(
+                ['bash', '-e', '-c', script],
+                env={
+                    **os.environ,
+                    'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}',
+                    'GITHUB_REPOSITORY': 'owner/repo',
+                    'STUB_STATE': str(state),
+                    'STUB_SLEEPS': str(sleeps),
+                    'STUB_ARGS': str(args),
+                    'GIT_FAILS': str(fails),
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return {
+                'returncode': result.returncode,
+                'stdout': result.stdout,
+                'stderr': result.stderr,
+                'attempts': int(state.read_text()) if state.exists() else 0,
+                'sleeps': sleeps.read_text().splitlines() if sleeps.exists() else [],
+                'args': args.read_text().splitlines() if args.exists() else [],
+            }
+
+    def test_wait_for_github_script_retries_window_and_fails_closed(self):
+        script = self._wait_script()
+        recovered = self._run_wait_script(script, fails=2)
+        self.assertEqual(recovered['returncode'], 0, recovered['stderr'])
+        self.assertEqual(recovered['attempts'], 3)
+        self.assertEqual(recovered['sleeps'], ['5', '10'])
+        self.assertEqual(recovered['args'][:2], ['ls-remote', '--exit-code'])
+        self.assertIn('https://github.com/owner/repo.git', recovered['args'])
+        self.assertIn('HEAD', recovered['args'])
+
+        exhausted = self._run_wait_script(script, fails=99)
+        self.assertEqual(exhausted['returncode'], 1)
+        self.assertEqual(exhausted['attempts'], 20)
+        self.assertEqual(len(exhausted['sleeps']), 19)
+        self.assertEqual(exhausted['sleeps'][:4], ['5', '10', '20', '40'])
+        self.assertTrue(all(delay == '60' for delay in exhausted['sleeps'][4:]))
+        self.assertIn('retrying in 60s', exhausted['stdout'])
+        self.assertIn('remained unreachable after 20 attempts', exhausted['stderr'])
 
 
 if __name__ == '__main__':
