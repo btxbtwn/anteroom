@@ -1,5 +1,6 @@
 """Bulk listing and a saved listing read measurements from photos on the hosted API."""
 import io
+import threading
 
 from PIL import Image
 
@@ -89,6 +90,47 @@ def test_a_saved_listing_is_read_from_its_own_photos_in_order(cloud, signing_key
     assert read_bytes == list(stored.values())
 
 
+def test_saved_listing_photo_downloads_run_concurrently(cloud, signing_keys, monkeypatch):  # noqa: F811
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    stored = {}
+    barrier = threading.Barrier(2)
+    concurrent = []
+
+    def storage(method, key, token, data=None, **_kw):
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
+            stored[key] = data
+            return b''
+        if method == 'GET' and key in stored:
+            concurrent.append(threading.current_thread().ident)
+            barrier.wait(timeout=5)
+            return stored[key]
+        return b''
+
+    class Provider:
+        async def vision_chat(self, messages):
+            yield ''
+
+    seen: list[bytes] = []
+
+    async def read(_provider, paths, garment, *, conversation_id=None):
+        seen.extend(path.read_bytes() for path in paths)
+        return {'photos_read': len(paths), 'measurements': {'waist': {'status': 'accepted', 'value': 16, 'reads': [16, 16]}}}
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    photos = [_photo(), _photo()]
+    for data in photos:
+        assert client.post(f'/api/drafts/{identity}/photos', headers=alice, content=data).status_code == 201
+    monkeypatch.setattr('anteroom.routes.measurements.get_photo_provider', Provider)
+    monkeypatch.setattr('anteroom.routes.measurements.measure_read.read_measurements', read)
+    answer = client.post(f'/api/conversations/{identity}/measurements/read', headers=alice, json={'garment': 'pants'})
+    assert answer.status_code == 200, answer.text
+    assert len(concurrent) == 2 and len(set(concurrent)) == 2
+    assert len(stored) == 2
+    assert seen == list(stored.values())
+
+
 def test_a_saved_listing_reads_its_size_tag_from_its_own_photos_in_order(cloud, signing_keys, monkeypatch):  # noqa: F811
     client, _engine = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
@@ -163,3 +205,31 @@ def test_managed_ai_routes_measurements_to_measurement_model_and_size_tags_to_de
         'measurement': DEFAULT_MANAGED_MEASUREMENT_MODEL,
         'size_tag': DEFAULT_MANAGED_MODEL,
     }
+
+
+def test_saved_listing_storage_failure_keeps_its_503_error(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
+    stored = {}
+
+    def storage(method, key, token, data=None, **_kw):
+        if method == 'POST' and '.t' not in key.rsplit('/', 1)[-1]:
+            stored[key] = data
+            return b''
+        if method == 'GET':
+            raise HTTPException(503, 'Photo storage is temporarily unavailable')
+        return b''
+
+    class Provider:
+        async def vision_chat(self, messages):
+            yield ''
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    assert client.post(f'/api/drafts/{identity}/photos', headers=alice, content=_photo()).status_code == 201
+    monkeypatch.setattr('anteroom.routes.measurements.get_photo_provider', Provider)
+    response = client.post(f'/api/conversations/{identity}/measurements/read', headers=alice, json={'garment': 'pants'})
+    assert response.status_code == 503
+    assert response.json() == {'detail': 'Photo storage is temporarily unavailable'}

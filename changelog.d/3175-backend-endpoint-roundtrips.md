@@ -1,0 +1,1 @@
+- Speed up hosted measurements and size-tag reads from saved photos, the API inventory summary, price-drop previews on hosted shops, and hosted open-tab checks.

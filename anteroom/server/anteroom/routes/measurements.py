@@ -208,12 +208,26 @@ def _saved_size_tag_inputs(db: Session, conv_id: str) -> tuple[object, list[str]
 
 
 async def _download_hosted_photos(workdir: str, keys: list[str], token: str, owner: str) -> list[Path]:
-    paths = []
-    for index, key in enumerate(keys):
-        path = Path(workdir) / f"{index:02d}.jpg"
-        path.write_bytes(await asyncio.to_thread(hosted_photos.storage_call, "GET", key, token, owner=owner))
-        paths.append(path)
-    return paths
+    """Download independent Storage objects concurrently, preserving photo order."""
+    semaphore = asyncio.Semaphore(4)
+
+    async def download(index: int, key: str) -> Path:
+        async with semaphore:
+            data = await asyncio.to_thread(hosted_photos.storage_call, "GET", key, token, owner=owner)
+            path = Path(workdir) / f"{index:02d}.jpg"
+            await asyncio.to_thread(path.write_bytes, data)
+            return path
+
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(download(index, key)) for index, key in enumerate(keys)]
+    except BaseExceptionGroup as group:
+        # Keep FastAPI's original HTTPException (403/503/timeout) instead of an ExceptionGroup 500.
+        first: BaseException = group
+        while isinstance(first, BaseExceptionGroup):
+            first = first.exceptions[0]
+        raise first from None
+    return [task.result() for task in tasks]
 
 
 @hosted_router.post("/api/conversations/{conv_id}/measurements/read")

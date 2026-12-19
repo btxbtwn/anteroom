@@ -421,6 +421,53 @@ class CollectOutcomesCostTest(unittest.TestCase):
             _again, queries = self._count_selects(lambda: collect_outcomes(bob))
         self.assertGreater(queries, 0)
 
+    def test_hosted_seller_fingerprint_uses_the_change_feed(self):
+        from unittest.mock import MagicMock, patch
+
+        from anteroom.services.hosted_database import SellerDatabaseSession
+
+        class Clean:
+            def scalar(self):
+                return True
+
+        db = MagicMock(spec=SellerDatabaseSession)
+        db.user_id = "alice"
+        db.autoflush = False
+        db.execute = MagicMock(return_value=Clean())
+        changes = (("listings", "2026-12-01T00:00:00"),)
+        with patch("anteroom.services.hosted_read_snapshots.seller_changes", return_value=(changes, ())) as feed:
+            fingerprint = sell_through._evidence_fingerprint(db)
+        assert fingerprint == ("feed", "alice", changes)
+        topics = feed.call_args.args[1]
+        assert topics == ("listings", "sales")
+        assert "seller_changes" not in str(db.execute.call_args_list)
+
+    def test_hosted_uncommitted_changes_bypass_the_outcome_cache(self):
+        from unittest.mock import MagicMock, patch
+
+        from anteroom.services.hosted_database import SellerDatabaseSession
+
+        class Dirty:
+            def scalar(self):
+                return False
+
+        db = MagicMock(spec=SellerDatabaseSession)
+        db.user_id = "alice"
+        db.autoflush = False
+        db.execute = MagicMock(return_value=Dirty())
+        assert sell_through._evidence_fingerprint(db) is None
+
+        sell_through._outcome_cache.clear()
+        sell_through._outcome_cache[("seller-key",)] = (("stale",), ["old outcome"])
+        with (
+            patch.object(sell_through, "_cache_key", return_value=("seller-key",)),
+            patch.object(sell_through, "_evidence_fingerprint", return_value=None),
+            patch("anteroom.services.inventory_analytics.load_rows", return_value=[]),
+            patch("anteroom.services.vendoo_sales_archive.ensure_archived"),
+        ):
+            assert collect_outcomes(db) == []
+        sell_through._outcome_cache.clear()
+
     def test_more_sold_items_than_one_id_batch(self):
         for index in range(5):
             self._sold_conversation(price=50 + index)

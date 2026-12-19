@@ -176,6 +176,29 @@ def test_busy_membership_changes_the_version_but_lease_renewals_do_not(cloud, si
     assert snapshots._version(owner, 'inventory') == idle
 
 
+def test_version_check_uses_one_statement(cloud, signing_keys):  # noqa: F811
+    from sqlalchemy import event
+
+    from anteroom.services.hosted_context import for_seller
+
+    _client, engine = cloud
+    owner = for_seller(USER_ID)
+    snapshots._version(owner, 'inventory')
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        if 'seller_changes' in statement or 'background_tasks' in statement:
+            statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        snapshots._version(owner, 'inventory')
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    assert len(statements) == 1, statements
+    assert 'seller_changes' in statements[0] and 'background_tasks' in statements[0]
+
+
 def test_inventory_read_keeps_a_draft_busy_on_another_process(cloud, signing_keys):  # noqa: F811
     from datetime import UTC, datetime, timedelta
     from sqlalchemy.orm import Session
