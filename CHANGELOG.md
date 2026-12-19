@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1630 — 2026-12-19
+
+- Load the hosted workspace, sign-in, landing and connector pages on demand, lazy-load the liquid-glass engine and Settings terminal/description-builder chunks, and stop idle preloading editor/chat code so signed-out and first-paint downloads stay light while sidebar pages still open instantly.
+
 ## 0.1.1629 — 2026-12-19
 
 - Speed up shop snapshots and inventory lists by reading only each listing's latest photo-analysis size and only Auto-Relist floor history for currently live listings.
