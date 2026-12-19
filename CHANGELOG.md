@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1631 — 2026-12-19
+
+- Poll marketplace sign-in status less often with backoff, and resolve each relay poll in one Directory request without expiry alarm work.
+
 ## 0.1.1630 — 2026-12-19
 
 - Load the hosted workspace, sign-in, landing and connector pages on demand, lazy-load the liquid-glass engine and Settings terminal/description-builder chunks, and stop idle preloading editor/chat code so signed-out and first-paint downloads stay light while sidebar pages still open instantly.
