@@ -15,7 +15,7 @@ import {
   labelFilterState,
   labelOptions,
   marketplaceCounts,
-  marketplaceOptions,
+  marketplaceOptionSets,
   missingSkuCount,
   needsActionCount,
   notListedCount,
@@ -89,14 +89,16 @@ export const InventoryTableFilters = memo(function InventoryTableFilters({
   const chosen = tableFilterCount(filters);
   const menuData = useMemo(() => {
     if (!open) return null;
-    const notListedMarkets = marketplaceOptions(allListings, preferredMarketplaces, true);
+    const marketSets = marketplaceOptionSets(allListings, preferredMarketplaces);
+    const notListedMarkets = marketSets.missing;
+    const listedMarketCounts = marketplaceCounts(listings);
     return {
       labels: labelOptions(listings),
       counts: labelCounts(listings),
-      listedMarkets: marketplaceOptions(allListings, preferredMarketplaces, false),
+      listedMarkets: marketSets.listed,
       notListedMarkets,
-      listedMarketCounts: marketplaceCounts(listings),
-      notListedMarketCounts: notListedOnCounts(listings, notListedMarkets),
+      listedMarketCounts,
+      notListedMarketCounts: notListedOnCounts(listings, notListedMarkets, listedMarketCounts),
       favorites: favoriteCount(listings),
       flaggedForEdit: flaggedForEditCount(listings),
       notListed: notListedCount(listings),

@@ -21,7 +21,9 @@ vi.mock("./sidebar/VirtualListingList", () => ({ VirtualListingList: ({ rows, ch
 vi.mock("./ListingFilters", () => ({ ListingFilters: (p: ComponentProps<typeof ListingFilters>) => <div>
   {(["draft", "active", "sold"] as const).map(status => <button key={status} onClick={() => p.onChange({ ...p.filters, status })}>{status}:{p.counts?.[status] || 0}</button>)}
   <button type="button" onClick={() => p.onChange({ ...p.filters, favorites: true, notListedMarketplaces: ["mercari"] })}>apply-filters</button>
-  <output data-status={p.filters.status} data-favorites={String(p.filters.favorites)} data-sort={p.filters.sort}>{p.filters.status} labels:{p.labelCounts?.test || 0}</output>
+  <button type="button" onClick={() => p.onOpenChange?.(true)}>open-filters</button>
+  <button type="button" onClick={() => p.onOpenChange?.(false)}>close-filters</button>
+  <output data-status={p.filters.status} data-favorites={String(p.filters.favorites)} data-sort={p.filters.sort} data-labels={Object.keys(p.labelCounts || {}).length} data-label-options={(p.labels || []).join(",")}>{p.filters.status} labels:{p.labelCounts?.test || 0}</output>
 </div> }));
 const noop = () => {};
 const container = document.createElement("div");
@@ -73,9 +75,14 @@ async function pick(status: string) {
   const button = [...container.querySelectorAll("button")].find(b => b.textContent?.startsWith(`${status}:`))!;
   await act(() => button.click());
 }
+async function openFilters() {
+  const button = [...container.querySelectorAll("button")].find(b => b.textContent === "open-filters")!;
+  await act(() => button.click());
+}
 const draft = { id: "one", title: "Test listing", status: "draft", vendoo_labels: ["test"] };
 it("follows the same listing again after it closes", async () => {
   await render({ conversations: [draft] });
+  await openFilters();
   await render({ conversations: [draft], selectedConvId: null });
   await pick("active");
   await render({ conversations: [draft] });
@@ -83,6 +90,7 @@ it("follows the same listing again after it closes", async () => {
 });
 it("keeps counts, facets and nonempty state with a retained row", async () => {
   await render({ conversations: [draft] });
+  await openFilters();
   await render({ conversations: [{ ...draft, status: "active" }] });
   expect(container.textContent).toContain("draft:1active:0sold:0");
   expect(container.querySelector("output")?.textContent).toBe("draft labels:1");
@@ -91,6 +99,35 @@ it("keeps counts, facets and nonempty state with a retained row", async () => {
   await pick("active");
   expect(container.textContent).toContain("draft:0active:1sold:0");
 });
+it("computes facet counts only while the filter menu is open and the sidebar is visible", async () => {
+  await render({ conversations: [draft] });
+  expect(container.querySelector("output")?.dataset.labels).toBe("0");
+  await openFilters();
+  expect(container.querySelector("output")?.textContent).toBe("draft labels:1");
+  await render({ conversations: [draft], hidden: true });
+  expect(container.querySelector("output")?.dataset.labels).toBe("0");
+  await render({ conversations: [draft], hidden: false });
+  expect(container.querySelector("output")?.textContent).toBe("draft labels:1");
+  const close = [...container.querySelectorAll("button")].find(b => b.textContent === "close-filters")!;
+  await act(() => close.click());
+  expect(container.querySelector("output")?.dataset.labels).toBe("0");
+});
+
+it("counts labels on the current tab while keeping all label options during search", async () => {
+  const activeLabeled = { id: "one", title: "Blue shirt", status: "active", vendoo_labels: ["summer"] };
+  const activeUnlabeled = { id: "two", title: "Red shirt", status: "active", vendoo_labels: [] };
+  const draftLabeled = { id: "three", title: "Draft shirt", status: "draft", vendoo_labels: ["summer"] };
+  await render({ conversations: [activeLabeled, activeUnlabeled, draftLabeled], selectedConvId: null });
+  await pick("active");
+  await openFilters();
+  const output = () => container.querySelector("output")!;
+  expect(output().textContent).toBe("active labels:0");
+  expect(output().dataset.labelOptions).toBe("summer");
+  await act(async () => setListingSearch("red"));
+  expect(output().dataset.labelOptions).toBe("summer");
+  expect(output().textContent).toBe("active labels:0");
+});
+
 it("never renders Suggestions or queries /api/suggestions", async () => {
   await act(() => root.render(
     <WorkspaceRuntimeProvider value={desktopRuntime}>

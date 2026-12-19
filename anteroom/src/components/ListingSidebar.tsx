@@ -1,5 +1,5 @@
 import { useWorkspaceRuntime } from "../app/runtime";
-import { useCallback, useDeferredValue, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { useMobileLayout } from "../lib/useMobileLayout";
@@ -18,7 +18,7 @@ import {
   inStatusTab,
   matchesSearch,
   marketplaceCounts,
-  marketplaceOptions,
+  marketplaceOptionSets,
   favoriteCount,
   flaggedForEditCount,
   needsActionCount,
@@ -115,6 +115,7 @@ export function ListingSidebar({
   const { filters, followed } = useSidebarFilters();
   const settingsMode = activeView === "settings";
   const phone = useMobileLayout();
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const { data: uiPrefs } = useQuery({
     queryKey: ["settings-ui"],
@@ -152,6 +153,7 @@ export function ListingSidebar({
   );
   const eligibleIds = listingEligibleIds;
   const sidebarVisible = !hidden && mobileOpen !== false;
+  const facetsActive = filtersOpen && sidebarVisible && !settingsMode;
   const selection = useListingSelection({
     eligibleIds,
     listingsById,
@@ -181,46 +183,60 @@ export function ListingSidebar({
   );
   const counts = useMemo(() => statusCounts(searched, Boolean(needle), openListingId, keptOpenId ? filters.status : undefined),
     [searched, needle, openListingId, keptOpenId, filters.status]);
-  // Each filter row carries how many listings it would keep, counted over the
-  // status tab in front of the reader rather than the whole inventory.
+  // The filter menu's option lists and counts are only needed while it is
+  // open and visible; a closed or hidden sidebar pays none of these passes.
   const facetSource = useMemo(
-    () => searched.filter((listing) => listing.id === keptOpenId || inStatusTab(listing, filters.status)),
-    [searched, filters.status, keptOpenId],
+    () => (facetsActive ? searched.filter((listing) => listing.id === keptOpenId || inStatusTab(listing, filters.status)) : []),
+    [facetsActive, searched, filters.status, keptOpenId],
   );
-  const filterMarketplaces = useMemo(
-    () => marketplaceOptions(conversations || [], marketplaceSettings?.selected || [], false),
-    [conversations, marketplaceSettings],
+  const marketplaceSets = useMemo(
+    () => (facetsActive
+      ? marketplaceOptionSets(conversations || [], marketplaceSettings?.selected || [])
+      : { listed: [], missing: [] }),
+    [facetsActive, conversations, marketplaceSettings],
   );
-  const filterNotListedMarketplaces = useMemo(
-    () => marketplaceOptions(conversations || [], marketplaceSettings?.selected || [], true),
-    [conversations, marketplaceSettings],
-  );
+  const filterMarketplaces = marketplaceSets.listed;
+  const filterNotListedMarketplaces = marketplaceSets.missing;
   const filterMarketplaceCounts = useMemo(
-    () => marketplaceCounts(facetSource),
-    [facetSource],
+    () => (facetsActive ? marketplaceCounts(facetSource) : {}),
+    [facetsActive, facetSource],
   );
   const filterNotListedMarketplaceCounts = useMemo(
-    () => notListedOnCounts(facetSource, filterNotListedMarketplaces),
-    [facetSource, filterNotListedMarketplaces],
+    () => (facetsActive ? notListedOnCounts(facetSource, filterNotListedMarketplaces, filterMarketplaceCounts) : {}),
+    [facetsActive, facetSource, filterNotListedMarketplaces, filterMarketplaceCounts],
   );
-  const filterLabelCounts = useMemo(() => labelCounts(facetSource), [facetSource]);
-  const filterNotListedCount = useMemo(() => notListedCount(facetSource), [facetSource]);
-  const filterNeedsActionCount = useMemo(() => needsActionCount(facetSource), [facetSource]);
+  // Label options still cover the whole inventory (so a search does not hide
+  // labels), while each option's count follows the current tab/search source.
+  const labels = useMemo(
+    () => (facetsActive ? labelOptions(conversations || []) : []),
+    [facetsActive, conversations],
+  );
+  const filterLabelCounts = useMemo(
+    () => (facetsActive ? labelCounts(facetSource) : {}),
+    [facetsActive, facetSource],
+  );
+  const filterNotListedCount = useMemo(() => (facetsActive ? notListedCount(facetSource) : 0), [facetsActive, facetSource]);
+  const filterNeedsActionCount = useMemo(() => (facetsActive ? needsActionCount(facetSource) : 0), [facetsActive, facetSource]);
   const staleThreshold = uiPrefs?.stale_listing_days;
-  const filterStaleCounts = useMemo(() => staleCounts(facetSource, undefined, staleThreshold), [facetSource, staleThreshold]);
-  const filterFavoriteCount = useMemo(() => favoriteCount(facetSource), [facetSource]);
-  const filterFlaggedCount = useMemo(() => flaggedForEditCount(facetSource), [facetSource]);
-  const filterUnsentCount = useMemo(() => unsentCount(facetSource), [facetSource]);
-  const filterMissingSaleCount = useMemo(() => missingSaleCount(facetSource), [facetSource]);
-  const filterInactiveCount = useMemo(() => inactiveCount(facetSource), [facetSource]);
+  const filterStaleCounts = useMemo(
+    () => (facetsActive ? staleCounts(facetSource, undefined, staleThreshold) : {}),
+    [facetsActive, facetSource, staleThreshold],
+  );
+  const filterFavoriteCount = useMemo(() => (facetsActive ? favoriteCount(facetSource) : 0), [facetsActive, facetSource]);
+  const filterFlaggedCount = useMemo(() => (facetsActive ? flaggedForEditCount(facetSource) : 0), [facetsActive, facetSource]);
+  const filterUnsentCount = useMemo(() => (facetsActive ? unsentCount(facetSource) : 0), [facetsActive, facetSource]);
+  const filterMissingSaleCount = useMemo(() => (facetsActive ? missingSaleCount(facetSource) : 0), [facetsActive, facetSource]);
+  const filterInactiveCount = useMemo(() => (facetsActive ? inactiveCount(facetSource) : 0), [facetsActive, facetSource]);
   const { data: pricingRules } = useQuery({ queryKey: ["settings-pricing-rules"], queryFn: api.settings.pricingRules });
   const { data: listingWarnings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings });
   const filterPriceDriftCount = useMemo(
-    () => (pricingRules?.enabled ? priceDriftCount(facetSource) : undefined), [facetSource, pricingRules?.enabled]);
-  const filterAtPriceFloorCount = useMemo(() => atPriceFloorCount(facetSource), [facetSource]);
+    () => (facetsActive && pricingRules?.enabled ? priceDriftCount(facetSource) : undefined), [facetsActive, facetSource, pricingRules?.enabled]);
+  const filterAtPriceFloorCount = useMemo(
+    () => (facetsActive ? atPriceFloorCount(facetSource) : 0), [facetsActive, facetSource]);
   const filterMissingSkuCount = useMemo(
-    () => (listingWarnings?.missing_sku ? missingSkuCount(facetSource) : undefined), [facetSource, listingWarnings?.missing_sku]);
-  const labels = useMemo(() => labelOptions(conversations || []), [conversations]);
+    () => (facetsActive && listingWarnings?.missing_sku ? missingSkuCount(facetSource) : undefined),
+    [facetsActive, facetSource, listingWarnings?.missing_sku],
+  );
   const settingsSearch = useSettingsSearch(settingsMode, onSettingsSearchResult, sidebarVisible);
   const {
     settingsSearchRef,
@@ -423,6 +439,7 @@ export function ListingSidebar({
             missingSkuCount={filterMissingSkuCount}
             staleCounts={filterStaleCounts}
             onChange={handleFiltersChange}
+            onOpenChange={setFiltersOpen}
           />
 
           <VirtualListingList rows={shownListings} selectedId={openListingId}
