@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1623 — 2026-12-19
+
+- Keep hosted Needs Attention and the iPhone attention badge fast by caching the inbox like Today, and keep the "waiting for Chrome" alert cheap when many drafts are due.
+
 ## 0.1.1622 — 2026-12-19
 
 - Keep inventory sorting, sidebar filters and search responsive on large shops.
