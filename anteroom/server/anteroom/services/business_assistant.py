@@ -1214,17 +1214,29 @@ def _records(
 
 def _photo_sizes(db: Session) -> dict[str, str]:
     """The size each listing's latest photo analysis read, with where it read it."""
+    from sqlalchemy import func, select
+
     from anteroom.models.conversation import Message
     from anteroom.services.size_audit import photo_size
 
-    sizes = {}
-    analyses = (
-        db.query(Message.conversation_id, Message.text)
-        .filter(Message.role == "system", Message.text.like("Photo analysis%"))
-        .order_by(Message.created_at, Message.id)
-        .all()
+    ranked = (
+        select(
+            Message.conversation_id,
+            Message.text,
+            func.row_number().over(
+                partition_by=Message.conversation_id,
+                order_by=(Message.created_at.desc(), Message.id.desc()),
+            ).label("rn"),
+        )
+        .where(
+            Message.role == "system",
+            Message.text.like("Photo analysis%"),
+            func.lower(Message.text).like("%- size:%"),
+        )
+        .subquery()
     )
-    for conv_id, text in analyses:
+    sizes = {}
+    for conv_id, text in db.execute(select(ranked.c.conversation_id, ranked.c.text).where(ranked.c.rn == 1)):
         size = photo_size(text)
         if size:
             sizes[conv_id] = size

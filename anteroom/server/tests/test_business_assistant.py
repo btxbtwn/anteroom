@@ -2079,3 +2079,44 @@ def test_hosted_answer_settlement_waits_for_inflight_first_text(monkeypatch, app
     asyncio.run(exercise())
     assert settled.is_set() is not append_fails
     assert sum("Hello" in frame for frame in stored) == (0 if append_fails else 1)
+
+
+def test_photo_sizes_reads_only_each_listings_latest_analysis(workspace, monkeypatch):
+    from sqlalchemy import event
+
+    from anteroom.services import size_audit
+
+    db, _client = workspace
+    first = add_listing(db, "Shorts", {"price": 20, "size": "M"}, {"vendooStatus": "active"})
+    second = add_listing(db, "Tee", {"price": 10, "size": "L"}, {"vendooStatus": "active"})
+    repo = ConversationRepo(db)
+    old = repo.add_message(first.id, "system", "Photo analysis:\n- size: S (source: tag)")
+    newest = repo.add_message(first.id, "system", "Photo analysis:\n- size: M (source: tag)")
+    other = repo.add_message(second.id, "system", "Photo analysis:\n- size: XL (source: tag)")
+    old.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+    newest.created_at = datetime(2026, 1, 2, tzinfo=UTC)
+    other.created_at = datetime(2026, 1, 3, tzinfo=UTC)
+    db.commit()
+
+    parsed: list[str] = []
+    original = size_audit.photo_size
+
+    def counted(text):
+        parsed.append(text)
+        return original(text)
+
+    monkeypatch.setattr(size_audit, "photo_size", counted)
+    statements: list[str] = []
+    engine = db.get_bind()
+
+    def before(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        sizes = business_assistant._photo_sizes(db)
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+    assert sizes == {first.id: "M (source: tag)", second.id: "XL (source: tag)"}
+    assert len(parsed) == 2
+    assert len(statements) == 1

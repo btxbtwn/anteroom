@@ -1,0 +1,1 @@
+- Speed up shop snapshots and inventory lists by reading only each listing's latest photo-analysis size and only Auto-Relist floor history for currently live listings.
