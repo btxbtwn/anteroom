@@ -8,7 +8,6 @@ import { installHostedApiSession, studioFetch } from "../api/transport";
 import { reachability } from "../api/databaseReachability";
 import { DatabaseUnreachableBanner } from "../components/DatabaseUnreachableBanner";
 import { forgetDeviceImages } from "../api/privateImages";
-import { App } from "../app/App";
 import { WorkspaceRuntimeProvider } from "../app/runtime";
 import type { WorkspaceRuntime as HostedRuntime } from "../api/types";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
@@ -21,21 +20,25 @@ import { installChunkReload } from "../lib/chunkReload";
 import { installUnsavedWorkGuard } from "../lib/unsavedWork";
 import { installSoftwareKeyboard } from "../lib/softwareKeyboard";
 import { isMacApp, markMacApp, useMacApp } from "../lib/macApp";
-import { SetPassword, SignIn } from "./SignIn";
-import { Landing } from "./Landing";
 import { SIGN_IN_PATH, showsLanding } from "./landingRoute";
 import { hasPublicAnalyticsLoaded } from "./publicAnalytics";
 import { linkOpenedElsewhere } from "./authMessages";
 import { followSellerChanges } from "./liveUpdates";
 import { StartupScreen } from "./StartupScreen";
-import { ConnectorPage } from "./ConnectorPage";
-import { AppConsentPage } from "./AppConsentPage";
 import { isConsentPage } from "./appConsent";
 import { clearImportAll } from "../importAll";
 import { setInventoryViewScope } from "../lib/inventoryViewStorage";
 import { clearHostedInventoryView } from "./inventoryViewCleanup";
 import { DEVICE_BUSTER, DEVICE_MAX_AGE_MS, clearDeviceWorkspace, devicePersister, forgetDeviceWorkspace, keepReadsForDevice, keepsOnDevice, saveRuntime, savedRuntime } from "./deviceCache";
 import "./workspace.css";
+
+// Signed-out visitors should not download the workspace, sign-in or connector code.
+const App = React.lazy(() => import("../app/App").then((module) => ({ default: module.App })));
+const SignIn = React.lazy(() => import("./SignIn").then((module) => ({ default: module.SignIn })));
+const SetPassword = React.lazy(() => import("./SignIn").then((module) => ({ default: module.SetPassword })));
+const Landing = React.lazy(() => import("./Landing").then((module) => ({ default: module.Landing })));
+const ConnectorPage = React.lazy(() => import("./ConnectorPage").then((module) => ({ default: module.ConnectorPage })));
+const AppConsentPage = React.lazy(() => import("./AppConsentPage").then((module) => ({ default: module.AppConsentPage })));
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -131,15 +134,31 @@ function CloudApp() {
     return () => { active = false; subscription.unsubscribe(); };
   }, []);
   if (!ready) return <StartupScreen/>;
-  if (session && newPassword) return <SetPassword client={supabase} onDone={() => setNewPassword(false)}/>;
+  if (session && newPassword) return (
+    <React.Suspense fallback={<StartupScreen/>}>
+      <SetPassword client={supabase} onDone={() => setNewPassword(false)}/>
+    </React.Suspense>
+  );
   if (session && isConsentPage(window.location.pathname)) return <ConsentWorkspace key={session.user.id} session={session}/>;
-  if (session && connectorMode) return <ConnectorPage email={session.user.email || "Your Anteroom account"} onSignOut={async () => {
-    const { error } = await supabase.auth.signOut({ scope: "local" });
-    if (error) throw error;
-  }}/>;
+  if (session && connectorMode) return (
+    <React.Suspense fallback={<StartupScreen/>}>
+      <ConnectorPage email={session.user.email || "Your Anteroom account"} onSignOut={async () => {
+        const { error } = await supabase.auth.signOut({ scope: "local" });
+        if (error) throw error;
+      }}/>
+    </React.Suspense>
+  );
   if (session) return <HostedWorkspace key={session.user.id} session={session}/>;
-  if (!error && showsLanding(window.location.search, mac)) return <Landing/>;
-  return <SignIn client={supabase} notice={error} sandbox={sandbox}/>;
+  if (!error && showsLanding(window.location.search, mac)) return (
+    <React.Suspense fallback={<StartupScreen/>}>
+      <Landing/>
+    </React.Suspense>
+  );
+  return (
+    <React.Suspense fallback={<StartupScreen/>}>
+      <SignIn client={supabase} notice={error} sandbox={sandbox}/>
+    </React.Suspense>
+  );
 }
 
 function hostedApiSession(seller: string) {
@@ -159,7 +178,11 @@ function hostedApiSession(seller: string) {
 function ConsentWorkspace({ session }: { session: Session }) {
   // The page calls Anteroom only when the seller answers, after this has run.
   useEffect(() => installHostedApiSession(hostedApiSession(session.user.id)), [session.user.id]);
-  return <AppConsentPage client={supabase} email={session.user.email || "your Anteroom account"}/>;
+  return (
+    <React.Suspense fallback={<StartupScreen/>}>
+      <AppConsentPage client={supabase} email={session.user.email || "your Anteroom account"}/>
+    </React.Suspense>
+  );
 }
 
 function HostedWorkspace({ session }: { session: Session }) {
@@ -210,7 +233,7 @@ function HostedWorkspace({ session }: { session: Session }) {
   const controls = <div className="cloud-account"><AccountMenu account={account} canDelete={!!runtime?.features.includes("account_deletion")} onSignOut={() => void supabase.auth.signOut({ scope: "local" }).then(({ error }) => { if (error) setError("Could not sign out. Please try again."); })}/></div>;
   if (!runtime) return <><DatabaseUnreachableBanner/><StartupScreen error={error}/></>;
   const workspace = <PersistQueryClientProvider client={queryClient} persistOptions={persistOptions}><ToastProvider><AnchoredToastProvider>
-    {error && <div role="alert">{error}</div>}<DatabaseUnreachableBanner/><App/>
+    {error && <div role="alert">{error}</div>}<DatabaseUnreachableBanner/><React.Suspense fallback={<StartupScreen/>}><App/></React.Suspense>
   </AnchoredToastProvider></ToastProvider></PersistQueryClientProvider>;
   return <WorkspaceRuntimeProvider value={{ hosted: true, features: new Set(runtime.features), views: new Set(runtime.views), marketplaceForms: new Set(runtime.marketplace_forms), actionMarketplaces: new Set(runtime.action_marketplaces), accountControls: controls, account }}>
     {/* One Bridge connection for the whole workspace: every page reads it, and its relay runs whichever page is open.

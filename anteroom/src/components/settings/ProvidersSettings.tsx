@@ -3,7 +3,7 @@
 // https://github.com/pingdotgg/t3code, MIT License, (c) 2026 T3 Tools Inc.):
 // a provider list beside the selected provider's editor, with Studio's own
 // sign-in flows, API keys, listing order and per-provider models mapped onto it.
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon, ExternalLinkIcon, KeyRoundIcon, LogInIcon, PlugZapIcon, TerminalIcon, Trash2Icon } from "lucide-react";
 import { useWorkspaceRuntime } from "../../app/runtime";
@@ -12,7 +12,8 @@ import { IDLE_POLL_MS, pollMs } from "../../api/polling";
 import type { AIKeyProvider, KeyProviderId, ListingProviderId, PhotoProviderChoice, ProviderStatus } from "../../api/types";
 import { macChatGPTBridge, useMacApp } from "../../lib/macApp";
 import { cn } from "../../lib/utils";
-import { ClaudeLoginTerminal } from "../ClaudeLoginTerminal";
+
+const ClaudeLoginTerminal = lazy(() => import("../ClaudeLoginTerminal").then((module) => ({ default: module.ClaudeLoginTerminal })));
 import { MacChatGPTSignIn } from "./MacChatGPTSignIn";
 import { KEY_PROVIDER_IDS, KEY_PROVIDER_LABELS, LISTING_PROVIDER_IDS, isKeyProviderId, isListingProviderId } from "../keyProviders";
 import { ProviderInstanceIcon, resolveProviderId } from "../chat/ProviderInstanceIcon";
@@ -1088,12 +1089,14 @@ export function ProvidersSettings() {
             }
           >
             {!claudeSignedIn && claudeTerminalOpen ? (
-              <ClaudeLoginTerminal
-                onClose={() => {
-                  setClaudeTerminalOpen(false);
-                  refreshProvider();
-                }}
-              />
+              <Suspense fallback={null}>
+                <ClaudeLoginTerminal
+                  onClose={() => {
+                    setClaudeTerminalOpen(false);
+                    refreshProvider();
+                  }}
+                />
+              </Suspense>
             ) : !claudeSignedIn && claude && !claude.installed ? (
               <div className="grid max-w-xl gap-1.5 rounded-lg border border-warning/32 bg-warning-surface p-3 text-xs">
                 <p className="font-medium text-warning-foreground">Claude Code is not installed</p>

@@ -1,0 +1,1 @@
+- Load the hosted workspace, sign-in, landing and connector pages on demand, lazy-load the liquid-glass engine and Settings terminal/description-builder chunks, and stop idle preloading editor/chat code so signed-out and first-paint downloads stay light while sidebar pages still open instantly.

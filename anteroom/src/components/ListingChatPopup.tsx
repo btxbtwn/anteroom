@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Maximize2Icon, Minimize2Icon, MinusIcon } from "lucide-react";
 import { AntAvatar } from "./AntAvatar";
-import { isMacPlatform } from "./chat/ModelPickerContent";
+import { isMacPlatform } from "../lib/platform";
 import { PanelResizeHandle, usePanelCollapsed, usePanelWidth, type PanelWidthLimits } from "./PanelResizeHandle";
 import { Button } from "./ui/button";
 import { Kbd } from "./ui/kbd";
@@ -22,11 +22,7 @@ export interface ListingChatStatus {
   generate: boolean;
 }
 
-/** ⌘J on a Mac, Ctrl+J elsewhere. */
-export function isChatToggleShortcut(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">, mac = isMacPlatform()) {
-  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  return mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "j";
-}
+export { isChatToggleShortcut } from "../lib/chatToggleShortcut";
 
 /** The marketplace rail (160px) plus the narrowest comfortable form (440px). */
 export const FORM_ROOM = 160 + 440;

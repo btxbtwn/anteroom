@@ -1,11 +1,38 @@
 import { ListingTemplatesSettings } from "./ListingTemplatesSettings";
 import { ListingQualitySettings } from "./ListingQualitySettings";
+
+type DescriptionBuilderProps = import("react").ComponentProps<typeof import("./DescriptionBuilder").DescriptionBuilder>;
+let LoadedDescriptionBuilder: import("react").ComponentType<DescriptionBuilderProps> | undefined;
+let descriptionBuilderPromise: Promise<void> | undefined;
+
+/** Load the drag-and-drop description builder ahead of an SSR render. */
+export function preloadDescriptionBuilder() {
+  if (!descriptionBuilderPromise) {
+    descriptionBuilderPromise = import("./DescriptionBuilder").then((module) => {
+      LoadedDescriptionBuilder = module.DescriptionBuilder;
+    }).catch((error) => {
+      descriptionBuilderPromise = undefined;
+      throw error;
+    });
+  }
+  return descriptionBuilderPromise;
+}
+
+function createLazyDescriptionBuilder() {
+  return lazy(() => preloadDescriptionBuilder().then(() => ({ default: LoadedDescriptionBuilder! })));
+}
+
+function DescriptionBuilderSlot(props: DescriptionBuilderProps) {
+  // A fresh lazy instance per mount retries a failed chunk load after the
+  // error boundary resets instead of freezing the rejection forever.
+  const [Component] = useState(() => LoadedDescriptionBuilder ?? createLazyDescriptionBuilder());
+  return <Suspense fallback={null}>{createElement(Component, props)}</Suspense>;
+}
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { InventorySettings } from "./InventorySettings";
-import { DescriptionBuilder } from "./DescriptionBuilder";
 import { GenerationCompsSection, ListingWarningsSection, PricingRulesSection, ShippingPresetsSection } from "./ListingRulesSettings";
 import { StockLocationsRow } from "./StockLocationsRow";
-import { useState } from "react";
+import { createElement, lazy, Suspense, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { SimilarItemsButton } from "../SimilarItemsButton";
@@ -515,7 +542,7 @@ function ListingFormulasSection() {
                 {data?.custom_description && descriptionDraft?.blockIds == null ? (
                   <SettingsNote>This description was typed in. Drag or add an attribute below to switch to the builder.</SettingsNote>
                 ) : null}
-                <DescriptionBuilder
+                <DescriptionBuilderSlot
                   blocks={blocks}
                   blockIds={blockIds ?? []}
                   emptyDescription={data?.empty_description || ""}

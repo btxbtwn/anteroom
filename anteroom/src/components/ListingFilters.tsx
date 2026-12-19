@@ -1,16 +1,17 @@
 /** The inventory filter bar, sized for Studio's sidebar. */
 import { labelColor, labelDotClass, type LabelColor } from "../labelColors";
 
-import { useRef, type ReactNode } from "react";
+import { lazy, Suspense, useRef, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, FlagIcon, ListFilterIcon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
+
+const GlassLens = lazy(() => import("./liquid-glass/glass-lens").then((module) => ({ default: module.GlassLens })));
 import { FavoriteStar } from "./favorites";
 import { MarketplaceLogo } from "./MarketplaceLogo";
 import { marketplaceLabel } from "./fillLog/marketplaces";
 import { SIDEBAR_ROW } from "./sidebar/sidebarStyles";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { GlassLens } from "./liquid-glass/glass-lens";
 import {
   Menu,
   MenuCheckboxItem,
@@ -406,7 +407,7 @@ export function ListingFilters({
         role="tablist"
         aria-label="Listing status"
       >
-        <GlassLens value={filters.status} />
+        <Suspense fallback={null}><GlassLens value={filters.status} /></Suspense>
         {LISTING_STATUS_TABS.map((status, index) => {
           const selected = filters.status === status;
           return (

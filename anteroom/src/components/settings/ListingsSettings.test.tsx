@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { WorkspaceRuntimeProvider } from "../../app/runtime";
 import { SettingsPage } from "../SettingsPage";
+import { preloadDescriptionBuilder } from "./ListingsSettings";
 
 it("opens the shared listing controls in the hosted workspace", () => {
   const client = new QueryClient();
@@ -72,7 +73,8 @@ it("keeps listing formulas opted out by default and explains the general fallbac
   expect(html).not.toContain('aria-label="Drag to reorder Vibe"');
 });
 
-it("starts from the current description sections and lists the extras when opted in", () => {
+it("starts from the current description sections and lists the extras when opted in", async () => {
+  await preloadDescriptionBuilder();
   const client = new QueryClient();
   client.setQueryData(["settings-ui"], { recent_vendoo_labels: [], label_colors: {}, stale_listing_days: 45 });
   client.setQueryData(["listing-templates"], { templates: [] });

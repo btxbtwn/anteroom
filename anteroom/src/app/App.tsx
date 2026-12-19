@@ -66,7 +66,7 @@ import type { ListingDocument } from "../api/types";
 import { initialOpenListing, openListingReducer, phonePaneOnOpen } from "./openListing";
 import {
   AnalyticsPage, AssistantPage, AutomationsPage, HomePage, InventoryTablePage, SettingsPage,
-  loadListingEditor, loadChatPanel, pageLoaders, preloadListingCode,
+  pageLoaders, preloadListingCode,
 } from "./pageLoaders";
 import { ListingChatPane, ListingEditorPane, pageLoading, type ListingPaneActions } from "./ListingPanes";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -79,13 +79,13 @@ import { KeptPage } from "./KeptPage";
 
 // A page's code is fetched the first time it is opened. Fetching it once the
 // app has settled means a tap does not wait on the network for it.
-const PAGE_LOADERS = [...Object.values(pageLoaders), loadListingEditor, loadChatPanel];
 const FirstRunGuide = lazy(() =>
   import("../components/FirstRunGuide").then((module) => ({ default: module.FirstRunGuide })),
 );
 const BulkPhotoBatches = lazy(() =>
   import("../components/BulkPhotoStudioDialog").then((module) => ({ default: module.BulkPhotoBatches })),
 );
+const PAGE_LOADERS = Object.values(pageLoaders);
 
 const ACTIVE_JOB_STATUSES = new Set(["queued", "awaiting_extension", "dispatched"]);
 /* Open wider for listing titles; resizing stops where the header controls still fit. */
@@ -225,9 +225,13 @@ export function App() {
     let cancelled = false;
     let idleId: number | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // The pages' first reads go first, so their data is in before a tap
-    // opens them; the page code then loads behind them.
-    const readPages = () => { void prefetchPageReads(queryClient, { views: new Set(pageViews.split(" ")), features: new Set(pageFeatures.split(" ")) }).catch(() => {}); return Promise.resolve(); };
+    // The pages' first reads go first, so their data is in before a tap opens
+    // them; their light page code then loads behind them. Editor/chat and
+    // heavy settings/glass engines stay on demand.
+    const readPages = () => {
+      void prefetchPageReads(queryClient, { views: new Set(pageViews.split(" ")), features: new Set(pageFeatures.split(" ")) }).catch(() => {});
+      return Promise.resolve();
+    };
     const remaining = [readPages, ...PAGE_LOADERS];
     const schedule = () => {
       if (cancelled || !remaining.length) return;
@@ -236,8 +240,8 @@ export function App() {
         const load = remaining.shift()!;
         void load().catch(() => {}).then(schedule);
       };
-      // Warm one page per idle turn so parsing every page cannot crowd out
-      // the first interaction or compete with the page the seller opens.
+      // Warm one page per idle turn so parsing page code cannot crowd out the
+      // first interaction or compete with the page the seller opens.
       if (typeof window.requestIdleCallback === "function") {
         idleId = window.requestIdleCallback(next);
       } else {
