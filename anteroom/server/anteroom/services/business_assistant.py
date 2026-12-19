@@ -33,7 +33,7 @@ import statistics
 import threading
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
@@ -426,21 +426,22 @@ class Shop:
 
     brief: str
     tables: dict[str, list[dict[str, Any]]]
+    detail_loader: Callable[[], Iterable[list[dict[str, Any]]]] | None = field(default=None, repr=False)
     _conn: sqlite3.Connection | None = field(default=None, init=False, repr=False)
     _details_loaded: bool = field(default=False, init=False, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def _ensure_conn(self, *, need_details: bool) -> sqlite3.Connection:
-        if self._conn is None or (need_details and not self._details_loaded):
-            with self._lock:
-                if self._conn is None:
-                    tables = self.tables if need_details else {**self.tables, "listing_details": []}
-                    self._conn = _lookup_database(tables)
-                    self._details_loaded = need_details
-                elif need_details and not self._details_loaded:
-                    _populate_lookup_table(self._conn, "listing_details", self.tables["listing_details"])
-                    self._details_loaded = True
-        return self._conn
+        with self._lock:
+            if self._conn is None:
+                # Details are fetched from the database only when a lookup names them.
+                self._conn = _lookup_database({**self.tables, "listing_details": []})
+                self._details_loaded = False
+            if need_details and not self._details_loaded:
+                batches = self.detail_loader() if self.detail_loader else [self.tables.get("listing_details", [])]
+                _populate_lookup_batches(self._conn, "listing_details", batches)
+                self._details_loaded = True
+            return self._conn
 
     @property
     def lookups(self) -> sqlite3.Connection:
@@ -484,7 +485,12 @@ def read_shop(db: Session, *, now: datetime | None = None) -> Shop:
         f"--- What the seller says about their business ---\n{note}" if note else "",
         assistant_memory.section(db),
     ]
-    return Shop(brief="\n\n".join(section for section in sections if section), tables=tables)
+    detail_ids = list(dict.fromkeys(row["id"] for row in tables.get("listings", [])))
+
+    def detail_loader() -> Iterator[list[dict[str, Any]]]:
+        return _detail_loader(detail_ids)
+
+    return Shop(brief="\n\n".join(section for section in sections if section), tables=tables, detail_loader=detail_loader)
 
 
 def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[str, Any]]]]:
@@ -505,7 +511,7 @@ def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[s
                               out_ad_entries=ad_entries, out_sale_records=sale_lines)
     everything = ranges["all"]
     parsed_notes = {conv_id: note for conv_id, _title, _status, note in inputs.conversations}
-    records, detail_rows = _records(db, rows, clock, parsed_notes=parsed_notes)
+    records, _detail_rows = _records(db, rows, clock, parsed_notes=parsed_notes, include_details=False)
     changes = _price_changes(db)
     ads = [ad_spend.entry_view(row) for row in ad_entries]
     events = _sale_events(db)
@@ -567,7 +573,9 @@ def _read_data(db: Session, clock: datetime) -> tuple[str, dict[str, list[dict[s
         "\n\n".join(section for section in sections if section),
         {
             "listings": records,
-            "listing_details": detail_rows,
+            # Built lazily from a fresh DB scanner when a lookup selects it, so the
+            # cached shop snapshot never keeps every listing's full JSON.
+            "listing_details": [],
             "price_changes": changes,
             "ad_spend": ads,
             "sale_events": events,
@@ -1089,18 +1097,22 @@ def _lookup_database(tables: dict[str, list[dict[str, Any]]]) -> sqlite3.Connect
     return lookups
 
 
-def _populate_lookup_table(lookups: sqlite3.Connection, name: str, rows: list[dict[str, Any]]) -> None:
-    """Populate a deferred lookup table once on demand, restoring the read-only authorizer."""
-    if not rows:
-        return
+def _populate_lookup_batches(lookups: sqlite3.Connection, name: str, batches: Iterable[list[dict[str, Any]]]) -> None:
+    """Populate a deferred lookup table on demand, restoring the read-only authorizer."""
     columns = TABLES[name]
     lookups.set_authorizer(None)
     try:
-        lookups.executemany(
-            f"INSERT INTO {name} VALUES ({', '.join('?' for _ in columns)})",  # noqa: S608 - table and columns from TABLES constant
-            [[_cell(row.get(column)) for column in columns] for row in rows],
-        )
+        for rows in batches:
+            if not rows:
+                continue
+            lookups.executemany(
+                f"INSERT INTO {name} VALUES ({', '.join('?' for _ in columns)})",  # noqa: S608 - table and columns from TABLES constant
+                [[_cell(row.get(column)) for column in columns] for row in rows],
+            )
         lookups.commit()
+    except BaseException:
+        lookups.rollback()
+        raise
     finally:
         lookups.set_authorizer(_read_only_authorizer)
 
@@ -1123,6 +1135,7 @@ def _records(
     now: datetime,
     *,
     parsed_notes: dict[str, dict[str, Any]] | None = None,
+    include_details: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Every listing as one slim record, plus one detail row per listing with description and full JSON."""
     from anteroom.models.conversation import Conversation
@@ -1201,7 +1214,7 @@ def _records(
                 "photo_size": photo_sizes.get(item.conversation_id),
                 "size_issue": None if sold else size_audit.size_problems(listing, photo_sizes.get(item.conversation_id)),
             })
-            if item.conversation_id not in seen_details:
+            if include_details and item.conversation_id not in seen_details:
                 seen_details.add(item.conversation_id)
                 detail_rows.append({
                     "listing_id": item.conversation_id,
@@ -1210,6 +1223,42 @@ def _records(
                     "details": listing or None,
                 })
     return records, detail_rows
+
+
+def _listing_detail_batches(db: Session, ids: list[str]) -> Iterator[list[dict[str, Any]]]:
+    """Read listing details for the snapshot's rows, bounded per batch."""
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.listing import Listing, ListingRevision
+
+    for start in range(0, len(ids), LISTING_BATCH):
+        chunk = ids[start:start + LISTING_BATCH]
+        batch = (
+            db.query(Conversation.id, ListingRevision.listing_json)
+            .select_from(Conversation)
+            .outerjoin(Listing, Listing.conversation_id == Conversation.id)
+            .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .filter(Conversation.id.in_(chunk))
+            .all()
+        )
+        by_id = dict(batch)
+        rows = []
+        for conv_id in chunk:
+            listing = by_id.get(conv_id)
+            details = listing if isinstance(listing, dict) else None
+            rows.append({
+                "listing_id": conv_id,
+                "description": _text((details or {}).get("description")),
+                "details": details,
+            })
+        yield rows
+
+
+def _detail_loader(ids: list[str]) -> Iterator[list[dict[str, Any]]]:
+    """Open a fresh short session when a lookup first references listing_details."""
+    from anteroom.database import SessionLocal
+
+    with SessionLocal() as db:
+        yield from _listing_detail_batches(db, ids)
 
 
 def _photo_sizes(db: Session) -> dict[str, str]:
