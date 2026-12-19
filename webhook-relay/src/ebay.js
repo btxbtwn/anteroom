@@ -3,6 +3,7 @@
 // per-seller ORDER_CONFIRMATION subscription.
 
 import { fetchWithDeadline, isTimeout, timeoutResponse } from "./deadline.js";
+import { imageRequestBody, isValidBase64Bytes } from "./research_body.js";
 
 // Image search uploads up to ~11 MB, so it gets longer than the other calls.
 const RESEARCH_TIMEOUT_MS = 30_000;
@@ -103,7 +104,7 @@ export async function ebayAppToken(env, signal) {
 
 // The shared token can administer app-wide notifications. Never return it to a
 // device; forward only these public research operations without storing data.
-export async function ebayResearch(env, input) {
+export async function ebayResearch(env, input, imageBytes = null) {
   const params = input?.params ?? {};
   if (!params || typeof params !== "object" || Array.isArray(params)) return new Response(null, { status: 400 });
   const site = input?.operation === "category_tree" ? params.marketplace_id : input?.marketplace_id;
@@ -132,15 +133,32 @@ export async function ebayResearch(env, input) {
     if (!["string", "number"].includes(typeof value) || String(value).length > 500) return new Response(null, { status: 400 });
     url.searchParams.set(key, String(value));
   }
-  if (input.operation === "image" && (typeof input.image !== "string" || input.image.length > 11000000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(input.image))) return new Response(null, { status: 400 });
+  let imageBody = null;
+  if (input.operation === "image") {
+    if (imageBytes) {
+      if (!isValidBase64Bytes(imageBytes)) return new Response(null, { status: 400 });
+      imageBody = imageRequestBody(imageBytes);
+    } else if (typeof input.image !== "string" || input.image.length > 11000000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(input.image)) {
+      return new Response(null, { status: 400 });
+    }
+  }
   let response;
   let body;
   try {
-    response = await fetchWithDeadline("eBay research", url, {
+    const init = {
       method, redirect: "manual",
       headers: { authorization: `Bearer ${await ebayAppToken(env)}`, ...headers },
-      ...(method === "POST" ? { body: JSON.stringify({ image: input.image }) } : {}),
-    }, RESEARCH_TIMEOUT_MS);
+    };
+    if (method === "POST") {
+      if (imageBody) {
+        init.body = imageBody.body;
+        init.duplex = "half";
+        init.headers["content-length"] = String(imageBody.length);
+      } else {
+        init.body = JSON.stringify({ image: input.image });
+      }
+    }
+    response = await fetchWithDeadline("eBay research", url, init, RESEARCH_TIMEOUT_MS);
     // Do not forward provider headers, credentials, or private error echoes.
     body = response.ok ? await response.text() : JSON.stringify({ error: "eBay research unavailable" });
   } catch (error) {
