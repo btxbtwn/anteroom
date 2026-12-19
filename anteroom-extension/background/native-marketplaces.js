@@ -179,22 +179,33 @@ function isStorageJournalSettled(entry) {
 
 // Bound persisted journal entries by TTL and count so chrome.storage.local never
 // fills its 10 MB quota. Unsettled / in-flight entries are never pruned.
-async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled = isStorageJournalSettled }) {
-  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.remove !== 'function') return;
-  let all;
-  try {
-    all = await chrome.storage.local.get(null);
-  } catch {
-    return;
-  }
-  if (!all || typeof all !== 'object') return;
-  const now = Date.now();
+//
+// A small settled journal index (anteroom_journal_index_<prefix>) avoids reading
+// all of chrome.storage.local on every save: the first save after upgrade scans
+// once to build the index, then each save reads only the index and writes the
+// entry and index together.
+const JOURNAL_INDEX_PREFIX = 'anteroom_journal_index_';
+const journalSaveChains = new Map();
+
+function journalIndexKey(prefix) {
+  return `${JOURNAL_INDEX_PREFIX}${prefix}`;
+}
+
+function queueJournalSave(prefix, work) {
+  const previous = journalSaveChains.get(prefix) || Promise.resolve();
+  const run = previous.catch(() => {}).then(work);
+  const tracked = run.catch(() => {});
+  journalSaveChains.set(prefix, tracked);
+  return run.finally(() => {
+    if (journalSaveChains.get(prefix) === tracked) journalSaveChains.delete(prefix);
+  });
+}
+
+function journalPrunePlan(entries, { maxSettled, ttlMs, keepKey, keepSettled, now }) {
   const expired = [];
   const retained = [];
-  for (const [key, entry] of Object.entries(all)) {
-    if (!key.startsWith(prefix) || key === keepKey) continue;
-    if (!isSettled(entry)) continue;
-    const at = Number(entry?.at);
+  for (const [key, at] of Object.entries(entries)) {
+    if (key === keepKey) continue;
     if (Number.isFinite(at) && at > 0 && now - at > ttlMs) {
       expired.push(key);
     } else {
@@ -202,26 +213,133 @@ async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettl
     }
   }
   retained.sort((a, b) => b[1] - a[1]);
-  const limit = keepKey && isSettled(all[keepKey]) ? Math.max(0, maxSettled - 1) : maxSettled;
-  const excess = retained.slice(limit).map(([key]) => key);
-  const toRemove = [...expired, ...excess];
-  if (toRemove.length) {
-    try {
-      await chrome.storage.local.remove(toRemove);
-    } catch { /* Best-effort cleanup; the next write retries. */ }
+  const limit = keepKey && keepSettled ? Math.max(0, maxSettled - 1) : maxSettled;
+  const remove = new Set([...expired, ...retained.slice(limit).map(([key]) => key)]);
+  const next = {};
+  for (const [key, at] of Object.entries(entries)) {
+    if (key !== keepKey && remove.has(key)) continue;
+    next[key] = at;
+  }
+  return { remove: [...remove], next };
+}
+
+async function readStorageJournalIndex(prefix) {
+  if (typeof chrome.storage?.local?.get !== 'function') return null;
+  try {
+    const indexKey = journalIndexKey(prefix);
+    const stored = await chrome.storage.local.get(indexKey);
+    const raw = stored?.[indexKey];
+    if (!raw || raw.v !== 1 || !raw.settled || typeof raw.settled !== 'object') return null;
+    const entries = {};
+    for (const [key, value] of Object.entries(raw.settled)) {
+      if (!key.startsWith(prefix)) continue;
+      const at = Number(value);
+      entries[key] = Number.isFinite(at) ? at : 0;
+    }
+    return entries;
+  } catch {
+    return null;
   }
 }
 
-async function saveStorageJournal(prefix, key, entry, { maxSettled, ttlMs, isSettled = isStorageJournalSettled }) {
-  const pruneOptions = { maxSettled, ttlMs, keepKey: key, isSettled };
+// One-time (or quota-fallback) full scan used to build/repair the settled index.
+async function scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled }, now, pending) {
+  let all;
   try {
-    await chrome.storage.local.set({ [key]: entry });
+    all = await chrome.storage.local.get(null);
+  } catch {
+    return null;
+  }
+  if (!all || typeof all !== 'object') return null;
+  const entries = {};
+  for (const [key, entry] of Object.entries(all)) {
+    if (!key.startsWith(prefix) || !isSettled(entry)) continue;
+    const at = Number(entry?.at);
+    entries[key] = Number.isFinite(at) ? at : 0;
+  }
+  if (pending?.settled) entries[pending.key] = pending.at;
+  else if (pending) delete entries[pending.key];
+  const keepSettled = pending?.key === keepKey
+    ? Boolean(pending.settled)
+    : Boolean(all[keepKey] && isSettled(all[keepKey]));
+  return journalPrunePlan(entries, { maxSettled, ttlMs, keepKey, keepSettled, now });
+}
+
+async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled = isStorageJournalSettled }) {
+  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.remove !== 'function') return;
+  const now = Date.now();
+  const index = await readStorageJournalIndex(prefix);
+  if (index === null) {
+    const plan = await scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled }, now, null);
+    if (!plan) return;
+    if (plan.remove.length) {
+      try { await chrome.storage.local.remove(plan.remove); } catch { /* Best-effort cleanup; the next write retries. */ }
+    }
+    return;
+  }
+  const { remove, next } = journalPrunePlan(index, {
+    maxSettled, ttlMs, keepKey, keepSettled: false, now,
+  });
+  if (remove.length) {
+    try { await chrome.storage.local.remove(remove); } catch { /* Best-effort cleanup; the next write retries. */ }
+  }
+  try {
+    await chrome.storage.local.set({ [journalIndexKey(prefix)]: { v: 1, settled: next } });
+  } catch { /* Best-effort cleanup; the next write retries. */ }
+}
+
+async function writeStorageJournal(prefix, key, entry, { maxSettled, ttlMs, isSettled = isStorageJournalSettled }) {
+  const now = Date.now();
+  const indexKey = journalIndexKey(prefix);
+  const settled = isSettled(entry);
+  const at = Number.isFinite(Number(entry?.at)) ? Number(entry.at) : now;
+  const pending = { key, settled, at };
+  const index = await readStorageJournalIndex(prefix);
+  if (index === null) {
+    // Existing storage from before the index: keep the old set/prune-on-quota
+    // contract, then scan once to prune and record the index.
+    try {
+      await chrome.storage.local.set({ [key]: entry });
+    } catch (error) {
+      if (error?.name !== 'QuotaExceededError' && !/quota/i.test(String(error?.message || error))) throw error;
+      const plan = await scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey: key, isSettled }, now, pending);
+      if (plan?.remove.length) {
+        try { await chrome.storage.local.remove(plan.remove); } catch { /* Best-effort cleanup. */ }
+      }
+      await chrome.storage.local.set({ [key]: entry, [indexKey]: { v: 1, settled: plan?.next || (settled ? { [key]: at } : {}) } });
+      return;
+    }
+    const plan = await scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey: key, isSettled }, now, pending);
+    if (!plan) return;
+    if (plan.remove.length) {
+      try { await chrome.storage.local.remove(plan.remove); } catch { /* Best-effort cleanup. */ }
+    }
+    try {
+      await chrome.storage.local.set({ [indexKey]: { v: 1, settled: plan.next } });
+    } catch { /* Next save rescans if the index write failed. */ }
+    return;
+  }
+  const entries = { ...index };
+  if (settled) entries[key] = at;
+  else delete entries[key];
+  const { remove, next } = journalPrunePlan(entries, { maxSettled, ttlMs, keepKey: key, keepSettled: settled, now });
+  if (remove.length) {
+    try { await chrome.storage.local.remove(remove); } catch { /* Best-effort cleanup; the next write retries. */ }
+  }
+  try {
+    await chrome.storage.local.set({ [key]: entry, [indexKey]: { v: 1, settled: next } });
   } catch (error) {
     if (error?.name !== 'QuotaExceededError' && !/quota/i.test(String(error?.message || error))) throw error;
-    await pruneStorageJournal(prefix, pruneOptions);
-    await chrome.storage.local.set({ [key]: entry });
+    const plan = await scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey: key, isSettled }, now, pending);
+    if (plan?.remove.length) {
+      try { await chrome.storage.local.remove(plan.remove); } catch { /* Best-effort cleanup. */ }
+    }
+    await chrome.storage.local.set({ [key]: entry, [indexKey]: { v: 1, settled: plan?.next || {} } });
   }
-  await pruneStorageJournal(prefix, pruneOptions);
+}
+
+async function saveStorageJournal(prefix, key, entry, options) {
+  return queueJournalSave(prefix, () => writeStorageJournal(prefix, key, entry, options));
 }
 
 async function saveNativeOperationJournal(key, entry) {

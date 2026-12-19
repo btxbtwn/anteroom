@@ -26,6 +26,9 @@ function setup({ fetchHandler = null, runCommand = null, verifyApproval = null, 
   const calls = [];
   const timeouts = new Map();
   const intervals = new Map();
+  const alarmEvents = [];
+  const timerDelays = [];
+  const intervalDelays = [];
   let nextTimer = 1;
   const relayFetch = async (url, options = {}) => {
     calls.push({ url: String(url), options });
@@ -49,6 +52,10 @@ function setup({ fetchHandler = null, runCommand = null, verifyApproval = null, 
         set: async value => { Object.assign(storage.local, structuredClone(value)); },
       },
     },
+    alarms: {
+      create: (name, info) => alarmEvents.push({ kind: 'create', name, info }),
+      clear: name => alarmEvents.push({ kind: 'clear', name }),
+    },
     windows: { create: async () => ({ id: 9 }), remove: async () => {} },
     tabs: { get: async () => ({ url: ORIGIN + '/' }), sendMessage: async () => ({ current: true }) },
   };
@@ -58,9 +65,9 @@ function setup({ fetchHandler = null, runCommand = null, verifyApproval = null, 
     verifyApproval: verifyApproval || (async () => null),
     protocol: Protocol, relayFetch, deadline: () => undefined,
     timers: {
-      setTimeout: fn => { const id = nextTimer++; timeouts.set(id, fn); return id; },
+      setTimeout: (fn, ms) => { const id = nextTimer++; timeouts.set(id, fn); timerDelays.push(ms); return id; },
       clearTimeout: id => timeouts.delete(id),
-      setInterval: fn => { const id = nextTimer++; intervals.set(id, fn); return id; },
+      setInterval: (fn, ms) => { const id = nextTimer++; intervals.set(id, fn); intervalDelays.push(ms); return id; },
       clearInterval: id => intervals.delete(id),
     },
   });
@@ -70,7 +77,7 @@ function setup({ fetchHandler = null, runCommand = null, verifyApproval = null, 
   const page = (action, accountId = ALICE, extra = {}) => bridge.handle({
     type: 'cloud.connection', action, accountId, ...extra,
   }, sender);
-  return { bridge, create, page, sender, storage, calls, timeouts, intervals };
+  return { bridge, create, page, sender, storage, calls, timeouts, intervals, alarmEvents, timerDelays, intervalDelays };
 }
 
 test('the extension worker relays commands from the hosted API with its scoped token and no page tab', async () => {
@@ -289,6 +296,53 @@ test('disconnecting while photos load prevents the worker from running the comma
   assert.deepEqual(replies[0].payload, {
     ok: false, safe_to_retry: true, error: 'Chrome disconnected before starting this action.', error_code: 'rejected',
   });
+});
+
+test('cloud relay alarm is armed only while a relay is live and cleared on disconnect', async () => {
+  const s = setup({
+    local: {
+      anteroom_cloud_approvals: { [ALICE]: { connectionId: REQUEST, approvedAt: 1000 } },
+      anteroom_cloud_relay_tokens: { [ALICE]: { token: TOKEN } },
+    },
+    fetchHandler: async url => {
+      if (url.includes('/next?')) return new Promise(() => {});
+      if (url.endsWith('/heartbeat') || url.endsWith('/replies')) return { ok: true, status: 200 };
+      return { ok: true, status: 200 };
+    },
+  });
+  await s.bridge.wake();
+  assert.ok(s.alarmEvents.some(event => event.kind === 'create' && event.name === 'anteroom-cloud-relay'));
+  assert.ok(s.intervalDelays.length >= 1 && s.intervalDelays.every(ms => ms <= 25000),
+    'heartbeat keepalive must stay under the MV3 idle timeout');
+  await s.page('disconnect');
+  assert.ok(s.alarmEvents.some(event => event.kind === 'clear' && event.name === 'anteroom-cloud-relay'));
+  assert.equal(s.intervals.size, 0);
+});
+
+test('204 relay polls back off instead of re-polling immediately', async () => {
+  let nextCalls = 0;
+  const s = setup({
+    local: {
+      anteroom_cloud_approvals: { [ALICE]: { connectionId: REQUEST, approvedAt: 1000 } },
+      anteroom_cloud_relay_tokens: { [ALICE]: { token: TOKEN } },
+    },
+    fetchHandler: async url => {
+      if (url.includes('/next?')) { nextCalls += 1; return { ok: true, status: 204 }; }
+      if (url.endsWith('/heartbeat') || url.endsWith('/replies')) return { ok: true, status: 200 };
+      return { ok: true, status: 200 };
+    },
+  });
+  await s.bridge.wake();
+  await waitFor(() => nextCalls === 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nextCalls, 1, 'no immediate re-poll after 204');
+  assert.ok(s.timerDelays.length >= 1);
+  assert.ok(s.timerDelays[0] >= 1000, `first idle wait ${s.timerDelays[0]}ms`);
+  const firstTimer = [...s.timeouts.values()][0];
+  firstTimer();
+  await waitFor(() => nextCalls === 2);
+  assert.ok(s.timerDelays.some(ms => ms >= 2000), 'repeated 204 backs off further');
+  await s.page('disconnect');
 });
 
 test('a second minted token does not replace or revoke the active worker token', async () => {

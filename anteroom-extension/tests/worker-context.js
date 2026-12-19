@@ -15,6 +15,7 @@ function stubApi() {
 
 function loadWorker({ apiOrigin } = {}) {
   const alarms = [];
+  const clearedAlarms = [];
   const alarmListeners = [];
   const messageListeners = [];
   const updateAvailableListeners = [];
@@ -26,6 +27,10 @@ function loadWorker({ apiOrigin } = {}) {
       alarms: {
         create(name, info) {
           alarms.push({ name, ...info });
+        },
+        clear(name) {
+          clearedAlarms.push(name);
+          return Promise.resolve(true);
         },
         onAlarm: {
           addListener(fn) {
@@ -95,6 +100,7 @@ function loadWorker({ apiOrigin } = {}) {
   context.__messageListeners = messageListeners;
   context.__updateAvailableListeners = updateAvailableListeners;
   context.__alarms = alarms;
+  context.__clearedAlarms = clearedAlarms;
   context.__alarmListeners = alarmListeners;
   context.__storageAccess = storageAccess;
   vm.createContext(context);

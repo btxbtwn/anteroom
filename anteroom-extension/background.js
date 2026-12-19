@@ -124,8 +124,13 @@ function ensureReconnectAlarm() {
   }
 }
 
+function clearReconnectAlarm() {
+  try {
+    chrome.alarms?.clear?.(RECONNECT_ALARM);
+  } catch (_) {}
+}
+
 async function ensureStudioConnection({ resetBackoff = false, fromAlarm = false } = {}) {
-  ensureReconnectAlarm();
   if (duplicateBridge) {
     // Only the reconnect alarm tries again: a fast retry here would restart the
     // fight with the copy Studio is actually using.
@@ -139,7 +144,11 @@ async function ensureStudioConnection({ resetBackoff = false, fromAlarm = false 
       reconnectTimer = null;
     }
   }
-  if (paired && socketIsOpen()) return { ok: true, paired: true };
+  if (paired && socketIsOpen()) {
+    clearReconnectAlarm();
+    return { ok: true, paired: true };
+  }
+  ensureReconnectAlarm();
   if (socketIsOpen() && !paired) {
     await sendIdent();
     return { ok: true, paired };
@@ -313,6 +322,7 @@ function standDownForDuplicateCopy() {
   discardSocket();
   paired = false;
   stopHeartbeat();
+  ensureReconnectAlarm();
 }
 
 function scheduleReconnect() {
@@ -357,14 +367,12 @@ chrome.runtime.onUpdateAvailable?.addListener?.((details) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  ensureReconnectAlarm();
   ensureBridgeConfigAlarm();
   refreshBridgeConfig().catch(() => {});
   ensureStudioConnection({ resetBackoff: true });
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  ensureReconnectAlarm();
   ensureBridgeConfigAlarm();
   refreshBridgeConfig().catch(() => {});
   ensureStudioConnection({ resetBackoff: true });
@@ -392,6 +400,7 @@ async function handleStudioMessage(msg) {
       log('Paired with Studio');
       paired = true;
       duplicateBridge = false;
+      clearReconnectAlarm();
       break;
 
     case 'marketplace.execute':
@@ -477,7 +486,6 @@ async function handleStudioMessage(msg) {
 
 // Initialize
 (async () => {
-  ensureReconnectAlarm();
   await ensureStudioConnection({ resetBackoff: true });
 })();
 
