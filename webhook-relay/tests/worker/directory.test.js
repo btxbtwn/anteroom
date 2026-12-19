@@ -180,3 +180,28 @@ it("refuses takeResult without linking when expectedAccountId does not match", a
 });
 
 
+
+
+it("pending result polls do not run expiry work or touch the alarm", async () => {
+  await directory.startSession("pending", "device", "etsy", BACK);
+  const before = await alarm();
+  const storage = await runInDurableObject(directory, (_, state) => state.storage);
+  const getAlarm = vi.spyOn(storage, "getAlarm");
+  const setAlarm = vi.spyOn(storage, "setAlarm");
+  const deleteAlarm = vi.spyOn(storage, "deleteAlarm");
+  expect(await directory.takeResult("pending", "device")).toEqual({ status: "pending" });
+  expect(await directory.takeResultForToken("missing-token", "pending")).toEqual({ status: "unauthorized" });
+  expect(getAlarm).not.toHaveBeenCalled();
+  expect(setAlarm).not.toHaveBeenCalled();
+  expect(deleteAlarm).not.toHaveBeenCalled();
+  expect(await alarm()).toBe(before);
+  expect((await stored()).map((row) => row.state)).toEqual(["pending"]);
+});
+
+it("reads an expired sign-in as unknown and leaves cleanup to the alarm", async () => {
+  await directory.startSession("old", "device", "ebay", BACK);
+  now += TTL;
+  expect(await directory.takeResult("old", "device")).toEqual({ status: "unknown" });
+  expect(await directory.session("old")).toBe(null);
+  expect((await stored()).map((row) => row.state)).toEqual(["old"]);
+});

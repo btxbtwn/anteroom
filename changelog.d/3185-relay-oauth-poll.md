@@ -1,0 +1,1 @@
+- Poll marketplace sign-in status less often with backoff, and resolve each relay poll in one Directory request without expiry alarm work.

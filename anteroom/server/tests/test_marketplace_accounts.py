@@ -493,3 +493,12 @@ def test_the_watcher_reports_a_sign_in_the_relay_ended(sign_in, monkeypatch):
     asyncio.run(run())
     status = accounts.status()["accounts"]["etsy"]
     assert not status["pending"] and status["error"] == "Etsy sign-in was declined."
+
+
+def test_sign_in_polling_is_slow_and_backs_off(monkeypatch):
+    assert accounts.POLL_INTERVAL_S >= 5
+    monkeypatch.setattr(accounts, "POLL_INTERVAL_S", 5)
+    monkeypatch.setattr(accounts, "POLL_MAX_INTERVAL_S", 10)
+    assert accounts._next_poll_delay(5) == 10
+    assert accounts._next_poll_delay(10) == 10
+    assert accounts._next_poll_delay(0) == 5
