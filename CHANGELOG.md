@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1624 — 2026-12-19
+
+- Speed up hosted measurements and size-tag reads from saved photos, the API inventory summary, price-drop previews on hosted shops, and hosted open-tab checks.
+
 ## 0.1.1623 — 2026-12-19
 
 - Keep hosted Needs Attention and the iPhone attention badge fast by caching the inbox like Today, and keep the "waiting for Chrome" alert cheap when many drafts are due.
