@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1627 — 2026-12-19
+
+- Keep hosted Needs Attention checks, device relays and long-running draft workers bounded over long uptimes so they do not slow down or grow in memory.
+
 ## 0.1.1626 — 2026-12-19
 
 - Stop hidden listing editors from refreshing photos, marketplace forms, conversation and settings data while another page is open, and refresh them when the listing is shown again.
