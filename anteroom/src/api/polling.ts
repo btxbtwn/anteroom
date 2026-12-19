@@ -56,6 +56,14 @@ export function jobsPollMs(jobs: { status?: string | null }[] | undefined): numb
   return pollMs(hasOpenJob(jobs) ? BUSY_POLL_MS : IDLE_POLL_MS);
 }
 
+/** The open draft's jobs query also stays fast while a chat request is running. */
+export function conversationJobsPollMs(
+  jobs: { status?: string | null }[] | undefined,
+  chatBusy: boolean,
+): number {
+  return chatBusy ? pollMs(BUSY_POLL_MS) : jobsPollMs(jobs);
+}
+
 /** Fill logs only change while the send writing them is open. */
 export function fillLogPollMs(jobStatus: string | null | undefined): number {
   return pollMs(isOpenJobStatus(jobStatus) ? BUSY_POLL_MS : IDLE_POLL_MS);

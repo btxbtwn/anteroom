@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   activityPollMs,
   BUSY_POLL_MS,
+  conversationJobsPollMs,
   fillLogPollMs,
   hasOpenJob,
   IDLE_POLL_MS,
@@ -80,6 +81,9 @@ describe("query poll rules", () => {
     focusWindow(true);
     expect(jobsPollMs([{ status: "completed" }])).toBe(IDLE_POLL_MS);
     expect(jobsPollMs([{ status: "queued" }])).toBe(BUSY_POLL_MS);
+    expect(conversationJobsPollMs([{ status: "completed" }], true)).toBe(BUSY_POLL_MS);
+    expect(conversationJobsPollMs([{ status: "completed" }], false)).toBe(IDLE_POLL_MS);
+    expect(conversationJobsPollMs([{ status: "queued" }], false)).toBe(BUSY_POLL_MS);
     expect(fillLogPollMs("completed")).toBe(IDLE_POLL_MS);
     expect(fillLogPollMs("dispatched")).toBe(BUSY_POLL_MS);
     expect(activityPollMs(false)).toBe(IDLE_POLL_MS);

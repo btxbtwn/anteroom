@@ -1,0 +1,1 @@
+- Stop chat and listing editors from refetching full messages and listing payloads every second while a draft is generating, and share one jobs query per open draft.
