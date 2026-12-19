@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1626 — 2026-12-19
+
+- Stop hidden listing editors from refreshing photos, marketplace forms, conversation and settings data while another page is open, and refresh them when the listing is shown again.
+
 ## 0.1.1625 — 2026-12-19
 
 - Stop chat and listing editors from refetching full messages and listing payloads every second while a draft is generating, and share one jobs query per open draft.

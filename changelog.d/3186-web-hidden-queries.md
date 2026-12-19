@@ -1,1 +1,0 @@
-- Stop hidden listing editors from refreshing photos, marketplace forms, conversation and settings data while another page is open, and refresh them when the listing is shown again.
