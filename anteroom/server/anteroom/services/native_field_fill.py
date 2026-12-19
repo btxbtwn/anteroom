@@ -421,28 +421,65 @@ def _keep_depop_tags(listing: dict, rows: dict[str, dict]) -> None:
 
 async def load_forms(
     conv_id: str, markets: Iterable[str] = MARKETS, *, include_depop_category_picker: bool = False,
+    refresh: bool = False,
 ) -> dict[str, dict]:
-    """Load usable forms and optionally expose Depop's picker when its current category is unknown."""
-    from anteroom.services.native_editor import editor_form
+    """Load usable forms and optionally expose Depop's picker when its current category is unknown.
 
-    forms = {}
-    for market in (market for market in MARKETS if market in set(markets)):
-        try:
-            form = await editor_form(conv_id, market, None, refresh=True)
-        except Exception as exc:  # noqa: BLE001 - one marketplace's form never stops the others
-            log.info("No %s form to fill for %s: %s", market, conv_id, exc)
-            continue
+    Prompt and fill paths read cached forms (Mercari quotes are not force-refreshed);
+    the explicit Reload fields route keeps calling refresh_editor_form.
+    """
+    from anteroom.database import in_worker_session
+    from anteroom.services.native_editor import FORM_BUILD_ERRORS, build_form, editor_form, form_snapshots
+
+    selected = [market for market in MARKETS if market in set(markets)]
+    if not selected:
+        return {}
+
+    def usable(market: str, form) -> dict | None:
         if not isinstance(form, dict) or form.get("properties_unavailable"):
-            continue
+            return None
         if form.get("known") is False:
             if market == "depop" and include_depop_category_picker:
                 # The picker is independent of the current leaf's field schema.
                 picker = [row for row in form.get("fields") or [] if _path(row) == "direct_category_ids.depop"]
                 if picker:
-                    forms[market] = {**form, "fields": picker}
-            continue
-        forms[market] = form
-    return forms
+                    return {**form, "fields": picker}
+            return None
+        return form
+
+    if len(selected) == 1:
+        market = selected[0]
+        try:
+            form = await editor_form(conv_id, market, None, refresh=refresh)
+        except FORM_BUILD_ERRORS as exc:
+            log.info("No %s form to fill for %s: %s", market, conv_id, exc)
+            return {}
+        usable_form = usable(market, form)
+        return {market: usable_form} if usable_form else {}
+
+    try:
+        inputs_by_market = await in_worker_session(form_snapshots, conv_id, selected)
+    except FORM_BUILD_ERRORS as exc:
+        log.info("No forms to load for %s: %s", conv_id, exc)
+        return {}
+
+    async def build_one(market: str, inputs) -> dict | None:
+        if isinstance(inputs, BaseException):
+            log.info("No %s form to fill for %s: %s", market, conv_id, inputs)
+            return None
+        try:
+            with inputs.cached_context():
+                return usable(market, await build_form(inputs.snapshot, inputs.listing_json, market, refresh=refresh))
+        except FORM_BUILD_ERRORS as exc:
+            log.info("No %s form to fill for %s: %s", market, conv_id, exc)
+            return None
+
+    built = await asyncio.gather(*(build_one(market, inputs_by_market.get(market)) for market in selected))
+    return {
+        market: usable_form
+        for market, usable_form in zip(selected, built, strict=True)
+        if usable_form is not None
+    }
 
 
 def _current_revision(db: Session, conv_id: str):

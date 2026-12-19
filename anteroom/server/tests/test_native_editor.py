@@ -271,6 +271,42 @@ class NativeEditorTest(unittest.TestCase):
         self.assertEqual(len(JobRepo(self.db).list_by_conversation(self.conv.id)), before)
         self.bridge.assert_not_called()
 
+    def test_chat_forms_prompt_shares_one_snapshot_and_never_force_refreshes_mercari_quotes(self):
+        import asyncio
+
+        from sqlalchemy import event
+
+        from anteroom.services import chat_forms, direct_preflight, mercari_form
+
+        listing = {
+            **self.listing,
+            "direct_category_ids": {"poshmark": "men/shirts", "mercari": "1234"},
+            "mercari_specifics": {"package": {"pounds": 1, "fitsShoebox": "no", "length": 10, "width": 8, "height": 2}},
+        }
+        listing_persistence.save_revision(self.db, self.conv.id, listing, "test")
+        statements = []
+        listen = lambda *_args: statements.append(_args[2])  # noqa: E731
+        quote_refreshes = []
+
+        async def cached_quotes(_category, _ounces, _dimensions, *, refresh=False):
+            quote_refreshes.append(refresh)
+            return []
+
+        event.listen(self.engine, "before_cursor_execute", listen)
+        try:
+            with patch("anteroom.services.chat_forms.get_selected_marketplaces", return_value=["poshmark", "mercari"]), \
+                    patch.object(mercari_form, "_cached_shipping_quotes", side_effect=cached_quotes), \
+                    patch.object(direct_preflight, "prepare_base", wraps=direct_preflight.prepare_base) as prepare_base:
+                text = asyncio.run(chat_forms.forms_prompt(self.conv.id))
+        finally:
+            event.remove(self.engine, "before_cursor_execute", listen)
+        self.assertIn("--- Current editable forms ---", text)
+        self.assertEqual(prepare_base.call_count, 1)
+        self.assertTrue(quote_refreshes)
+        self.assertEqual(quote_refreshes, [False] * len(quote_refreshes))
+        self.assertLessEqual(len(statements), 35, statements)
+        self.assertIs(chat_forms._editor_definitions(), chat_forms._editor_definitions())
+
     def test_chat_can_replace_an_unknown_depop_category_using_the_native_picker(self):
         import json
 

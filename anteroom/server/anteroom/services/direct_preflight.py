@@ -113,22 +113,38 @@ def with_fix(item: dict) -> dict:
     return {**item, "fix": {"field": item.get("field"), "command": command}}
 
 
-def prepare(db: Session, conv, listing_json: dict, marketplace: str) -> dict:
-    """The snapshot a direct List sends: Send's preparation plus this marketplace's form."""
+def prepare_base(db: Session, conv, listing_json: dict) -> dict:
+    """The marketplace-independent snapshot a direct List starts from (one DB read)."""
     from anteroom.services.job_snapshot import prepare_listing_snapshot
+
+    return prepare_listing_snapshot(db, conv, listing_json)
+
+
+def _apply_marketplace(db: Session, snapshot: dict, marketplace: str) -> dict:
     from anteroom.services.native_form import attach_form
-
-    snapshot = prepare_listing_snapshot(db, conv, listing_json)
     from anteroom.services.seller_overrides import apply_marketplace_overrides
-
 
     apply_marketplace_overrides(snapshot, marketplace)
     if marketplace == "poshmark":
         from anteroom.services.poshmark_form import use_availability_id
 
         use_availability_id(snapshot)
-    snapshot = attach_form(snapshot, marketplace, db=db)
-    return snapshot
+    return attach_form(snapshot, marketplace, db=db)
+
+
+def prepare_from_base(db: Session, base: dict, marketplace: str) -> dict:
+    """Copy a prepared base snapshot (sharing saved forms), apply overrides and attach its form."""
+    from anteroom.services.native_contract import copy_listing
+
+    return _apply_marketplace(db, copy_listing(base), marketplace)
+
+
+def prepare(db: Session, conv, listing_json: dict, marketplace: str) -> dict:
+    """The snapshot a direct List sends: Send's preparation plus this marketplace's form."""
+    from anteroom.services.job_snapshot import prepare_listing_snapshot
+
+    snapshot = prepare_listing_snapshot(db, conv, listing_json)
+    return _apply_marketplace(db, snapshot, marketplace)
 
 
 def _unresolved(snapshot: dict, marketplace: str) -> list[dict]:
