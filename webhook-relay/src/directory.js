@@ -239,10 +239,8 @@ export class Directory extends DurableObject {
   }
 
   async session(state) {
-    this.#expireSessions();
-    await this.#scheduleExpiry();
     const row = this.sql.exec("SELECT * FROM sign_ins WHERE state = ?", state).toArray()[0];
-    if (!row) return null;
+    if (!row || row.created_at <= Date.now() - SESSION_TTL_MS) return null;
     return {
       deviceId: row.device_id,
       marketplace: row.marketplace,
@@ -266,15 +264,27 @@ export class Directory extends DurableObject {
     await this.#scheduleExpiry();
   }
 
+  // Authenticate the device token and read its sign-in result in one RPC, so
+  // pending polls do not make a second Directory round trip.
+  async takeResultForToken(tokenHash, state, claimHash = null) {
+    const device = this.sql.exec("SELECT id FROM devices WHERE token_hash = ?", tokenHash).toArray()[0];
+    if (!device) return { status: "unauthorized" };
+    return await this.takeResult(state, device.id, claimHash);
+  }
+
   // Hands the sign-in result to the device that started it, once. A success
   // also needs the claim, and links the account to that device only then.
+  // Pending/refused reads do not scan for expiry or touch the alarm; the
+  // alarm owns cleanup, and an expired row reads as unknown here.
   async takeResult(state, deviceId, claimHash = null) {
-    this.#expireSessions();
-    await this.#scheduleExpiry();
     const row = this.sql
-      .exec("SELECT marketplace, expected_account_id, result, claim_hash FROM sign_ins WHERE state = ? AND device_id = ?", state, deviceId)
+      .exec(
+        "SELECT marketplace, expected_account_id, result, claim_hash, created_at FROM sign_ins WHERE state = ? AND device_id = ?",
+        state,
+        deviceId,
+      )
       .toArray()[0];
-    if (!row) return { status: "unknown" };
+    if (!row || row.created_at <= Date.now() - SESSION_TTL_MS) return { status: "unknown" };
     if (row.result === null) return { status: "pending" };
     const outcome = JSON.parse(row.result);
     if (!outcome.error) {

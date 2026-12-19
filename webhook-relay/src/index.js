@@ -451,6 +451,14 @@ async function handleEtsyProxy(request, env, deviceId, path) {
 
 // --- Studio ---------------------------------------------------------------
 
+function oauthResultResponse(outcome) {
+  if (outcome.status === "unauthorized") return json({ error: "unauthorized" }, 401);
+  if (outcome.status === "pending") return json({ status: "pending" }, 202);
+  if (outcome.status === "unknown") return json({ status: "unknown" }, 404);
+  if (outcome.status === "refused") return json({ error: "this sign-in was not confirmed" }, 403);
+  return json({ status: "done", ...outcome.result });
+}
+
 async function handleStudio(request, env, url, deviceId, ctx) {
   const box = inbox(env, deviceId);
   const { pathname } = url;
@@ -504,15 +512,6 @@ async function handleStudio(request, env, url, deviceId, ctx) {
     if (await ipRateLimited(request, env.OAUTH_START_LIMITER)) return rateLimitResponse();
     return handleOAuthStart(env, deviceId, start[1], url);
   }
-  if (pathname === "/studio/oauth/result" && request.method === "GET") {
-    const state = url.searchParams.get("state") ?? "";
-    const claim = url.searchParams.get("claim");
-    const outcome = await directory(env).takeResult(state, deviceId, claim ? await sha256Hex(claim) : null);
-    if (outcome.status === "pending") return json({ status: "pending" }, 202);
-    if (outcome.status === "unknown") return json({ status: "unknown" }, 404);
-    if (outcome.status === "refused") return json({ error: "this sign-in was not confirmed" }, 403);
-    return json({ status: "done", ...outcome.result });
-  }
   const refresh = /^\/studio\/oauth\/(ebay|etsy)\/refresh$/.exec(pathname);
   if (refresh && request.method === "POST") return handleOAuthRefresh(request, env, url, deviceId, refresh[1], ctx);
   if (pathname.startsWith("/studio/etsy/v3/application/")) {
@@ -537,6 +536,19 @@ async function routeRequest(request, env, ctx) {
     return handleOAuthCallback(env, callback[1], url);
   }
   if (pathname === "/devices" && request.method === "POST") return handleRegister(request, env);
+  if (pathname === "/studio/oauth/result" && request.method === "GET") {
+    const token = bearer(request);
+    if (!token) return json({ error: "unauthorized" }, 401);
+    if (await ipRateLimited(request, env.STUDIO_AUTH_LIMITER)) return rateLimitResponse();
+    const state = url.searchParams.get("state") ?? "";
+    const claim = url.searchParams.get("claim");
+    const outcome = await directory(env).takeResultForToken(
+      await sha256Hex(token),
+      state,
+      claim ? await sha256Hex(claim) : null,
+    );
+    return oauthResultResponse(outcome);
+  }
   if (pathname.startsWith("/studio/")) {
     const token = bearer(request);
     if (!token) return json({ error: "unauthorized" }, 401);

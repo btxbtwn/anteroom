@@ -231,6 +231,40 @@ describe("request limits before Directory work", () => {
   });
 });
 
+describe("oauth result polling", () => {
+  it("authenticates the token and reads the result in one Directory call", async () => {
+    const dir = {
+      takeResultForToken: vi.fn().mockResolvedValue({ status: "pending" }),
+      deviceForToken: vi.fn(),
+      takeResult: vi.fn(),
+    };
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}/studio/oauth/result?state=s1`, authed("device-token", { headers: { "cf-connecting-ip": "192.0.2.90" } })),
+      {
+        ...env,
+        DIRECTORY: { idFromName: () => "directory", get: () => dir },
+        INBOX: { idFromName: () => "inbox", get: () => ({ list: () => [] }) },
+      },
+    );
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ status: "pending" });
+    expect(dir.takeResultForToken).toHaveBeenCalledTimes(1);
+    expect(dir.takeResultForToken.mock.calls[0][1]).toBe("s1");
+    expect(dir.deviceForToken).not.toHaveBeenCalled();
+    expect(dir.takeResult).not.toHaveBeenCalled();
+  });
+
+  it("returns 401 when the Directory does not recognize the token", async () => {
+    const dir = { takeResultForToken: vi.fn().mockResolvedValue({ status: "unauthorized" }) };
+    const response = await worker.fetch(
+      new Request(`${ORIGIN}/studio/oauth/result?state=s1`, authed("bad-token", { headers: { "cf-connecting-ip": "192.0.2.91" } })),
+      { ...env, DIRECTORY: { idFromName: () => "directory", get: () => dir } },
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "unauthorized" });
+  });
+});
+
 describe("device inbox", () => {
   async function socketFor(token, after) {
     const upgrade = await relay(`/studio/stream?after=${after}`, authed(token, { headers: { upgrade: "websocket" } }));

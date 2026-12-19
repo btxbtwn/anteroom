@@ -59,7 +59,8 @@ SIGN_IN_TIMEOUT_S = 15 * 60
 # A failed or expired sign-in error is shown only briefly; an abandoned tab must
 # not keep Home asking for sign-in for days.
 SIGN_IN_ERROR_WINDOW_S = 15 * 60
-POLL_INTERVAL_S = 2
+POLL_INTERVAL_S = 5
+POLL_MAX_INTERVAL_S = 10
 # Refresh a little before the marketplace says the token expires.
 REFRESH_MARGIN_S = 120
 # Where the iPhone app asks the relay to send the browser back.
@@ -195,15 +196,24 @@ def _stop_watching(marketplace: str) -> None:
         task.get_loop().call_soon_threadsafe(task.cancel)
 
 
+def _next_poll_delay(previous: float) -> float:
+    """Slow background polls (5 s then 10 s) while waiting for the browser."""
+    cap = max(POLL_INTERVAL_S, POLL_MAX_INTERVAL_S)
+    if previous <= 0:
+        return POLL_INTERVAL_S
+    return min(previous * 2, cap)
+
+
 async def _wait_for_sign_in(marketplace: str, state: str) -> None:
     """Report a sign-in that failed or expired. Success arrives through finish_sign_in,
     on whichever process the seller's browser reaches."""
     deadline = time.monotonic() + SIGN_IN_TIMEOUT_S
     name = NAMES[marketplace]
     error = f"The {name} sign-in timed out. Try again."
+    delay = POLL_INTERVAL_S
     try:
         while time.monotonic() < deadline:
-            await asyncio.sleep(POLL_INTERVAL_S)
+            await asyncio.sleep(delay)
             resp = await relay_request("GET", "/studio/oauth/result", params={"state": state})
             if resp.status_code == 404:
                 # Also what a finished sign-in looks like; then the finish already ended it.
@@ -212,6 +222,7 @@ async def _wait_for_sign_in(marketplace: str, state: str) -> None:
             if resp.status_code == 200 and resp.json().get("error"):
                 error = str(resp.json()["error"])
                 break
+            delay = _next_poll_delay(delay)
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - surfaced in status
