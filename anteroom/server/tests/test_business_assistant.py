@@ -892,6 +892,77 @@ def test_saving_the_answer_does_not_stall_studio_and_a_follow_up_goes_straight_t
     assert [row.text for row in business_assistant.list_messages(db)] == ["What sold?", "Half of it done."]
 
 
+def test_listing_details_lazy_rows_match_snapshot_rows_including_conversations_without_a_listing(workspace):
+    db, _client = workspace
+    seed(db)
+    empty = ConversationRepo(db).create(title="New draft with no listing yet")
+    shop = business_assistant.read_shop(db, now=NOW)
+    try:
+        assert business_assistant.run_lookup(
+            shop.lookups, "SELECT count(*) FROM listing_details",
+        ).endswith("\n4")
+        assert business_assistant.run_lookup(
+            shop.lookups,
+            f"SELECT count(*) FROM listing_details WHERE listing_id = '{empty.id}' "
+            "AND description IS NULL AND details IS NULL",
+        ).endswith("\n1")
+    finally:
+        shop.close()
+
+
+def test_direct_shop_tables_list_details_are_populated_once():
+    tables = {name: [] for name in business_assistant.TABLES}
+    tables["listings"] = [{"id": "one", "title": "One"}]
+    tables["listing_details"] = [{"listing_id": "one", "description": "One", "details": {"price": 5}}]
+    shop = business_assistant.Shop(brief="", tables=tables)
+    try:
+        assert asyncio.run(business_assistant.run_any_lookup(
+            business_assistant.Lookup("sql", "SELECT count(*) FROM listings", 0, 1), shop,
+        )).endswith("\n1")
+        assert shop._details_loaded is False
+        assert asyncio.run(business_assistant.run_any_lookup(
+            business_assistant.Lookup("sql", "SELECT count(*) FROM listing_details", 0, 1), shop,
+        )).endswith("\n1")
+        assert shop._details_loaded is True
+        assert asyncio.run(business_assistant.run_any_lookup(
+            business_assistant.Lookup("sql", "SELECT count(*) FROM listing_details", 0, 1), shop,
+        )).endswith("\n1")
+    finally:
+        shop.close()
+
+
+def test_cached_shop_keeps_slim_records_and_loads_listing_details_on_demand(workspace):
+    db, _client = workspace
+    # A synthetic 1,300-item shop: the cached snapshot must not keep these descriptions/JSON.
+    for n in range(1300):
+        add_listing(db, f"Item {n}", {"price": 10, "description": f"unique-description-{n} " + "x" * 2000})
+    shop = business_assistant.read_shop(db)
+    second = business_assistant.read_shop(db)
+    try:
+        assert shop.tables is second.tables
+        assert len(shop.tables["listings"]) == 1300
+        assert shop.tables["listing_details"] == []
+        assert "unique-description-" not in repr(shop.tables)
+        # A ordinary listing lookup does not build the heavy details table.
+        result = asyncio.run(business_assistant.run_any_lookup(
+            business_assistant.Lookup("sql", "SELECT count(*) FROM listings", 0, 1), shop,
+        ))
+        assert result.endswith("\n1300")
+        assert shop._details_loaded is False
+        # The details lookup loads them lazily and leaves the cached snapshot slim.
+        details = asyncio.run(business_assistant.run_any_lookup(
+            business_assistant.Lookup("sql", "SELECT count(*) FROM listing_details WHERE description LIKE 'unique-description-%'", 0, 1),
+            shop,
+        ))
+        assert details.endswith("\n1300")
+        assert shop._details_loaded is True
+        assert shop.tables["listing_details"] == []
+        assert "unique-description-" not in repr(shop.tables)
+    finally:
+        shop.close()
+        second.close()
+
+
 def test_the_shop_is_read_once_until_something_it_rests_on_changes(workspace, monkeypatch):
     from anteroom.services import business_context
 
