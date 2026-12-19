@@ -1198,6 +1198,11 @@ def log_pass_failure(owner: str, lane: str):
                   lane, _iso(previous) or "unknown")
 
 
+def has_enabled_automations(db: Session) -> bool:
+    """Cheap check for a disconnected seller before reporting overdue Chrome rules."""
+    return bool(db.query(PromotionAutomation.id).filter(PromotionAutomation.enabled.is_(True)).first())
+
+
 def report_overdue(db: Session, *, history: PromotionTickHistory, reason: str, skip_cloud: bool = False) -> None:
     moment = _now()
     rows = _due_automations(db, moment, marketplaces=None, skip_cloud=skip_cloud)

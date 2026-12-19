@@ -736,3 +736,53 @@ def test_browser_bridge_reraises_task_cancellation_without_error_alert(monkeypat
     # Only the waiter-cancelled call logs an error; external task cancellation stays silent.
     assert len(caplog.records) == 1
     assert 'The request was cancelled.' in caplog.records[0].getMessage()
+
+
+def test_idle_relay_registry_evicts_stale_relays_but_keeps_active_ones(monkeypatch):
+    import time as _time
+
+    relay_mod = __import__('anteroom.services.hosted_browser_relay', fromlist=['x'])
+    monkeypatch.setattr('anteroom.services.device_routes.remote_fresh', lambda *_args: False)
+    relay_mod._relays.clear()
+    try:
+        fresh = relay_mod.relay_for('fresh-owner')
+        fresh._seen_at = _time.monotonic()
+        fresh._capabilities = frozenset({'marketplace.promotions'})
+        stale = relay_mod.relay_for('stale-owner')
+        stale._seen_at = _time.monotonic() - relay_mod.SEEN_FOR_S - 1
+        stale._capabilities = frozenset({'marketplace.promotions'})
+        stale.created_at = _time.monotonic() - 3600
+        waiting = relay_mod.relay_for('waiting-owner')
+        waiting._seen_at = _time.monotonic() - relay_mod.SEEN_FOR_S - 1
+        waiting._capabilities = frozenset({'marketplace.promotions'})
+        waiting._outbox.append({'type': 'marketplace.promote'})
+        assert 'stale-owner' in relay_mod._relays
+        ready = relay_mod.ready_sellers(relay_mod.MARKETPLACE_PROMOTIONS)
+        assert 'stale-owner' not in relay_mod._relays
+        assert 'fresh-owner' in relay_mod._relays
+        assert 'waiting-owner' in relay_mod._relays
+        assert ready == ['fresh-owner']
+    finally:
+        relay_mod._relays.clear()
+
+
+def test_prune_keeps_a_relay_that_reconnects_during_the_remote_lookup(monkeypatch):
+    import time as _time
+
+    relay_mod = __import__('anteroom.services.hosted_browser_relay', fromlist=['x'])
+    relay_mod._relays.clear()
+    try:
+        relay = relay_mod.relay_for('reconnecting-owner')
+        relay._seen_at = _time.monotonic() - relay_mod.SEEN_FOR_S - 1
+        relay._capabilities = frozenset({'marketplace.promotions'})
+
+        def reconnect_during_lookup(_owner, _device):
+            relay._outbox.append({'type': 'marketplace.promote', 'message_id': 'queued-1'})
+            return False
+
+        monkeypatch.setattr('anteroom.services.device_routes.remote_fresh', reconnect_during_lookup)
+        assert relay_mod.prune_stale_relays() == 0
+        assert relay_mod._relays.get('reconnecting-owner') is relay
+        assert relay._outbox and relay._outbox[0]['message_id'] == 'queued-1'
+    finally:
+        relay_mod._relays.clear()

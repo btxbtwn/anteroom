@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import json
 import logging
 import os
@@ -87,6 +88,7 @@ class ReplyWaits:
     def __init__(self):
         self._waits: dict[str, asyncio.Future] = {}
         self._wait_jobs: dict[str, str] = {}
+        self._reply_lock = threading.RLock()
 
     def register_wait(self, request_id: str, job_id: str | None = None) -> asyncio.Future:
         from anteroom.services.chrome_wait_connections import check_released
@@ -94,31 +96,36 @@ class ReplyWaits:
         check_released()
         self.cancel_wait(request_id)
         fut = asyncio.get_running_loop().create_future()
-        self._waits[request_id] = fut
-        if job_id:
-            self._wait_jobs[request_id] = job_id
+        with self._reply_lock:
+            self._waits[request_id] = fut
+            if job_id:
+                self._wait_jobs[request_id] = job_id
         return fut
 
     def resolve_wait(self, request_id: str, payload: dict) -> None:
-        self._wait_jobs.pop(request_id, None)
-        fut = self._waits.pop(request_id, None)
+        with self._reply_lock:
+            self._wait_jobs.pop(request_id, None)
+            fut = self._waits.pop(request_id, None)
         if fut and not fut.done():
             fut.set_result(payload)
 
     def is_waiting(self, request_id: str) -> bool:
-        fut = self._waits.get(request_id)
+        with self._reply_lock:
+            fut = self._waits.get(request_id)
         return bool(fut and not fut.done())
 
     def cancel_wait(self, request_id: str) -> None:
-        self._wait_jobs.pop(request_id, None)
-        fut = self._waits.pop(request_id, None)
+        with self._reply_lock:
+            self._wait_jobs.pop(request_id, None)
+            fut = self._waits.pop(request_id, None)
         if fut and not fut.done():
             fut.cancel()
 
     def cancel_waits_for_job(self, job_id: str) -> None:
-        for request_id, wait_job_id in list(self._wait_jobs.items()):
-            if wait_job_id == job_id:
-                self.cancel_wait(request_id)
+        with self._reply_lock:
+            request_ids = [request_id for request_id, wait_job_id in self._wait_jobs.items() if wait_job_id == job_id]
+        for request_id in request_ids:
+            self.cancel_wait(request_id)
 
 
 class ExtensionManager(ReplyWaits):

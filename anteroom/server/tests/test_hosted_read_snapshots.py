@@ -143,11 +143,12 @@ def test_inventory_refreshes_share_work_until_the_seller_data_changes(cloud, sig
     assert len(calls) == 2, 'A committed change must rebuild the snapshot'
 
 
-def test_hosted_attention_uses_the_snapshot_cache_until_something_changes(cloud, signing_keys, monkeypatch):  # noqa: F811
+def test_hosted_attention_uses_the_snapshot_cache_until_something_changes(request, monkeypatch):
     from anteroom.services import home_dashboard
 
-    client, _engine = cloud
-    alice = headers(signing_keys)
+    client, _engine = request.getfixturevalue("cloud")
+    keys = request.getfixturevalue("signing_keys")
+    alice = headers(keys)
     monkeypatch.setitem(snapshots.REBUILD_SECONDS, 'attention', 0.0)
     original = home_dashboard.attention_inbox
     calls: list[int] = []

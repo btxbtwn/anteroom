@@ -61,26 +61,39 @@ async def check_seller(owner: str, recovered: set[str]) -> None:
 MAX_CONCURRENT_DB_STEPS = 2
 
 
-async def check_ready_sellers(recovered: set[str]) -> None:
-    ready = set(ready_sellers(MARKETPLACE_PROMOTIONS))
+def _monitor_disconnected(owner: str) -> bool:
+    with use(for_seller(owner)), SessionLocal() as db:
+        if not promotion_automations.has_enabled_automations(db):
+            return False
+        history = promotion_automations.tick_history("chrome")
+        promotion_automations.report_overdue(db, history=history, reason="chrome_disconnected", skip_cloud=True)
+        return True
 
-    def check_disconnected(owner):
-        with use(for_seller(owner)), SessionLocal() as db:
-            history = promotion_automations.tick_history("chrome")
-            promotion_automations.report_overdue(db, history=history, reason="chrome_disconnected", skip_cloud=True)
+
+async def check_ready_sellers(recovered: set[str]) -> None:
+    # ready_sellers may look up remote device routes; keep those DB reads off the event loop.
+    ready = set(await asyncio.to_thread(ready_sellers, MARKETPLACE_PROMOTIONS))
 
     async def check(owner):
         try:
             if owner in ready:
                 await check_seller(owner, recovered)
-            else:
-                await run_worker_db_step(check_disconnected, owner)
+                return owner, True
+            kept = await run_worker_db_step(_monitor_disconnected, owner)
+            return owner, bool(kept)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a seller's failed round must not stop others
             promotion_automations.log_pass_failure(owner, "chrome")
+            return owner, True
+
     with limit_worker_db_steps(asyncio.Semaphore(MAX_CONCURRENT_DB_STEPS)):
-        await asyncio.gather(*(check(owner) for owner in ready | recovered))
+        outcomes = await asyncio.gather(*(check(owner) for owner in ready | recovered))
+    # Forget disconnected owners that no longer have enabled promotion rules, so
+    # the recovered set stays bounded by live rules instead of every seller ever seen.
+    for owner, kept in outcomes:
+        if owner not in ready and not kept:
+            recovered.discard(owner)
 
 
 async def serve() -> None:
