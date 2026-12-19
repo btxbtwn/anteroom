@@ -735,6 +735,33 @@ describe("eBay", () => {
     expect(calls.filter((call) => call.url.includes("/destination") && call.method === "PUT")).toHaveLength(0);
   });
 
+  it("forwards an image search with the validated image bytes and stays unstored", async () => {
+    const device = await register();
+    await connectEbay(device.token, "seller-image-search");
+    route("POST", /buy\/browse\/v1\/item_summary\/search_by_image/, () => ({ total: 0, itemSummaries: [] }));
+    const request = (body) => relay("/studio/ebay/research", authed(device.token, { method: "POST", body: JSON.stringify(body) }));
+    const response = await request({
+      operation: "image",
+      params: { limit: "25", offset: "0", filter: "buyingOptions:{FIXED_PRICE}" },
+      image: "AQIDBA==",
+    });
+    expect(response.status).toBe(200);
+    const call = calls.find((entry) => entry.url.includes("/buy/browse/v1/item_summary/search_by_image"));
+    expect(call.body).toBe('{"image":"AQIDBA=="}');
+    expect(call.headers.get("content-type")).toBe("application/json");
+    expect(new URL(call.url).searchParams.get("limit")).toBe("25");
+    expect(new URL(call.url).searchParams.get("filter")).toBe("buyingOptions:{FIXED_PRICE}");
+    const callsBefore = calls.length;
+    expect((await request({ operation: "image", params: {}, image: "AQ=D" })).status).toBe(400);
+    expect((await request({ operation: "image", params: {}, image: "" })).status).toBe(400);
+    const duplicate = await relay("/studio/ebay/research", authed(device.token, {
+      method: "POST",
+      body: '{"operation":"image","params":{},"image":"AQID","image":"AAAA"}',
+    }));
+    expect(duplicate.status).toBe(400);
+    expect(calls).toHaveLength(callsBefore);
+  });
+
   it("resolves and uses an allowlisted regional eBay taxonomy tree", async () => {
     const device = await register();
     await connectEbay(device.token, "seller-canadian-taxonomy");

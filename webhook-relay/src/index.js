@@ -28,6 +28,7 @@ import {
   logEtsyQuota,
 } from "./etsy.js";
 import { extractEbayEvent, extractEtsyEvent } from "./extract.js";
+import { parseResearchBody } from "./research_body.js";
 import { Inbox } from "./inbox.js";
 import { callbackPage, privacyPage } from "./pages.js";
 import {
@@ -92,6 +93,35 @@ async function readBody(request, limit = MAX_BODY_BYTES) {
     offset += chunk.byteLength;
   }
   return new TextDecoder().decode(bytes);
+}
+
+// Read a body into one bounded buffer without copying it through a string.
+// Stops and cancels as soon as the limit is crossed, even on a chunked body.
+async function readBytes(request, limit) {
+  const declared = Number(request.headers.get("content-length") ?? 0);
+  if (declared > limit) return null;
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  let buffer = new Uint8Array(declared > 0 ? declared : Math.min(limit, 64 * 1024));
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.byteLength > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    if (size + value.byteLength > buffer.length) {
+      let capacity = buffer.length || 64 * 1024;
+      while (capacity < size + value.byteLength) capacity = Math.min(limit, capacity * 2);
+      const grown = new Uint8Array(capacity);
+      grown.set(buffer.subarray(0, size));
+      buffer = grown;
+    }
+    buffer.set(value, size);
+    size += value.byteLength;
+  }
+  return buffer.subarray(0, size);
 }
 
 async function readJson(request, limit = MAX_BODY_BYTES) {
@@ -472,11 +502,11 @@ async function handleStudio(request, env, url, deviceId, ctx) {
         return json({ error: "too many research requests, try again in a minute" }, 429, { "retry-after": "60" });
       }
     }
-    const body = await readBody(request, MAX_RESEARCH_BODY_BYTES);
+    const body = await readBytes(request, MAX_RESEARCH_BODY_BYTES);
     if (body === null) return json({ error: "image too large" }, 413);
-    let input;
-    try { input = JSON.parse(body); } catch { return json({ error: "invalid research request" }, 400); }
-    return ebayResearch(env, input);
+    let parsed;
+    try { parsed = parseResearchBody(body); } catch { return json({ error: "invalid research request" }, 400); }
+    return ebayResearch(env, parsed.input, parsed.imageBytes);
   }
   if (pathname === "/studio/stream") {
     if (request.headers.get("upgrade") !== "websocket") return json({ error: "expected websocket" }, 426);
