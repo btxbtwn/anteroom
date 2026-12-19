@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1634 — 2026-12-19
+
+- Keep the business assistant's cached shop snapshot slim and load full listing details only when a lookup asks for them, avoiding retaining every listing's JSON across sellers.
+
 ## 0.1.1633 — 2026-12-19
 
 - Build chat and generation marketplace forms from one shared snapshot with cached editor definitions and no forced Mercari quote refresh, while explicit Reload fields still refreshes live choices.

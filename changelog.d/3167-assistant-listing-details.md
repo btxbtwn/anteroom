@@ -1,1 +1,0 @@
-- Keep the business assistant's cached shop snapshot slim and load full listing details only when a lookup asks for them, avoiding retaining every listing's JSON across sellers.
