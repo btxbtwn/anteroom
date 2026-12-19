@@ -10,6 +10,7 @@ import {
   type BulkRunMode,
 } from "../bulkRegenerate";
 import { refreshAfterReset } from "./ClearListingButton";
+import { refreshInventory } from "../api/inventoryRefresh";
 import {
   chatOwnsGeneration,
   clearChatGenerating,
@@ -102,7 +103,7 @@ export function useBulkRegenerate(chatOpen: (id: string) => boolean) {
             ...(drop.allow_increase ? { allow_increase: true } : {}),
           });
           void queryClient.invalidateQueries({ queryKey: ["listing", id] });
-          void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+          refreshInventory(queryClient);
           void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", id] });
         },
         async reset(id) {

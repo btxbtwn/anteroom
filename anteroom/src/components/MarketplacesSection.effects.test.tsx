@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import type { NativeDrafts, PreflightGap } from "../api/nativeMarketplaces";
 import { desktopRuntime, WorkspaceRuntimeProvider } from "../app/runtime";
-import { MarketplacesLayout, MarketplacesSection, useReportFixTargets } from "./MarketplacesSection";
+import { MarketplacesLayout, MarketplacesSection, invalidateMarketplaceAction, useReportFixTargets } from "./MarketplacesSection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -20,12 +20,14 @@ vi.mock("@tanstack/react-query", async (original) => ({
   ...(await original<typeof import("@tanstack/react-query")>()),
   useQuery,
   useMutation,
-  useQueryClient: () => ({ getQueryData, invalidateQueries, setQueryData: vi.fn() }),
+  useQueryClient: () => ({ getQueryData, invalidateQueries, setQueryData: vi.fn(), getQueryCache: () => ({ findAll: () => [] }) }),
 }));
 
+let queryUpdatedAt = 1;
+
 function mockQueries(drafts: NativeDrafts, gaps: PreflightGap[] = [], marketplace: "depop" | "ebay" = "depop") {
-  useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) =>
-    queryKey[0] === "native-marketplaces"
+  useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) => {
+    const result = queryKey[0] === "native-marketplaces"
       ? { data: drafts, error: null, isError: false, isPending: false }
       : queryKey[0] === "marketplace-listings"
         ? { data: {}, error: null, isPending: false }
@@ -33,14 +35,16 @@ function mockQueries(drafts: NativeDrafts, gaps: PreflightGap[] = [], marketplac
           ? { data: {}, isSuccess: true, isPending: false }
           : queryKey[0] === "native-preflight"
             ? { data: { marketplaces: { [marketplace]: { gaps, missing: [] } } }, isPending: false, isPlaceholderData: false, isFetching: false, isError: false }
-            : { data: { shipping: [], processing: [] }, isPending: false, error: null },
-  );
+            : { data: { shipping: [], processing: [] }, isPending: false, error: null };
+    return { ...result, dataUpdatedAt: queryUpdatedAt };
+  });
   useMutation.mockReturnValue({ mutate: vi.fn(), isPending: false, error: null, variables: undefined });
 }
 
 describe("MarketplacesSection lifecycle effects", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    queryUpdatedAt = 1;
   });
 
   it.each(["depop", "mercari"] as const)("reconnects %s listing actions in Chrome", async (market) => {
@@ -563,6 +567,124 @@ describe("MarketplacesSection lifecycle effects", () => {
         writable: true,
         value: originalMatchMedia,
       });
+    }
+  });
+});
+
+
+describe("marketplace action invalidation", () => {
+  it("skips inventory and home for reads, cancels, reconnects and failures; coalesces inventory on listings", async () => {
+    const client = {
+      invalidateQueries: vi.fn().mockResolvedValue(undefined),
+      getQueryCache: () => ({ findAll: () => [] }),
+    };
+    const keys = { nativeKey: ["native-marketplaces", "item"], liveKey: ["marketplace-listings", "item"],
+      historyKey: ["marketplace-history", "item"], convId: "item" };
+    const calledWith = (key: string) => client.invalidateQueries.mock.calls
+      .some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+
+    client.invalidateQueries.mockClear();
+    invalidateMarketplaceAction(client as never, keys, "check", false);
+    expect(calledWith("conversations")).toBe(false);
+    expect(calledWith("home")).toBe(false);
+
+    client.invalidateQueries.mockClear();
+    invalidateMarketplaceAction(client as never, keys, "cancel", false);
+    expect(calledWith("conversations")).toBe(false);
+    expect(calledWith("home")).toBe(false);
+
+    client.invalidateQueries.mockClear();
+    invalidateMarketplaceAction(client as never, keys, "update", true);
+    expect(calledWith("conversations")).toBe(false);
+    expect(calledWith("home")).toBe(false);
+
+    client.invalidateQueries.mockClear();
+    invalidateMarketplaceAction(client as never, keys, "reconnect", false);
+    expect(calledWith("conversations")).toBe(false);
+    expect(calledWith("home")).toBe(false);
+    expect(calledWith("marketplace-sessions")).toBe(true);
+
+    client.invalidateQueries.mockClear();
+    invalidateMarketplaceAction(client as never, keys, "list", false);
+    await Promise.resolve();
+    expect(calledWith("conversations")).toBe(false);
+    expect(calledWith("home")).toBe(false);
+    expect(client.invalidateQueries.mock.calls.some(([options]) => typeof options?.predicate === "function")).toBe(false);
+
+    client.invalidateQueries.mockClear();
+    invalidateMarketplaceAction(client as never, keys, "reset", false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calledWith("conversations")).toBe(false);
+    expect(calledWith("home")).toBe(true);
+    expect(client.invalidateQueries.mock.calls.some(([options]) => typeof options?.predicate === "function")).toBe(true);
+  });
+});
+
+
+describe("marketplace action completion refresh", () => {
+  it("refreshes inventory and home when the native poll sees a running action finish", async () => {
+    mockQueries({ depop: { state: "publishing", running: true } });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(
+        <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
+      ));
+      invalidateQueries.mockClear();
+      mockQueries({ depop: { state: "published", running: false } });
+      await act(() => root.render(
+        <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
+      ));
+      await Promise.resolve();
+      const calledWith = (key: string) => invalidateQueries.mock.calls
+        .some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+      expect(calledWith("home")).toBe(true);
+      expect(calledWith("conversations")).toBe(false);
+      expect(invalidateQueries.mock.calls.some(([options]) => typeof options?.predicate === "function")).toBe(true);
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+    }
+  });
+});
+
+
+describe("marketplace action completion fallback", () => {
+  it("refreshes inventory and home when the poll transitions settled-to-settled after a List", async () => {
+    queryUpdatedAt = 1;
+    mockQueries({ depop: { state: "published", job_id: "old-job" } });
+    const mutations: Array<{ onMutate?: unknown; onSuccess?: (data: unknown, vars: unknown) => void; onSettled?: unknown }> = [];
+    useMutation.mockImplementation((options) => {
+      mutations.push(options);
+      return { mutate: vi.fn(), isPending: false, error: null, variables: undefined };
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(
+        <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
+      ));
+      const action = mutations.find((options) => options.onMutate && options.onSuccess && options.onSettled);
+      expect(action).toBeDefined();
+      await act(() => action!.onSuccess!({}, { marketplace: "depop", kind: "list" }));
+      invalidateQueries.mockClear();
+      queryUpdatedAt = Date.now() + 1000;
+      mockQueries({ depop: { state: "published", job_id: "new-job" } });
+      await act(() => root.render(
+        <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
+      ));
+      await Promise.resolve();
+      const calledWith = (key: string) => invalidateQueries.mock.calls
+        .some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+      expect(calledWith("home")).toBe(true);
+      expect(calledWith("conversations")).toBe(false);
+      expect(invalidateQueries.mock.calls.some(([options]) => typeof options?.predicate === "function")).toBe(true);
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
     }
   });
 });

@@ -128,6 +128,7 @@ import type { EbayOffer, EbayOfferSelection, EbayOffersStatus, EbayWaterfallStep
 import type { EbayListing, EbayPageData, EbayPayload, EbayResult, EbayReview } from "./ebay";
 import type { ChromeImportMarketplace, ImportMarketplace, ImportReview, MarketplaceImportHeld, MarketplaceImportPage, MarketplaceImportResult } from "./inventoryImport";
 import type { EtsyListing, EtsyListingState, EtsyOrders, EtsyOrderStatus, EtsyPage, EtsyShop } from "./etsy";
+import { mapWithConcurrency } from "../lib/concurrency";
 
 const BASE = "/api";
 const seg = (value: string) => encodeURIComponent(value);
@@ -551,9 +552,53 @@ async function refreshMarketplaceForm(
   }
 }
 
-function postHostedPhoto(convId: string, file: File, marketplace?: string): Promise<Response> {
+const MAX_HOSTED_PHOTO_UPLOADS = 4;
+let hostedPhotoUploadsInFlight = 0;
+const hostedPhotoUploadWaiters: Array<() => void> = [];
+
+/** Bound all hosted photo uploads across concurrent folders to one seller's batch. */
+async function withHostedPhotoUploadSlot<T>(work: () => Promise<T>): Promise<T> {
+  if (hostedPhotoUploadsInFlight < MAX_HOSTED_PHOTO_UPLOADS) {
+    hostedPhotoUploadsInFlight += 1;
+  } else {
+    await new Promise<void>((resolve) => hostedPhotoUploadWaiters.push(resolve));
+  }
+  try {
+    return await work();
+  } finally {
+    const next = hostedPhotoUploadWaiters.shift();
+    if (next) next();
+    else hostedPhotoUploadsInFlight -= 1;
+  }
+}
+
+const HOSTED_PHOTO_UPLOAD_TIMEOUT_MS = 120_000;
+
+async function postHostedPhoto(convId: string, file: File, marketplace?: string): Promise<Response> {
   const query = marketplace ? `?marketplace=${encodeURIComponent(marketplace)}` : "";
-  return studioFetch(`${BASE}/drafts/${encodeURIComponent(convId)}/photos${query}`, { method: "POST", body: file });
+  const url = `${BASE}/drafts/${encodeURIComponent(convId)}/photos${query}`;
+  const session = currentHostedSession();
+  for (let busyAttempts = 0; ; busyAttempts += 1) {
+    if (currentHostedSession() !== session) throw new Error("Your account changed. Open the request again.");
+    const response = await withHostedPhotoUploadSlot(async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), HOSTED_PHOTO_UPLOAD_TIMEOUT_MS);
+      try {
+        return await studioFetch(url, { method: "POST", body: file, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    if (response.ok) return response;
+    const data = await response.clone().json().catch(() => null);
+    const detail = typeof data?.detail === "string" ? data.detail.trim() : "";
+    const retryAfter = retryAfterMs(response.headers.get("Retry-After"));
+    if (isUploadSlotBusy(response.status, detail, retryAfter) && busyAttempts < MAX_UPLOAD_BUSY_RETRIES) {
+      await sleepAbortable(Math.min(MAX_UPLOAD_RETRY_MS, retryAfter ?? DEFAULT_UPLOAD_RETRY_MS));
+      continue;
+    }
+    return response;
+  }
 }
 
 export type GenerationRating = {
@@ -1266,15 +1311,22 @@ export const api = {
     uploadPhotos: (convId: string, files: File[], marketplace?: string): Promise<PhotoUploadResult> => trackPhotoUpload(convId, async () => {
       if (hasHostedApiSession()) return (async () => {
         const uploaded = new Map<string, string>(); const errors: string[] = [];
-        for (const file of files) {
-          if (file.size > 10 * 1024 * 1024) { errors.push(`${file.name}: choose a photo smaller than 10 MB.`); continue; }
+        // General uploads can be saved speculatively and reordered afterwards; a
+        // marketplace form's photos have no reorder route, so keep those in order.
+        const uploadLimit = marketplace ? 1 : 4;
+        const outcomes = await mapWithConcurrency(files, uploadLimit, async (file) => {
+          if (file.size > 10 * 1024 * 1024) return { error: `${file.name}: choose a photo smaller than 10 MB.` };
           try {
             const response = await postHostedPhoto(convId, file, marketplace);
-            if (!response.ok) { errors.push(`${file.name}: could not upload this photo.`); continue; }
-            uploaded.set((await response.json()).id, file.name);
+            if (!response.ok) return { error: `${file.name}: could not upload this photo.` };
+            return { id: (await response.json()).id, name: file.name };
           } catch {
-            errors.push(`${file.name}: could not upload this photo. Check your connection and try again.`);
+            return { error: `${file.name}: could not upload this photo. Check your connection and try again.` };
           }
+        });
+        for (const outcome of outcomes) {
+          if (outcome.error) errors.push(outcome.error);
+          else if (outcome.id) uploaded.set(outcome.id, outcome.name!);
         }
         if (uploaded.size === 0) {
           return { ok: errors.length === 0, count: 0, photos: [], errors };
@@ -1284,6 +1336,22 @@ export const api = {
           photos = await request<ListingPhoto[]>(`/conversations/${seg(convId)}/photos${marketplace ? `?marketplace=${seg(marketplace)}` : ""}`);
         } catch {
           errors.push("Some photos were saved, but Anteroom couldn't refresh the photo list. Check your connection and reload.");
+        }
+        if (!marketplace) {
+          const general = photos.filter(photo => !photo.marketplace);
+          const existing = general.filter(photo => !uploaded.has(photo.id)).map(photo => photo.id);
+          const selected = outcomes.flatMap(outcome => outcome.id ? [outcome.id] : []);
+          const orderedIds = [...existing, ...selected];
+          const sameSet = orderedIds.length === general.length && new Set(orderedIds).size === general.length;
+          if (sameSet && orderedIds.some((id, index) => id !== general[index]?.id)) {
+            try {
+              await api.conversations.reorderPhotos(convId, orderedIds);
+              photos = [...general.filter(photo => !uploaded.has(photo.id)),
+                ...selected.flatMap(id => general.filter(photo => photo.id === id))];
+            } catch {
+              errors.push("Some photos were saved, but Anteroom couldn't save their order. Drag them into order or try again.");
+            }
+          }
         }
         // Hosted storage uses a generic name. Keep this upload's source names
         // by ID, so preview rotations cannot shift after a failed upload.

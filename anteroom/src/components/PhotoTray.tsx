@@ -28,9 +28,10 @@ interface Props {
   convId: string;
   /** When a folder pick expands into several item folders, App can focus the first draft and discard a blank origin draft. */
   onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean, originConvId?: string) => void;
+  onBulkListingCreated?: (listing: BulkListingUploadResult, generate: boolean, originConvId?: string) => void;
 }
 
-export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
+export function PhotoTray({ convId, onBulkListingsCreated, onBulkListingCreated }: Props) {
   const runtime = useWorkspaceRuntime();
   const queryClient = useQueryClient();
   const studioPending = usePhotoStudioPending(convId);
@@ -168,14 +169,18 @@ export function PhotoTray({ convId, onBulkListingsCreated }: Props) {
     setUploading(true);
     setUploadError(null);
     try {
-      const listings = await createBulkPhotoListings(items, bulkDefaults, api.conversations);
+      const listings = await createBulkPhotoListings(items, bulkDefaults, api.conversations, {
+        onListing: onBulkListingCreated
+          ? (listing) => { onBulkListingCreated(listing, generate, convId); }
+          : undefined,
+      });
       const createdIds = listings.flatMap((listing) => (listing.convId ? [listing.convId] : []));
       const errors = listings.flatMap((listing) => listing.errors);
       const totalPhotos = listings.reduce((sum, listing) => sum + listing.count, 0);
       await Promise.all(createdIds.map((id) => (
         queryClient.invalidateQueries({ queryKey: ["photos", id] })
       )));
-      onBulkListingsCreated?.(listings, generate, convId);
+      onBulkListingsCreated?.(listings, onBulkListingCreated ? false : generate, convId);
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       const title = `Started ${createdIds.length} listings`;
       const description = `Added ${totalPhotos} photo${totalPhotos === 1 ? "" : "s"} from separate folders.`;

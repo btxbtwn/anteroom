@@ -1,0 +1,2 @@
+- Refresh inventory and home data once per marketplace action or bulk price drop instead of after every selected listing and read-only check.
+- Upload hosted photos and bulk-upload folders with bounded concurrency with a request deadline, upload-slot busy retries, and persisted selected photo order, start generating each folder's draft as soon as its photos finish, and keep photo rotation errors in file order.

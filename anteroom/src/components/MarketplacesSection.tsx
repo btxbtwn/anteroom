@@ -47,6 +47,7 @@ import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketp
 import { canonicalFieldKey, rowForField } from "./nativeFieldWarnings";
 import { ebayPromotionMessage, ebayPromotionRate } from "../listingPaths";
 import { useListingSessionActive } from "./listingSession";
+import { refreshInventory } from "../api/inventoryRefresh";
 
 type Marketplace = DelistMarketplace;
 const ORDER: Marketplace[] = ["ebay", "etsy", "poshmark", "mercari", "depop"];
@@ -486,7 +487,7 @@ export function MarketplacesLayout({
       if (!result.recorded.length) return;
       queryClient.setQueryData(liveKey, result.listings);
       void queryClient.invalidateQueries({ queryKey: historyKey });
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      refreshInventory(queryClient);
       void queryClient.invalidateQueries({ queryKey: ["sales-ledger"] });
       void queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
@@ -503,25 +504,37 @@ export function MarketplacesLayout({
   const drafts: NativeDrafts = native.data ?? {};
   const runningKey = Object.entries(drafts).filter(([, draft]) => isRunning(draft) || draft.verification).map(([name]) => name).join(",");
   const wasRunning = useRef({ convId, runningKey });
+  const pendingCompletions = useRef(new Map<string, number>());
   useEffect(() => {
     if (wasRunning.current.convId !== convId) {
+      pendingCompletions.current.clear();
       wasRunning.current = { convId, runningKey };
       return;
     }
+    // If the poll skipped the running state, the action start timestamp still
+    // tells us when a List/Update we launched has settled.
+    let pendingCompleted = false;
+    for (const [marketplace, startedAt] of pendingCompletions.current) {
+      const draft = (native.data as Record<string, NativeDraft | undefined> | undefined)?.[marketplace];
+      if (native.dataUpdatedAt > startedAt && !isRunning(draft) && !draft?.verification) {
+        pendingCompletions.current.delete(marketplace);
+        pendingCompleted = true;
+      }
+    }
     // An action just ended: what is live, Needs attention, and the job list changed with it.
-    if (wasRunning.current.runningKey && wasRunning.current.runningKey !== runningKey) {
+    if ((wasRunning.current.runningKey && wasRunning.current.runningKey !== runningKey) || pendingCompleted) {
       void queryClient.invalidateQueries({ queryKey: ["marketplace-listings", convId] });
       void queryClient.invalidateQueries({ queryKey: ["marketplace-history", convId] });
       void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
       void queryClient.invalidateQueries({ queryKey: ["conversation", convId] });
       void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", convId] });
-      void queryClient.invalidateQueries({ queryKey: ["home"] });
       void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
+      refreshInventory(queryClient);
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
       void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
     }
     wasRunning.current = { convId, runningKey };
-  }, [convId, runningKey, queryClient]);
+  }, [convId, runningKey, native.data, native.dataUpdatedAt, queryClient]);
   const [now, setNow] = useState(() => Date.now());
   const waiting = Object.values(drafts).some((draft) => secondsUntil(draft?.retry_after, now) > 0);
   useEffect(() => {
@@ -608,25 +621,19 @@ export function MarketplacesLayout({
       setActionErrors((current) => ({ ...current, [marketplace]: error.message }));
     },
     onSuccess: (data, { marketplace, kind }) => {
+      if (kind === "list" || kind === "update") {
+        pendingCompletions.current.set(marketplace, Date.now());
+        return;
+      }
       if (kind !== "reconnect") return;
       const session = data as ExtensionSessionConnect | undefined;
       if (typeof session?.signed_in !== "boolean") return;
       void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
       setReconnected((current) => ({ ...current, [marketplace]: session }));
     },
-    onSettled: (_data, _error, { marketplace }) => {
+    onSettled: (_data, error, { marketplace, kind }) => {
       setStarting((current) => ({ ...current, [marketplace]: undefined }));
-      void queryClient.invalidateQueries({ queryKey: nativeKey });
-      void queryClient.invalidateQueries({ queryKey: ["native-editor-form", convId] });
-      void queryClient.invalidateQueries({ queryKey: liveKey });
-      void queryClient.invalidateQueries({ queryKey: historyKey });
-      void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      void queryClient.invalidateQueries({ queryKey: ["conversation", convId] });
-      void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", convId] });
-      void queryClient.invalidateQueries({ queryKey: ["home"] });
-      void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
-      void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
+      invalidateMarketplaceAction(queryClient, { nativeKey, liveKey, historyKey, convId }, kind, Boolean(error));
     },
   });
   const delist = useMutation({
@@ -641,7 +648,7 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: liveKey });
       void queryClient.invalidateQueries({ queryKey: historyKey });
       // The sidebar row drops the delisted marketplaces and may read Draft.
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      refreshInventory(queryClient);
     },
   });
   const mark = useMutation({
@@ -662,7 +669,7 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: liveKey });
       void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: nativeKey });
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      refreshInventory(queryClient);
       void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
       void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
     },
@@ -690,7 +697,7 @@ export function MarketplacesLayout({
       void queryClient.invalidateQueries({ queryKey: liveKey });
       void queryClient.invalidateQueries({ queryKey: historyKey });
       void queryClient.invalidateQueries({ queryKey: nativeKey });
-      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      refreshInventory(queryClient);
       void queryClient.invalidateQueries({ queryKey: ["sales-ledger"] });
       void queryClient.invalidateQueries({ queryKey: ["analytics"] });
     },
@@ -1731,6 +1738,45 @@ export function MarketplacesLayout({
 }
 
 /** The marketplace rail and the selected marketplace's actions, used on its own in tests. */
+/** Refresh only what a marketplace action actually changed. */
+export function invalidateMarketplaceAction(
+  queryClient: import("@tanstack/react-query").QueryClient,
+  keys: { nativeKey: readonly unknown[]; liveKey: readonly unknown[]; historyKey: readonly unknown[]; convId: string },
+  kind: ActionKind,
+  failed: boolean,
+): void {
+  const { nativeKey, liveKey, historyKey, convId } = keys;
+  void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
+  if (failed) {
+    void queryClient.invalidateQueries({ queryKey: nativeKey });
+    return;
+  }
+  if (kind === "check" || kind === "cancel") {
+    void queryClient.invalidateQueries({ queryKey: nativeKey });
+    void queryClient.invalidateQueries({ queryKey: liveKey });
+    void queryClient.invalidateQueries({ queryKey: historyKey });
+    return;
+  }
+  if (kind === "reconnect") {
+    void queryClient.invalidateQueries({ queryKey: ["marketplace-sessions"] });
+    return;
+  }
+  void queryClient.invalidateQueries({ queryKey: nativeKey });
+  void queryClient.invalidateQueries({ queryKey: ["native-editor-form", convId] });
+  void queryClient.invalidateQueries({ queryKey: liveKey });
+  void queryClient.invalidateQueries({ queryKey: historyKey });
+  void queryClient.invalidateQueries({ queryKey: ["conversation", convId] });
+  void queryClient.invalidateQueries({ queryKey: ["price-drop-preview", convId] });
+  void queryClient.invalidateQueries({ queryKey: ["draft-schedule", convId] });
+  void queryClient.invalidateQueries({ queryKey: ["scheduled-drafts"] });
+  // list/update launch a background job; refresh inventory/home when the
+  // native poll sees it finish, not at launch. Reset is synchronous.
+  if (kind === "reset") {
+    refreshInventory(queryClient);
+    void queryClient.invalidateQueries({ queryKey: ["home"] });
+  }
+}
+
 export function MarketplacesSection(props: MarketplaceProps & { selected?: string }) {
   return (
     <MarketplacesLayout {...props} ids={ORDER} selected={props.selected ?? ""} onSelect={() => {}}>
