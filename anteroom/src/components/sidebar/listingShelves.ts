@@ -68,6 +68,21 @@ export function settledAnchorMs(listing: Listing): number {
   return Math.max(soldAtMs(listing), timestampMs(listing.settled_at)) || timestampMs(listing.updated_at);
 }
 
+/** Sort by an anchor computed once per listing, not on every comparator call. */
+export function sortedByActiveAnchor<T extends Listing>(listings: T[]): T[] {
+  return listings
+    .map((listing) => ({ listing, anchor: activeAnchorMs(listing) }))
+    .sort((left, right) => right.anchor - left.anchor)
+    .map((entry) => entry.listing);
+}
+
+export function sortedBySettledAnchor<T extends Listing>(listings: T[]): T[] {
+  return listings
+    .map((listing) => ({ listing, anchor: settledAnchorMs(listing) }))
+    .sort((left, right) => right.anchor - left.anchor || left.listing.id.localeCompare(right.listing.id))
+    .map((entry) => entry.listing);
+}
+
 export function compactRelativeTime(iso?: string | null, now = Date.now()): string {
   const then = timestampMs(iso);
   if (!then) return "";

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_LISTING_FILTERS,
   LISTING_STATUS_TABS,
@@ -8,9 +8,11 @@ import {
   activeFilterCount,
   filterListings,
   labelOptions,
+  labelFacets,
   listingStatusTab,
   listingTab,
   marketplaceOptions,
+  marketplaceOptionSets,
   matchesSearch,
   noMatchingListingsMessage,
   removeActiveFilter,
@@ -664,5 +666,37 @@ describe("active filter chips and empty-list messaging", () => {
       'No matching listings for "Denim" with Not listed on Mercari and Not listed on Depop.',
     );
     expect(noMatchingListingsMessage([])).toBe("No matching listings");
+  });
+});
+
+describe("sort and facet passes", () => {
+  it("parses sort timestamps once per listing", () => {
+    const rows = Array.from({ length: 200 }, (_, index) => ({
+      ...tee,
+      id: `row-${index}`,
+      created_at: `2026-01-${String((index % 28) + 1).padStart(2, "0")}T00:00:00Z`,
+      updated_at: `2026-02-${String((index % 28) + 1).padStart(2, "0")}T00:00:00Z`,
+    }));
+    const parse = vi.spyOn(Date, "parse");
+    try {
+      for (const sort of ["created_desc", "created_asc", "modified_desc", "modified_asc", "stalest", "freshest", "sold_desc"] as const) {
+        parse.mockClear();
+        sortListings(rows, sort);
+        expect(parse.mock.calls.length).toBeLessThanOrEqual(rows.length);
+      }
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("computes marketplace options and label facets in one pass with the same output", () => {
+    const preferred = ["ebay", "poshmark", "mercari"];
+    expect(marketplaceOptionSets(inventory, preferred)).toEqual({
+      listed: marketplaceOptions(inventory, preferred, false),
+      missing: marketplaceOptions(inventory, preferred, true),
+    });
+    expect(labelFacets(inventory)).toEqual({ labels: labelOptions(inventory), counts: labelCounts(inventory) });
+    const carried = marketplaceCounts(inventory);
+    expect(notListedOnCounts(inventory, preferred, carried)).toEqual(notListedOnCounts(inventory, preferred));
   });
 });

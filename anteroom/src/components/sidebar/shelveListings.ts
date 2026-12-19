@@ -1,5 +1,5 @@
 import { filterListings, listingTab, sortListings, visibleInInventory, type ListingFilters } from "../inventoryFilters";
-import { activeAnchorMs, settledAnchorMs, type Listing } from "./listingShelves";
+import { sortedByActiveAnchor, sortedBySettledAnchor, type Listing } from "./listingShelves";
 
 /**
  * The sidebar's rows for a search and filter set: open listings above
@@ -14,8 +14,8 @@ export function shelveListings(
   openListingId: string | null,
 ): { shown: Listing[]; matched: number } {
   const visible = filterListings(listings, needle, filters);
-  const active = visible.filter((listing) => !listing.settled_at).sort((left, right) => activeAnchorMs(right) - activeAnchorMs(left));
-  const settled = visible.filter((listing) => listing.settled_at).sort((left, right) => settledAnchorMs(right) - settledAnchorMs(left) || left.id.localeCompare(right.id));
+  const active = sortedByActiveAnchor(visible.filter((listing) => !listing.settled_at));
+  const settled = sortedBySettledAnchor(visible.filter((listing) => listing.settled_at));
   const ordered = sortListings([...active, ...settled], filters.sort);
   const shown = ordered.filter((listing) => visibleInInventory(listing, filters.status, Boolean(needle)));
   if (openListingId && !shown.some((listing) => listing.id === openListingId)) {

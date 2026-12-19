@@ -11,7 +11,7 @@ import {
   type ListingStatusFilter,
 } from "./inventoryFilters";
 import { missingDetail, needsText } from "./readiness";
-import { activeAnchorMs, settledAnchorMs, type Listing } from "./sidebar/listingShelves";
+import { sortedByActiveAnchor, sortedBySettledAnchor, type Listing } from "./sidebar/listingShelves";
 
 export type MarketplaceCellKind = "listed" | "sold" | "draft" | "needs" | "failed" | "working" | "delisted" | "not_listed";
 
@@ -105,8 +105,7 @@ export function inventoryRows<T extends Listing>(
 ): T[] {
   const visible = filterListings([...listings], needle, { ...DEFAULT_LISTING_FILTERS, ...extra, status, sort })
     .filter((listing) => visibleInInventory(listing, status, Boolean(needle)));
-  const active = visible.filter((listing) => !listing.settled_at).sort((left, right) => activeAnchorMs(right) - activeAnchorMs(left));
-  const settled = visible.filter((listing) => listing.settled_at)
-    .sort((left, right) => settledAnchorMs(right) - settledAnchorMs(left) || left.id.localeCompare(right.id));
+  const active = sortedByActiveAnchor(visible.filter((listing) => !listing.settled_at));
+  const settled = sortedBySettledAnchor(visible.filter((listing) => listing.settled_at));
   return sortListings([...active, ...settled], sort);
 }

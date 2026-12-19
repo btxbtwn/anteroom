@@ -342,6 +342,7 @@ export function ListingFilters({
   missingSkuCount,
   staleCounts,
   onChange,
+  onOpenChange,
 }: {
   filters: Filters;
   /** Listings per status tab; null while the inventory is still loading. */
@@ -379,6 +380,7 @@ export function ListingFilters({
   /** How many listings each staleness cutoff would keep, keyed by its days. */
   staleCounts: Record<number, number>;
   onChange: (next: Filters) => void;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const chosen = activeFilterCount(filters);
   const chips = activeFilterChips(filters);
@@ -459,7 +461,7 @@ export function ListingFilters({
       </div>
 
       <div className="@container/filters flex items-center gap-1">
-        <Menu>
+        <Menu onOpenChange={onOpenChange}>
           <MenuTrigger
             data-active={chosen > 0}
             className={cn(SIDEBAR_ROW, "h-7 max-[900px]:h-11 w-auto gap-1.5 px-2 text-xs data-[popup-open]:bg-sidebar-row-hover [&>svg]:size-3.5")}

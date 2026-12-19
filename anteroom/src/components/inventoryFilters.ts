@@ -342,9 +342,37 @@ export function statusForSort(sort: ListingSortId, status: ListingStatusFilter):
   return sort === "sold_desc" ? "sold" : status;
 }
 
+function numericSortKey(sort: ListingSortId): { key: (listing: FilterableListing) => number | null; direction: 1 | -1 } | null {
+  switch (sort) {
+    case "created_desc":
+      return { key: (listing) => timeMs(listing.created_at), direction: -1 };
+    case "created_asc":
+      return { key: (listing) => timeMs(listing.created_at), direction: 1 };
+    case "modified_desc":
+      return { key: (listing) => timeMs(listing.updated_at), direction: -1 };
+    case "modified_asc":
+      return { key: (listing) => timeMs(listing.updated_at), direction: 1 };
+    case "stalest":
+      return { key: (listing) => oldestLiveListedMs(listing) || null, direction: 1 };
+    case "freshest":
+      return { key: (listing) => oldestLiveListedMs(listing) || null, direction: -1 };
+    case "sold_desc":
+      return { key: (listing) => soldAtMs(listing) || null, direction: -1 };
+    default:
+      return null;
+  }
+}
+
 export function sortListings<T extends FilterableListing>(listings: T[], sort: ListingSortId): T[] {
   const compare = compareListings(sort);
-  return compare ? [...listings].sort(compare) : listings;
+  if (!compare) return listings;
+  const numeric = numericSortKey(sort);
+  if (!numeric) return [...listings].sort(compare);
+  // Parse each timestamp once instead of inside every comparator call.
+  return listings
+    .map((listing) => ({ listing, key: numeric.key(listing) }))
+    .sort((left, right) => byNumber(left.key, right.key, numeric.direction))
+    .map((entry) => entry.listing);
 }
 
 /**
@@ -375,16 +403,27 @@ export function statusCounts(
   return counts;
 }
 
-/** Every label in the inventory, deduped case-insensitively. */
-export function labelOptions(listings: FilterableListing[]): string[] {
+/** Every label in the inventory, deduped case-insensitively, with its count in one pass. */
+export function labelFacets(listings: FilterableListing[]): { labels: string[]; counts: Record<string, number> } {
   const seen = new Map<string, string>();
+  const counts: Record<string, number> = {};
   for (const listing of listings) {
+    const own = new Set<string>();
     for (const label of listing.vendoo_labels || []) {
       const key = lower(label);
-      if (key && !seen.has(key)) seen.set(key, label);
+      if (!key) continue;
+      own.add(key);
+      if (!seen.has(key)) seen.set(key, label);
     }
+    for (const key of own) counts[key] = (counts[key] || 0) + 1;
   }
-  return [...seen.values()].sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
+  const labels = [...seen.values()].sort((left, right) => left.localeCompare(right, undefined, { sensitivity: "base" }));
+  return { labels, counts };
+}
+
+/** Every label in the inventory, deduped case-insensitively. */
+export function labelOptions(listings: FilterableListing[]): string[] {
+  return labelFacets(listings).labels;
 }
 
 /**
@@ -392,18 +431,28 @@ export function labelOptions(listings: FilterableListing[]): string[] {
  * the inventory uses. A marketplace nothing sits on yet is only worth a row when
  * the question is what is missing from it, which is what `includeUnused` asks.
  */
+export function marketplaceOptionSets(
+  listings: FilterableListing[],
+  preferred: string[],
+): { listed: string[]; missing: string[] } {
+  const used = new Set<string>();
+  for (const listing of listings) {
+    for (const id of listedOn(listing)) used.add(id);
+  }
+  const extra = [...used].filter((id) => !preferred.includes(id)).sort();
+  return {
+    listed: [...preferred.filter((id) => used.has(id)), ...extra],
+    missing: [...preferred, ...extra],
+  };
+}
+
 export function marketplaceOptions(
   listings: FilterableListing[],
   preferred: string[],
   includeUnused = false,
 ): string[] {
-  const used = new Set<string>();
-  for (const listing of listings) {
-    for (const id of listedOn(listing)) used.add(id);
-  }
-  const ordered = includeUnused ? preferred : preferred.filter((id) => used.has(id));
-  const extra = [...used].filter((id) => !preferred.includes(id)).sort();
-  return [...ordered, ...extra];
+  const sets = marketplaceOptionSets(listings, preferred);
+  return includeUnused ? sets.missing : sets.listed;
 }
 
 export function activeFilterCount(filters: ListingFilters): number {
@@ -489,20 +538,17 @@ export function marketplaceCounts(listings: FilterableListing[]): Record<string,
 }
 
 /** How many of these listings each of the marketplaces is missing from. */
-export function notListedOnCounts(listings: FilterableListing[], marketplaces: string[]): Record<string, number> {
-  const carried = marketplaceCounts(listings);
+export function notListedOnCounts(
+  listings: FilterableListing[],
+  marketplaces: string[],
+  carried: Record<string, number> = marketplaceCounts(listings),
+): Record<string, number> {
   return Object.fromEntries(marketplaces.map((id) => [id, listings.length - (carried[id] || 0)]));
 }
 
 /** The same for labels, keyed the way `labelOptions` names them. */
 export function labelCounts(listings: FilterableListing[]): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const listing of listings) {
-    for (const label of new Set((listing.vendoo_labels || []).map(lower))) {
-      counts[label] = (counts[label] || 0) + 1;
-    }
-  }
-  return counts;
+  return labelFacets(listings).counts;
 }
 
 /** How many listings each staleness cutoff would keep, including the seller's own stale threshold. */
@@ -511,10 +557,14 @@ export function staleCounts(
   now: number = Date.now(),
   thresholdDays?: number,
 ): Record<number, number> {
-  const counts: Record<number, number> = {};
   const options = [...new Set([...STALE_DAY_OPTIONS, ...(thresholdDays ? [thresholdDays] : [])])].sort((a, b) => a - b);
-  for (const days of options) {
-    counts[days] = listings.filter((listing) => isStale(listing, days, now)).length;
+  const counts: Record<number, number> = Object.fromEntries(options.map((days) => [days, 0]));
+  for (const listing of listings) {
+    if (String(listing.status || "draft") === "sold") continue;
+    const age = listedDaysAgo(listing, now);
+    for (const days of options) {
+      if (days <= 0 || (age !== null && age >= days)) counts[days] += 1;
+    }
   }
   return counts;
 }
