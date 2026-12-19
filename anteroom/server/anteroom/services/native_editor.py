@@ -5,11 +5,12 @@ import asyncio
 import inspect
 import logging
 import re
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field as dc_field
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
@@ -18,6 +19,9 @@ from anteroom.services.native_marketplaces import NativeMarketplaceError
 
 
 _log = logging.getLogger(__name__)
+
+# A form read may fail through any marketplace/API/database layer; one bad market must not hide the others.
+FORM_BUILD_ERRORS = (NativeMarketplaceError, httpx.HTTPError, SQLAlchemyError, ValueError, KeyError, TypeError, RuntimeError, OSError, TimeoutError)
 
 
 @dataclass(frozen=True)
@@ -109,12 +113,7 @@ def _category_failure_types(exc: BaseException) -> str:
     return " > ".join(labels)
 
 
-def form_snapshot(db: Session, conv_id: str, marketplace: str, revision_id: str | None, *, preload: bool = True) -> FormSnapshot:
-    """The plain data a form is built from: the marketplace snapshot, saved listing, and cached schemas.
-
-    Rolls back before returning, so no connection is held while eBay, Chrome
-    or Mercari answer.
-    """
+def _form_context(db: Session, conv_id: str, revision_id: str | None):
     conv = ConversationRepo(db).get(conv_id)
     if not conv:
         raise NativeMarketplaceError(404, "Conversation not found")
@@ -122,9 +121,13 @@ def form_snapshot(db: Session, conv_id: str, marketplace: str, revision_id: str 
     revision = ListingRepo(db).get_revision(listing.current_revision_id) if listing else None
     if revision_id and (revision is None or revision.id != revision_id):
         raise NativeMarketplaceError(409, "The listing changed. Refresh its category choices.")
-    # A draft nobody has generated yet still opens every form, empty, for the seller to fill in.
     listing_json = revision.listing_json if revision else {}
-    snapshot = direct_preflight.prepare(db, conv, listing_json, marketplace)
+    return conv, listing_json
+
+
+def _snapshot_from_prepared(
+    db: Session, conv_id: str, listing_json: dict, snapshot: dict, marketplace: str, *, preload: bool,
+) -> FormSnapshot:
     if marketplace == "ebay":
         from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 
@@ -133,8 +136,43 @@ def form_snapshot(db: Session, conv_id: str, marketplace: str, revision_id: str 
         ).filter(MarketplaceListing.state.in_(LIVE_STATES)).scalar()
         snapshot["_promotion_listing_id"] = live_id
     schemas, choices = _preload_form_caches(db, snapshot, marketplace) if preload else ({}, {})
-    db.rollback()
     return FormSnapshot(snapshot=snapshot, listing_json=listing_json, schemas=schemas, choices=choices)
+
+
+def form_snapshots(
+    db: Session, conv_id: str, marketplaces: Iterable[str], revision_id: str | None = None, *, preload: bool = True,
+) -> dict[str, FormSnapshot | Exception]:
+    """Build several marketplaces' form inputs in one short DB session and base snapshot."""
+    conv, listing_json = _form_context(db, conv_id, revision_id)
+    base = direct_preflight.prepare_base(db, conv, listing_json)
+    results: dict[str, FormSnapshot | Exception] = {}
+    try:
+        for marketplace in marketplaces:
+            try:
+                snapshot = direct_preflight.prepare_from_base(db, base, marketplace)
+                results[marketplace] = _snapshot_from_prepared(
+                    db, conv_id, listing_json, snapshot, marketplace, preload=preload,
+                )
+            except FORM_BUILD_ERRORS as exc:
+                results[marketplace] = exc
+    finally:
+        db.rollback()
+    return results
+
+
+def form_snapshot(db: Session, conv_id: str, marketplace: str, revision_id: str | None, *, preload: bool = True) -> FormSnapshot:
+    """The plain data a form is built from: the marketplace snapshot, saved listing, and cached schemas.
+
+    Rolls back before returning, so no connection is held while eBay, Chrome
+    or Mercari answer.
+    """
+    conv, listing_json = _form_context(db, conv_id, revision_id)
+    # A draft nobody has generated yet still opens every form, empty, for the seller to fill in.
+    snapshot = direct_preflight.prepare(db, conv, listing_json, marketplace)
+    try:
+        return _snapshot_from_prepared(db, conv_id, listing_json, snapshot, marketplace, preload=preload)
+    finally:
+        db.rollback()
 
 
 async def build_form(snapshot: dict, listing_json: dict, marketplace: str, *, refresh: bool = False) -> dict:

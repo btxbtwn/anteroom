@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+from functools import lru_cache
 
 from sqlalchemy.orm import Session
 
@@ -23,13 +24,19 @@ def _latest_listing_and_notes(db: Session, conv_id: str) -> tuple[dict | None, s
     return copy.deepcopy(revisions[0].listing_json), (conv.notes if conv else None)
 
 
+@lru_cache(maxsize=1)
+def _editor_definitions() -> dict:
+    """Parsed listing-editor-fields.json, reused for every prompt."""
+    return json.loads((skills_dir() / "list-this/references/listing-editor-fields.json").read_text())
+
+
 async def forms_prompt(conv_id: str, option_catalog=None) -> str:
     from anteroom.database import in_worker_session
 
     listing, notes = await in_worker_session(_latest_listing_and_notes, conv_id)
     if listing is None:
         return ""
-    definitions = json.loads((skills_dir() / "list-this/references/listing-editor-fields.json").read_text())
+    definitions = _editor_definitions()
     markets = set(get_selected_marketplaces()) | set(listing.get(native_contract.KEY) or {})
     native = await native_field_fill.load_forms(conv_id, markets, include_depop_category_picker=True)
     forms: dict[str, dict] = {
