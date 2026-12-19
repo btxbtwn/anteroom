@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useListingSessionActive } from "./listingSession";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { splitLabels } from "./itemLabels";
@@ -48,18 +49,20 @@ export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRai
   const [saveError, setSaveError] = useState<string | null>(null);
   // The tag size shows once the item has one, and stays while the seller retypes it.
   const [tagSizeShown, setTagSizeShown] = useState(false);
+  const sessionActive = useListingSessionActive();
   const showsLabels = part === "labels" || (part === "notes" && !labelsInRail);
-  const labelHistory = useLabelHistory(showsLabels);
+  const labelHistory = useLabelHistory(showsLabels && sessionActive);
 
   const { data: conv } = useQuery({
     queryKey: ["conversation", convId],
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
+    enabled: sessionActive,
   });
 
   const { data: packageDimensionSettings } = useQuery({
     queryKey: ["settings-package-dimensions"],
     queryFn: api.settings.packageDimensions,
-    enabled: part !== "labels",
+    enabled: sessionActive && part !== "labels",
   });
   const defaultPackageDimensions = packageDimensionSettings
     ? `${packageDimensionSettings.length}x${packageDimensionSettings.width}x${packageDimensionSettings.height}`
@@ -136,7 +139,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRai
   };
 
   const { data: locationData } = useQuery({
-    queryKey: STOCK_LOCATIONS_QUERY_KEY, queryFn: api.stockLocations.list, enabled: part === "notes",
+    queryKey: STOCK_LOCATIONS_QUERY_KEY, queryFn: api.stockLocations.list, enabled: sessionActive && part === "notes",
   });
   const locations = locationData?.locations ?? [];
   const chooseLocation = async (locationId: string) => {

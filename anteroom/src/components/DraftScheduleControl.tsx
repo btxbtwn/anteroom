@@ -30,6 +30,7 @@ import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { Switch } from "./ui/switch";
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
+import { useListingSessionActive } from "./listingSession";
 
 const MARKETS = ["ebay", "etsy", "poshmark", "mercari", "depop"] as const;
 
@@ -41,9 +42,11 @@ function defaultFuture(): string {
 }
 
 function useDraftSchedule(convId: string) {
+  const sessionActive = useListingSessionActive();
   return useQuery({
     queryKey: ["draft-schedule", convId],
     queryFn: () => api.draftSchedule.get(convId),
+    enabled: sessionActive,
   });
 }
 

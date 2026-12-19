@@ -46,6 +46,7 @@ import {
 import { MarketplaceMessagesContext, uniqueMarketplaceMessages } from "./marketplaceMessages";
 import { canonicalFieldKey, rowForField } from "./nativeFieldWarnings";
 import { ebayPromotionMessage, ebayPromotionRate } from "../listingPaths";
+import { useListingSessionActive } from "./listingSession";
 
 type Marketplace = DelistMarketplace;
 const ORDER: Marketplace[] = ["ebay", "etsy", "poshmark", "mercari", "depop"];
@@ -393,6 +394,7 @@ export function MarketplacesLayout({
   const runtime = useWorkspaceRuntime();
   const bridge = useChromeBridge();
   const phone = usePhoneLayout();
+  const sessionActive = useListingSessionActive();
   // Which marketplaces this app can act on: all of them on the Mac, eBay on the web.
   const canAct = (marketplace: string) => runtime.actionMarketplaces.has(marketplace);
   disabled = disabled || runtime.actionMarketplaces.size === 0;
@@ -402,27 +404,28 @@ export function MarketplacesLayout({
   const appStatus = useQuery({
     queryKey: ["status"],
     queryFn: ({ signal }) => api.status({ signal }),
+    enabled: sessionActive,
     staleTime: 60_000,
     retry: false,
   });
   const directConnections = useQuery({
     queryKey: ["direct-connections"],
     queryFn: api.directConnections.status,
-    enabled: hasDirectActions,
+    enabled: sessionActive && hasDirectActions,
     staleTime: 30_000,
     retry: false,
   });
   const extensionStatus = useQuery({
     queryKey: ["extension-status"],
     queryFn: api.extension.status,
-    enabled: !runtime.hosted && hasChromeActions,
+    enabled: sessionActive && !runtime.hosted && hasChromeActions,
     staleTime: 15_000,
     retry: false,
   });
   const marketplaceSessions = useQuery({
     queryKey: ["marketplace-sessions"],
     queryFn: api.marketplaceSessions.status,
-    enabled: hasChromeActions && (runtime.hosted ? runtime.features.has("marketplace_sessions") : Boolean(extensionStatus.data?.connected)),
+    enabled: sessionActive && hasChromeActions && (runtime.hosted ? runtime.features.has("marketplace_sessions") : Boolean(extensionStatus.data?.connected)),
     staleTime: 60_000,
     retry: false,
   });
@@ -446,18 +449,21 @@ export function MarketplacesLayout({
   const liveKey = ["marketplace-listings", convId];
   // List runs in the background: poll while any marketplace action is running.
   const native = useQuery({ queryKey: nativeKey, queryFn: ({ signal }) => api.nativeMarketplaces.status(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: (query) => {
       const rows = Object.values(query.state.data ?? {});
       if (rows.some(isRunning)) return pollMs(1500);
       return rows.some((draft) => draft.verification && draft.verification !== "needs_review") ? pollMs(5000) : false;
     } });
   const live = useQuery({ queryKey: liveKey, queryFn: ({ signal }) => api.marketplaceListings.get(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: (query) => Object.values(query.state.data ?? {}).some((entry) =>
       entry.state === "deleting" || ["checking", "waiting_for_chrome", "reconnect"].includes(entry.verification ?? "")) ? pollMs(5000) : false });
   const historyKey = ["marketplace-history", convId] as const;
   const marketplaceHistory = useQuery({
     queryKey: historyKey,
     queryFn: ({ signal }) => api.marketplaceListings.history(convId, undefined, { signal }),
+    enabled: sessionActive,
     staleTime: 30_000,
   });
   // A save can fix the fields a failed List asked for, which clears that error on the server.
@@ -533,12 +539,12 @@ export function MarketplacesLayout({
 
   const etsyCreating = !listings.etsy?.listing_id && !drafts.etsy?.draft_url;
   const etsyDefaults = useQuery({ queryKey: ["etsy-listing-defaults"], queryFn: () => api.etsy.listingDefaults(),
-    enabled: canAct("etsy") && etsyCreating, staleTime: 60_000, retry: false });
+    enabled: sessionActive && canAct("etsy") && etsyCreating, staleTime: 60_000, retry: false });
   const etsyReady = Boolean(etsyDefaults.data?.shipping_profile_id && etsyDefaults.data?.readiness_state_id && etsyDefaults.data?.return_policy_id);
   const preflight = useQuery({
     queryKey: ["native-preflight", convId, revisionId],
     queryFn: () => api.nativeMarketplaces.preflight(convId, revisionId),
-    enabled: runtime.actionMarketplaces.size > 0 && Boolean(revisionId),
+    enabled: sessionActive && runtime.actionMarketplaces.size > 0 && Boolean(revisionId),
     staleTime: 15_000,
     // Every save is a new revision. Keep the last answer on screen until the new one
     // arrives, so the pane above the form does not collapse and shift the form.

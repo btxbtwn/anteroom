@@ -197,34 +197,38 @@ export function ListingEditor({
   const { data: jobs } = useQuery({
     queryKey: ["jobs", convId],
     queryFn: ({ signal }) => api.jobs.list(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: (query) => (sessionActive ? conversationJobsPollMs(query.state.data, chatBusy) : false),
   });
 
   const listingQuery = useQuery({
     queryKey: ["listing", convId],
     queryFn: ({ signal }) => api.listings.get(convId, { signal }),
-    enabled: !unsaved,
+    enabled: sessionActive && !unsaved,
   });
   const { data } = listingQuery;
 
   const { data: marketplaceSettings } = useQuery({
     queryKey: ["settings-marketplaces"],
     queryFn: api.settings.marketplaces,
+    enabled: sessionActive,
   });
   const conversationQuery = useQuery({
     queryKey: ["conversation", convId],
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
+    enabled: sessionActive,
   });
   const { data: conversation } = conversationQuery;
   const { data: bundleData } = useQuery({
     queryKey: ["bundle", convId],
     queryFn: () => api.bundles.get(convId),
-    enabled: Boolean(conversation?.is_bundle),
+    enabled: sessionActive && Boolean(conversation?.is_bundle),
     retry: false,
   });
   const { data: photos } = useQuery({
     queryKey: ["photos", convId],
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
+    enabled: sessionActive,
   });
   const hasPhotos = Boolean(photos?.length);
   // A failed read must not look like an empty listing: blank labels, notes and
@@ -274,6 +278,7 @@ export function ListingEditor({
   const { data: activity } = useQuery({
     queryKey: ["activity", convId],
     queryFn: ({ signal }) => api.conversations.activity(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: (query) => (sessionActive ? activityPollMs(Boolean(query.state.data?.busy)) : false),
   });
   useListingRevisionSync(
@@ -600,6 +605,7 @@ export function StructuredEditor({
   inventoryInRail?: boolean;
 }) {
   const runtime = useWorkspaceRuntime();
+  const sessionActive = useListingSessionActive();
   const formRef = React.useRef<HTMLFieldSetElement>(null);
   const editingDisabled = React.useRef(Boolean(disabled));
   React.useEffect(() => {
@@ -616,7 +622,7 @@ export function StructuredEditor({
   const { data: pricingRules } = useQuery({
     queryKey: ["settings-pricing-rules"],
     queryFn: api.settings.pricingRules,
-    enabled: Boolean(MARKETPLACE_PRICE_KEYS[tab]),
+    enabled: sessionActive && Boolean(MARKETPLACE_PRICE_KEYS[tab]),
   });
   const rulesEnabled = pricingRules?.enabled === true;
   const [autoReloadingMarket, setAutoReloadingMarket] = React.useState<string | null>(null);
@@ -633,7 +639,7 @@ export function StructuredEditor({
   // include it so its refreshed dependent choices reach the editor too.
   const nativeQuery = useQuery({
     ...nativeFormOptions(convId, tab, listing, revisionId),
-    enabled: nativeTab && !saving && autoReloadingMarket === null,
+    enabled: sessionActive && nativeTab && !saving && autoReloadingMarket === null,
     placeholderData: (previous, previousQuery) => {
       const key = previousQuery?.queryKey;
       if (!previous || previous.marketplace !== tab || key?.[1] !== convId || key?.[2] !== tab) return undefined;
@@ -651,7 +657,7 @@ export function StructuredEditor({
   const preflight = useQuery({
     queryKey: ["native-preflight", convId, revisionId],
     queryFn: () => api.nativeMarketplaces.preflight(convId, revisionId),
-    enabled: runtime.actionMarketplaces.size > 0 && nativeTab && Boolean(revisionId) && !saving,
+    enabled: sessionActive && runtime.actionMarketplaces.size > 0 && nativeTab && Boolean(revisionId) && !saving,
     staleTime: 15_000,
     placeholderData: (previous) => previous,
   });
@@ -660,7 +666,7 @@ export function StructuredEditor({
   const formsQuery = useQuery({
     queryKey: ["listing-fields", convId],
     queryFn: ({ signal }) => api.listings.fields(convId, { signal }),
-    enabled: !nativeTab && !inventoryOnly,
+    enabled: sessionActive && !nativeTab && !inventoryOnly,
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     placeholderData: (previous) => previous,
@@ -669,34 +675,35 @@ export function StructuredEditor({
   const dropdownQuery = useQuery({
     queryKey: ["catalog-dropdown-options"],
     queryFn: api.catalog.dropdownOptions,
-    enabled: !nativeTab && !inventoryOnly,
+    enabled: sessionActive && !nativeTab && !inventoryOnly,
     staleTime: Infinity,
   });
   const { data: dropdownOptions } = dropdownQuery;
   const { data: inventoryLocation } = useQuery({
     queryKey: ["settings-ebay-inventory-location"],
     queryFn: api.settings.ebayInventoryLocation,
-    enabled: !inventoryOnly,
+    enabled: sessionActive && !inventoryOnly,
     staleTime: 30_000,
   });
   const { data: packageDefault } = useQuery({
     queryKey: ["settings-package-dimensions"],
     queryFn: api.settings.packageDimensions,
-    enabled: tab === "general" && !inventoryOnly,
+    enabled: sessionActive && tab === "general" && !inventoryOnly,
   });
   const { data: labelCostData } = useQuery({
     queryKey: LABEL_COSTS_QUERY_KEY,
     queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
-    enabled: showsCost,
+    enabled: sessionActive && showsCost,
   });
   const { data: itemConv } = useQuery({
     queryKey: ["conversation", convId],
     queryFn: ({ signal }) => api.conversations.get(convId, { signal }),
-    enabled: showsCost,
+    enabled: sessionActive && showsCost,
   });
   const { data: savedDefaults } = useQuery({
     queryKey: ["settings-listing-defaults"],
     queryFn: api.settings.listingDefaults,
+    enabled: sessionActive,
     staleTime: 30_000,
   });
   const queryClient = useQueryClient();

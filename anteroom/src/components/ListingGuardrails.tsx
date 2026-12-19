@@ -18,6 +18,7 @@ import { BULK_MARKETPLACES, BulkMarketplaceDialog } from "./BulkMarketplaceDialo
 import { marketplaceName } from "./marketplaceNames";
 import { Button } from "./ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
+import { useListingSessionActive } from "./listingSession";
 
 /** The warning lines this listing shows, in the order the seller reads them. */
 export function guardrailWarnings({ listing, drift, warnMissingSku, inactive, floorHits = [], validationWarnings = [] }: {
@@ -69,10 +70,11 @@ export function ListingGuardrails({ convId, listing, drift = [], floorHits = [],
   validationWarnings?: readonly Record<string, string>[];
 }) {
   const runtime = useWorkspaceRuntime();
+  const sessionActive = useListingSessionActive();
   const [relistOpen, setRelistOpen] = useState(false);
-  const { data: rules } = useQuery({ queryKey: ["settings-pricing-rules"], queryFn: api.settings.pricingRules });
-  const { data: presets } = useQuery({ queryKey: ["settings-shipping-presets"], queryFn: api.settings.shippingPresets });
-  const { data: warningSettings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings });
+  const { data: rules } = useQuery({ queryKey: ["settings-pricing-rules"], queryFn: api.settings.pricingRules, enabled: sessionActive });
+  const { data: presets } = useQuery({ queryKey: ["settings-shipping-presets"], queryFn: api.settings.shippingPresets, enabled: sessionActive });
+  const { data: warningSettings } = useQuery({ queryKey: ["settings-listing-warnings"], queryFn: api.settings.listingWarnings, enabled: sessionActive });
   const applyRules = useMutation({
     mutationFn: (before: ListingData) => api.settings.applyPricingRules(before),
     onSuccess: (result, before) => onChange(before, result.listing, "pricing"),

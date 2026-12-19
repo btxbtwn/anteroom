@@ -8,6 +8,7 @@ import { addLabel, removeLabel, splitLabels } from "./itemLabels";
 import { LABEL_COSTS_QUERY_KEY } from "./labelCosts";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { useListingSessionActive } from "./listingSession";
 
 const RECENT_LABELS_KEYS = ["anteroom.recent-labels", "vendoo-studio.recent-labels"] as const;
 
@@ -43,28 +44,30 @@ function clearLegacyStoredLabels() {
  */
 export function useLabelHistory(enabled = true) {
   const queryClient = useQueryClient();
+  const sessionActive = useListingSessionActive();
+  const active = enabled && sessionActive;
   const migratedLabelsRef = useRef(false);
 
   const { data: conversations } = useQuery({
     queryKey: ["conversations"],
     queryFn: ({ signal }) => api.conversations.list({ signal }),
-    enabled,
+    enabled: active,
   });
 
   const { data: uiPrefs } = useQuery({
     queryKey: ["settings-ui"],
     queryFn: api.settings.ui,
-    enabled,
+    enabled: active,
   });
 
   const { data: labelCostData } = useQuery({
     queryKey: LABEL_COSTS_QUERY_KEY,
     queryFn: ({ signal }) => api.businessExpenses.labelCosts(signal),
-    enabled,
+    enabled: active,
   });
 
   useEffect(() => {
-    if (!enabled || !uiPrefs || migratedLabelsRef.current) return;
+    if (!active || !uiPrefs || migratedLabelsRef.current) return;
     migratedLabelsRef.current = true;
     const legacy = readLegacyStoredLabels();
     if (!legacy.length) return;
@@ -81,7 +84,7 @@ export function useLabelHistory(enabled = true) {
       .catch(() => {
         migratedLabelsRef.current = false;
       });
-  }, [enabled, uiPrefs, queryClient]);
+  }, [active, uiPrefs, queryClient]);
 
   const hiddenLabelKeys = useMemo(
     () => new Set((uiPrefs?.hidden_vendoo_labels || []).map((label) => label.toLowerCase())),
