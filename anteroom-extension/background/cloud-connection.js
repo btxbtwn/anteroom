@@ -12,8 +12,15 @@
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const UPLOAD_TOKEN_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{20,200}$/i;
   const RELAY_TOKEN_RE = UPLOAD_TOKEN_RE;
-  const RELAY_HEARTBEAT_MS = 10000;
+  // Local keepalive runs under MV3's 30-second idle timeout; the network beat
+  // reports presence less often than that, while active /next polling also refreshes it.
+  const RELAY_HEARTBEAT_MS = 20000;
+  const RELAY_BEAT_REPORT_MS = 60000;
   const RELAY_RETRY_MS = 3000;
+  const RELAY_IDLE_BASE_MS = 1000;
+  const RELAY_IDLE_MAX_MS = 5000;
+  const CLOUD_RELAY_ALARM = 'anteroom-cloud-relay';
+  const CLOUD_RELAY_ALARM_PERIOD_MINUTES = 1;
   const RELAY_MAX_RUNNING = 8;
   const CLOUD_SESSION_MARKET = 'poshmark';
   const PAGE_ACTIONS = new Set(['status', 'connect', 'disconnect']);
@@ -144,6 +151,23 @@
     async function writeApprovals(records) { await api.storage.local.set({ [APPROVALS_KEY]: records }); }
     async function readRelayTokens() { return (await api.storage.local.get(RELAY_TOKENS_KEY))[RELAY_TOKENS_KEY] || {}; }
     async function writeRelayTokens(records) { await api.storage.local.set({ [RELAY_TOKENS_KEY]: records }); }
+    async function readRelayState() {
+      try {
+        const stored = await api.storage.local.get([RELAY_TOKENS_KEY, APPROVALS_KEY]);
+        const tokens = stored && typeof stored === 'object' ? stored[RELAY_TOKENS_KEY] : undefined;
+        const approvals = stored && typeof stored === 'object' ? stored[APPROVALS_KEY] : undefined;
+        if (tokens !== undefined || approvals !== undefined) {
+          return { tokens: tokens || {}, approvals: approvals || {} };
+        }
+      } catch { /* Fall back to separate reads. */ }
+      return { tokens: await readRelayTokens(), approvals: await readApprovals() };
+    }
+    function updateCloudRelayAlarm(active) {
+      try {
+        if (active) api.alarms?.create?.(CLOUD_RELAY_ALARM, { periodInMinutes: CLOUD_RELAY_ALARM_PERIOD_MINUTES });
+        else api.alarms?.clear?.(CLOUD_RELAY_ALARM);
+      } catch { /* Alarms unavailable. */ }
+    }
     // An approval from before approvals expired has no time and counts as expired.
     const live = approval => UUID.test(approval?.connectionId || '') && Number.isFinite(approval.approvedAt)
       && now() - approval.approvedAt < APPROVAL_TTL && approval.approvedAt <= now();
@@ -165,8 +189,11 @@
       state.active = false;
       if (state.beatTimer != null) clock.clearInterval(state.beatTimer);
       if (state.retryTimer != null) clock.clearTimeout(state.retryTimer);
+      if (state.idleTimer != null) clock.clearTimeout(state.idleTimer);
       if (state.wakeRetry) { const wake = state.wakeRetry; state.wakeRetry = null; wake(); }
+      if (state.wakeIdle) { const wake = state.wakeIdle; state.wakeIdle = null; wake(); }
       workerRelays.delete(accountId);
+      if (!workerRelays.size) updateCloudRelayAlarm(false);
     }
     async function forgetRelayTokens(accountId, { revoke = true } = {}) {
       const tokens = await readRelayTokens();
@@ -182,26 +209,35 @@
       state.wakeRetry = done;
       state.retryTimer = clock.setTimeout(done, RELAY_RETRY_MS);
     });
+    const relayIdle = (state, delay) => new Promise(resolve => {
+      if (!state.active) { resolve(undefined); return; }
+      const done = () => { state.idleTimer = null; state.wakeIdle = null; resolve(undefined); };
+      state.wakeIdle = done;
+      state.idleTimer = clock.setTimeout(done, delay);
+    });
     async function workerHeartbeat(accountId, state) {
       if (state && !state.active) return;
-      const tokens = await readRelayTokens();
+      const { tokens, approvals } = await readRelayState();
       const entry = tokens[accountId];
-      const approvals = await readApprovals();
       if (state && !state.active) return;
       if (!entry?.token || !live(approvals[accountId])) {
         if (entry?.token) await forgetRelayTokens(accountId, { revoke: true });
         else stopWorkerRelay(accountId);
         return;
       }
-      try {
-        const response = await fetchRelay(`${ORIGIN}/api/bridge-relay/heartbeat`, {
-          method: 'POST', credentials: 'omit', redirect: 'error', signal: timeoutSignal(15000),
-          headers: { 'Content-Type': 'application/json', 'X-Anteroom-Relay-Token': entry.token },
-          body: JSON.stringify({ capabilities: RELAY_CAPABILITIES, version: relayVersion() }),
-        });
-        if (state && !state.active) return;
-        if (response?.status === 401 || response?.status === 403) await forgetRelayTokens(accountId, { revoke: false });
-      } catch { /* The relay loop retries; presence expires without another beat. */ }
+      const nowMs = Date.now();
+      if (!state?.lastBeatAt || nowMs - state.lastBeatAt >= RELAY_BEAT_REPORT_MS) {
+        if (state) state.lastBeatAt = nowMs;
+        try {
+          const response = await fetchRelay(`${ORIGIN}/api/bridge-relay/heartbeat`, {
+            method: 'POST', credentials: 'omit', redirect: 'error', signal: timeoutSignal(15000),
+            headers: { 'Content-Type': 'application/json', 'X-Anteroom-Relay-Token': entry.token },
+            body: JSON.stringify({ capabilities: RELAY_CAPABILITIES, version: relayVersion() }),
+          });
+          if (state && !state.active) return;
+          if (response?.status === 401 || response?.status === 403) await forgetRelayTokens(accountId, { revoke: false });
+        } catch { /* The relay loop retries; presence expires without another beat. */ }
+      }
       // Chrome may end an idle worker; extension API calls reset its idle timer.
       try { await api.runtime?.getPlatformInfo?.(); } catch { /* Older test double. */ }
     }
@@ -285,15 +321,15 @@
     }
     function startWorkerRelay(accountId) {
       if (!runCommand || !verifyApproval || workerRelays.has(accountId)) return;
-      const state = { active: true, beatTimer: null, retryTimer: null, wakeRetry: null };
+      const state = { active: true, beatTimer: null, retryTimer: null, idleTimer: null, wakeRetry: null, wakeIdle: null, idleDelay: 0 };
       workerRelays.set(accountId, state);
+      updateCloudRelayAlarm(true);
       void workerHeartbeat(accountId, state);
       state.beatTimer = clock.setInterval(() => { if (state.active) void workerHeartbeat(accountId, state); }, RELAY_HEARTBEAT_MS);
       const running = new Set();
       void (async () => {
         while (state.active) {
-          const tokens = await readRelayTokens();
-          const approvals = await readApprovals();
+          const { tokens, approvals } = await readRelayState();
           const entry = tokens[accountId];
           if (!entry?.token || !live(approvals[accountId])) {
             if (entry?.token) await forgetRelayTokens(accountId, { revoke: true });
@@ -327,9 +363,12 @@
               return;
             }
             if (response?.status === 204) {
-              await new Promise(resolve => clock.setTimeout(resolve, 0));
+              state.idleDelay = state.idleDelay
+                ? Math.min(RELAY_IDLE_MAX_MS, state.idleDelay * 2) : RELAY_IDLE_BASE_MS;
+              await relayIdle(state, state.idleDelay);
               continue;
             }
+            state.idleDelay = 0;
             if (!response?.ok) throw new Error(`The relay answered ${response?.status}.`);
             const command = await response.json();
             const work = executeWorkerCommand(accountId, entry.token, command)
@@ -344,12 +383,13 @@
     }
     async function wakeWorkerRelays() {
       if (!runCommand || !verifyApproval) return;
-      const tokens = await readRelayTokens();
-      const approvals = await readApprovals();
+      const { tokens, approvals } = await readRelayState();
       for (const accountId of Object.keys(tokens)) {
         if (tokens[accountId]?.token && live(approvals[accountId])) startWorkerRelay(accountId);
         else if (tokens[accountId]?.token) await forgetRelayTokens(accountId, { revoke: true });
       }
+      if (!workerRelays.size) updateCloudRelayAlarm(false);
+      else updateCloudRelayAlarm(true);
     }
     async function closeApproval(record) {
       if (Number.isInteger(record?.pending?.windowId)) {
@@ -747,8 +787,6 @@
   else {
     const bridge = createCloudConnection(chrome, { readForm: readCloudPoshmarkForm, runCommand: runCloudMarketplaceCommand,
       verifyApproval: CloudApprovals.createApprovalVerifier(chrome).verify, protocol: CloudMarketplaceProtocol });
-    const CLOUD_RELAY_ALARM = 'anteroom-cloud-relay';
-    try { chrome.alarms?.create?.(CLOUD_RELAY_ALARM, { periodInMinutes: 0.5 }); } catch { /* Alarms unavailable. */ }
     chrome.alarms?.onAlarm?.addListener?.(alarm => {
       if (alarm?.name === CLOUD_RELAY_ALARM) void bridge.wake();
     });

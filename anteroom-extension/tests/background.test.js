@@ -80,6 +80,18 @@ test('a refused duplicate copy stands down until the reconnect alarm', async () 
   assert.ok(vm.runInContext('ws', worker));
 });
 
+test('a paired socket clears the reconnect alarm and does not rearm it on the next tick', async () => {
+  const vm = require('node:vm');
+  const w = loadWorker();
+  w.__alarms.length = 0;
+  w.__clearedAlarms.length = 0;
+  vm.runInContext('paired = true; ws = { readyState: WebSocket.OPEN };', w);
+  const result = JSON.parse(JSON.stringify(await vm.runInContext('ensureStudioConnection()', w)));
+  assert.equal(result.paired, true);
+  assert.ok(w.__clearedAlarms.includes('studio-reconnect'));
+  assert.equal(w.__alarms.filter(alarm => alarm.name === 'studio-reconnect').length, 0);
+});
+
 test('onUpdateAvailable reloads immediately when no native operation is running', () => {
   const vm = require('node:vm');
   const w = loadWorker();

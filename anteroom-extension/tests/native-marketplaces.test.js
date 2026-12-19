@@ -266,6 +266,30 @@ test('native operation journal prunes expired and excess settled entries while p
   assert.equal(settledCount, 200);
 });
 
+test('journal saves after the first legacy scan read only the index, never all of storage', async () => {
+  const s = setup('poshmark');
+  s.msg.payload.draft_url = null;
+  const store = fullStorage(s.context, {
+    native_operation_expired: { finished: true, at: Date.now() - 8 * 24 * 60 * 60 * 1000, result: { ok: true } },
+  });
+  const get = s.context.chrome.storage.local.get;
+  const keysRead = [];
+  s.context.chrome.storage.local.get = async key => { keysRead.push(key); return get(key); };
+  s.context.runPoshmarkApi = async () => ({ ok: true, state: 'draft' });
+
+  await s.context.handleNativeMarketplaceMessage(s.msg);
+  assert.equal(store.native_operation_expired, undefined);
+  assert.ok(store.anteroom_journal_index_native_operation_, 'the settled index is built by the first scan');
+  keysRead.length = 0;
+
+  await s.context.handleNativeMarketplaceMessage({
+    type: 'marketplace.execute', job_id: 'b0000002',
+    payload: { ...s.msg.payload, operation_id: 'b0000002', marketplace: 'poshmark', action: 'save_draft', draft_url: null },
+  });
+  assert.ok(!keysRead.some(key => key == null), 'steady-state saves must not read the whole storage snapshot');
+  assert.ok(keysRead.includes('anteroom_journal_index_native_operation_'));
+});
+
 test('settled native operations strip shop_before while unsettled publishes keep it until recovery finishes', async () => {
   const s = setup('depop');
   const store = fullStorage(s.context);
