@@ -32,6 +32,7 @@ export type ListingPaneActions = {
   openConnections: (targetId?: string) => void;
   openProviders?: () => void;
   bulkCreated: (listings: BulkListingUploadResult[], generate: boolean, originConvId?: string) => void;
+  bulkListingCreated: (listing: BulkListingUploadResult, generate: boolean, originConvId?: string) => void;
 };
 
 export const ListingChatPane = memo(function ListingChatPane({
@@ -158,6 +159,7 @@ export const ListingEditorPane = memo(function ListingEditorPane({
           onEditInventoryLocation={actions.editInventoryLocation}
           onOpenConnections={actions.openConnections}
           onBulkListingsCreated={actions.bulkCreated}
+          onBulkListingCreated={actions.bulkListingCreated}
           chat={chatNode}
         />
       </Suspense>

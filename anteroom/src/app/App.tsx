@@ -719,8 +719,12 @@ export function App() {
     ) => {
       if ("items" in upload) {
         const originConvId = selectedConvIdRef.current;
-        const listings = await createBulkPhotoListings(upload.items, upload.bulkDefaults, api.conversations);
-        return { mode: "bulk" as const, listings, generate: upload.generate, originConvId };
+        const listings = await createBulkPhotoListings(upload.items, upload.bulkDefaults, api.conversations, {
+          onListing: upload.generate
+            ? (listing) => { if (listing.convId && listing.count > 0) void generateBatch([listing]); }
+            : undefined,
+        });
+        return { mode: "bulk" as const, listings, originConvId };
       }
 
       const { files } = upload;
@@ -760,7 +764,6 @@ export function App() {
         const errors = result.listings.flatMap((row) => row.errors);
         const title = `Started ${createdIds.length} listings`;
         const description = `Added ${totalPhotos} photo${totalPhotos === 1 ? "" : "s"} from separate folders.`;
-        if (result.generate) void generateBatch(result.listings);
         if (errors.length) {
           toastManager.add({ type: "error", title, description: errors.join("; ") });
           return;
@@ -820,6 +823,9 @@ export function App() {
       editInventoryLocation: openShipsFromZip,
       openConnections: (targetId) => openConnections(targetId),
       openProviders,
+      bulkListingCreated: (listing, generate) => {
+        if (generate) void generateBatch([listing]);
+      },
       bulkCreated: (listings, generate, originConvId) => {
         if (generate) void generateBatch(listings);
         const first = listings.find((listing) => listing.convId)?.convId;
@@ -842,6 +848,7 @@ export function App() {
     openConnections: (targetId) => paneHandlers.current?.openConnections(targetId),
     openProviders: () => paneHandlers.current?.openProviders?.(),
     bulkCreated: (listings, generate, originConvId) => paneHandlers.current?.bulkCreated(listings, generate, originConvId),
+    bulkListingCreated: (listing, generate, originConvId) => paneHandlers.current?.bulkListingCreated(listing, generate, originConvId),
   }), []);
   const generation = runtime.features.has("generation");
   const activity = runtime.actionMarketplaces.size > 0

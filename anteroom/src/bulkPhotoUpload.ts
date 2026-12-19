@@ -3,6 +3,7 @@ import type { PhotoFolderGroup } from "./photoDrop";
 import { listingTitleForFolder } from "./photoDrop";
 import { joinLabels, splitLabels } from "./components/itemLabels";
 import { notesWithMeasurements, typedMeasurements, type Garment } from "./components/garmentMeasurements";
+import { mapWithConcurrency } from "./lib/concurrency";
 
 export interface BulkUploadDefaults {
   cog: string;
@@ -74,15 +75,23 @@ export function bulkListingNotes(defaults: BulkUploadDefaults, item: Omit<BulkUp
   return notesWithMeasurements(shared, garment, measurements);
 }
 
+export interface BulkUploadOptions {
+  /** Called once a folder's draft/photos/rotations are done, before slower folders finish. */
+  onListing?: (listing: BulkListingUploadResult) => void;
+}
+
 /** Create each draft with its details already attached, then add its photos. */
 export async function createBulkPhotoListings(
   items: BulkUploadItem[],
   defaults: BulkUploadDefaults,
   conversations: BulkUploadApi,
+  options: BulkUploadOptions = {},
 ): Promise<BulkListingUploadResult[]> {
-  const listings: BulkListingUploadResult[] = [];
-
-  for (const item of items) {
+  const finish = (result: BulkListingUploadResult) => {
+    options.onListing?.(result);
+    return result;
+  };
+  return mapWithConcurrency(items, 4, async (item) => {
     const notes = bulkListingNotes(defaults, item);
     let conv: { id: string };
     try {
@@ -96,13 +105,12 @@ export async function createBulkPhotoListings(
       // The draft may exist anyway when only the reply was lost, so ask the
       // seller to check before adding the folder again.
       const message = (err instanceof Error ? err.message : "Create failed").replace(/\.+$/, "");
-      listings.push({
+      return finish({
         convId: null,
         folder: item.folder,
         count: 0,
         errors: [`${item.folder || "New Listing"}: ${message}. Its draft may not have been started; check your drafts before adding that folder again.`],
       });
-      continue;
     }
     let result: PhotoUploadResult;
     try {
@@ -110,14 +118,12 @@ export async function createBulkPhotoListings(
     } catch (err) {
       // One refused folder (over 20 photos, or every file unreadable) must not
       // stop the folders after it or hide the drafts already started. Hosted
-      // uploads go one photo at a time, so a failure can follow saved photos:
-      // count what the draft holds so it still generates.
+      // uploads can still have saved some photos before the failure.
       const message = err instanceof Error ? err.message : "Upload failed";
       const saved = await conversations.photos(conv.id).then((photos) => photos.length, () => null);
       // An unreadable draft may still hold photos: say so rather than call it empty.
       const unknown = saved === null ? " Anteroom couldn't check which of its photos were saved; open the draft to check." : "";
-      listings.push({ convId: conv.id, folder: item.folder, count: saved ?? 0, errors: [`${item.folder || "New Listing"}: ${message}${unknown}`] });
-      continue;
+      return finish({ convId: conv.id, folder: item.folder, count: saved ?? 0, errors: [`${item.folder || "New Listing"}: ${message}${unknown}`] });
     }
     const errors = result.errors || [];
     // A file that failed to upload is missing from the result, so match by name.
@@ -125,26 +131,28 @@ export async function createBulkPhotoListings(
     for (const file of item.files) {
       if (file.webkitRelativePath) sourceFiles.set(file.webkitRelativePath, file);
     }
-    for (const photo of result.photos) {
+    const rotations = result.photos.flatMap((photo) => {
       // Directory uploads can retain their relative path in the multipart
       // filename. Each item is one folder; match its File.name basenames.
       const name = photo.original_filename.split(/[\\/]/).pop() || photo.original_filename;
       const source = sourceFiles.get(photo.original_filename) ?? sourceFiles.get(name);
       const degrees = source && item.rotations?.get(source);
-      if (!degrees) continue;
+      return degrees ? [{ photo, degrees }] : [];
+    });
+    const rotationErrors = await mapWithConcurrency(rotations, 4, async ({ photo, degrees }) => {
       try {
         await conversations.rotatePhoto(conv.id, photo.id, degrees);
+        return null;
       } catch (err) {
-        errors.push(`${photo.original_filename}: ${err instanceof Error ? err.message : "Rotate failed"}`);
+        return `${photo.original_filename}: ${err instanceof Error ? err.message : "Rotate failed"}`;
       }
-    }
-    listings.push({
+    });
+    for (const error of rotationErrors) if (error) errors.push(error);
+    return finish({
       convId: conv.id,
       folder: item.folder,
       count: result.count,
       errors,
     });
-  }
-
-  return listings;
+  });
 }

@@ -90,6 +90,7 @@ interface Props {
   /** Phones hide the editor pane behind Ant, and hidden panes keep no page heading. */
   hideHeading?: boolean;
   onBulkListingsCreated?: (listings: BulkListingUploadResult[], generate: boolean, originConvId?: string) => void;
+  onBulkListingCreated?: (listing: BulkListingUploadResult, generate: boolean, originConvId?: string) => void;
   onEditInventoryLocation?: () => void;
   onOpenConnections?: (targetId?: string) => void;
   /** The listing's chat, beside the form or floated over its corner on desktop. */
@@ -180,6 +181,7 @@ export function ListingEditor({
   onEditTabChange: setEditTab,
   hideHeading = false,
   onBulkListingsCreated,
+  onBulkListingCreated,
   onEditInventoryLocation,
   onOpenConnections,
   chat,
@@ -416,7 +418,7 @@ export function ListingEditor({
           ) : null}
           {(reviewTab !== "forms" || editTab === "general") && (
             <>
-              <PhotoTray convId={convId} onBulkListingsCreated={onBulkListingsCreated} />
+              <PhotoTray convId={convId} onBulkListingsCreated={onBulkListingsCreated} onBulkListingCreated={onBulkListingCreated} />
             </>
           )}
           {/* A direct marketplace's form shows its photos where its own page has them. */}

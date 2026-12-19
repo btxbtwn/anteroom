@@ -32,15 +32,18 @@ it("keeps hosted upload file identities by returned photo ID despite failures an
       { id: "earlier", original_filename: "photo.jpg" },
       { id: "front", original_filename: "photo.jpg" },
       { id: "tag", original_filename: "photo.jpg" },
-    ])));
+    ])))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
   vi.stubGlobal("fetch", fetch);
   try {
     const files = ["lost.jpg", "tag.jpg", "front.jpg"].map(name => new File(["fixture"], name, { type: "image/jpeg" }));
     const result = await api.conversations.uploadPhotos("coat", files);
-    expect(result.photos.map(p => [p.id, p.original_filename])).toEqual([["front", "front.jpg"], ["tag", "tag.jpg"]]);
+    expect(result.photos.map(p => [p.id, p.original_filename])).toEqual([["tag", "tag.jpg"], ["front", "front.jpg"]]);
     expect(result.count).toBe(2);
     expect(result.errors).toEqual(["lost.jpg: could not upload this photo."]);
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(String(fetch.mock.calls[4]?.[0])).toContain("/conversations/coat/photos/order");
+    expect(JSON.parse(String(fetch.mock.calls[4]?.[1]?.body))).toEqual(["earlier", "tag", "front"]);
   } finally {
     uninstall();
     vi.unstubAllGlobals();
@@ -752,4 +755,135 @@ describe("Listing quality consent", () => {
     expect(fetch.mock.calls[1][1]).toMatchObject({ method: "PUT" });
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ enabled: true });
   });
+});
+
+
+it("starts hosted photo uploads with bounded concurrency and keeps the server photo order", async () => {
+  const uninstall = installHostedApiSession({
+    seller: "fixture-alice", origin: "https://anteroom.test", accessToken: async () => "fixture-token", unauthorized: () => {},
+  });
+  const pending: Array<{ input: string; init?: RequestInit; resolve: (response: Response) => void }> = [];
+  const fetch = vi.fn((input: string, init?: RequestInit) => new Promise<Response>((resolve) => {
+    pending.push({ input: String(input), init, resolve });
+  }));
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const files = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"].map(
+      (name) => new File(["fixture"], name, { type: "image/jpeg" }),
+    );
+    const result = api.conversations.uploadPhotos("coat", files);
+    await vi.waitFor(() => expect(pending).toHaveLength(4));
+    const uploadName = (call: { init?: RequestInit }) => call.init?.body instanceof File ? call.init.body.name : "";
+    const started = pending.map(uploadName);
+    expect(started).toEqual(["a.jpg", "b.jpg", "c.jpg", "d.jpg"]);
+    expect(started).not.toContain("e.jpg");
+
+    const respond = (name: string) => {
+      const index = pending.findIndex((call) => (call.init?.body as File | undefined)?.name === name);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const [call] = pending.splice(index, 1);
+      call!.resolve(new Response(JSON.stringify({ id: `id-${name}` }), { status: 201 }));
+    };
+    respond("b.jpg");
+    await vi.waitFor(() => expect(pending.map(uploadName)).toContain("e.jpg"));
+    respond("a.jpg");
+    respond("c.jpg");
+    respond("d.jpg");
+    respond("e.jpg");
+    await vi.waitFor(() => expect(pending.some((call) => call.input.includes("/conversations/coat/photos"))).toBe(true));
+    const listCall = pending.find((call) => call.input.includes("/conversations/coat/photos"))!;
+    listCall.resolve(new Response(JSON.stringify([
+      { id: "id-e.jpg", original_filename: "photo.jpg" },
+      { id: "id-a.jpg", original_filename: "photo.jpg" },
+    ]), { status: 200 }));
+    const uploaded = await result;
+    expect(uploaded.ok).toBe(true);
+    expect(uploaded.count).toBe(5);
+    expect(uploaded.photos.map((photo) => [photo.id, photo.original_filename])).toEqual([
+      ["id-e.jpg", "e.jpg"],
+      ["id-a.jpg", "a.jpg"],
+    ]);
+  } finally {
+    uninstall();
+    vi.unstubAllGlobals();
+  }
+});
+
+
+it("retries a hosted photo upload-slot busy refusal after Retry-After before saving the photo", async () => {
+  vi.useFakeTimers();
+  try {
+    const uninstall = installHostedApiSession({
+      seller: "fixture-alice", origin: "https://anteroom.test", accessToken: async () => "fixture-token", unauthorized: () => {},
+    });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ detail: "Another of your messages is still uploading. Try again when it finishes." }),
+        { status: 429, headers: { "Retry-After": "2" } },
+      ))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "p1" }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([
+        { id: "p1", original_filename: "photo.jpg" },
+      ]), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const pending = api.conversations.uploadPhotos("coat", [new File(["x"], "one.jpg", { type: "image/jpeg" })]);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({ ok: true, count: 1 });
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      uninstall();
+    }
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+
+it("aborts a stalled hosted photo upload after the deadline and releases its global slot", async () => {
+  vi.useFakeTimers();
+  try {
+    const uninstall = installHostedApiSession({
+      seller: "fixture-alice", origin: "https://anteroom.test", accessToken: async () => "fixture-token", unauthorized: () => {},
+    });
+    let calls = 0;
+    const fetch = vi.fn((_input: string, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 2) {
+        return Promise.resolve(new Response(JSON.stringify({ id: "p2" }), { status: 201 }));
+      }
+      if (calls === 3) {
+        return Promise.resolve(new Response(JSON.stringify([{ id: "p2", original_filename: "photo.jpg" }]), { status: 200 }));
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        const abort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort, { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const stalled = api.conversations.uploadPhotos("coat", [new File(["x"], "one.jpg", { type: "image/jpeg" })]);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(stalled).resolves.toMatchObject({ ok: false, count: 0 });
+      expect(calls).toBe(1);
+
+      // The slot was released after the timeout, so another draft can upload.
+      const next = api.conversations.uploadPhotos("coat", [new File(["y"], "two.jpg", { type: "image/jpeg" })]);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(next).resolves.toMatchObject({ ok: true, count: 1 });
+      expect(calls).toBe(3);
+    } finally {
+      uninstall();
+    }
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
 });

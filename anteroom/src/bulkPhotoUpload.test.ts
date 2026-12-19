@@ -326,3 +326,31 @@ describe("rotationForTurns", () => {
     expect([0, 1, 2, 3, 4, -1].map(rotationForTurns)).toEqual([null, 90, 180, -90, null, -90]);
   });
 });
+
+
+describe("createBulkPhotoListings concurrency", () => {
+  it("starts up to four folders at once, keeps result order and reports each finished folder", async () => {
+    const gates = new Map<string, () => void>();
+    const created: string[] = [];
+    const create = vi.fn((body: { title: string }) => new Promise<{ id: string }>((resolve) => {
+      created.push(body.title);
+      gates.set(body.title, () => resolve({ id: `id-${body.title}` }));
+    }));
+    const uploadPhotos = vi.fn().mockResolvedValue({ count: 1, photos: [], errors: [] });
+    const finished: string[] = [];
+    const promise = createBulkPhotoListings(
+      ["A", "B", "C", "D", "E"].map((name) => ({ folder: `batch/${name}`, files: [photo(`${name}.jpg`)] })),
+      { cog: "", labels: "" },
+      { create, uploadPhotos, rotatePhoto: vi.fn(), photos: noPhotos },
+      { onListing: (listing) => finished.push(listing.folder || "") },
+    );
+    await vi.waitFor(() => expect(created).toHaveLength(4));
+    expect(created).not.toContain("E");
+    gates.get(created[3]!)!();
+    await vi.waitFor(() => expect(created).toHaveLength(5));
+    for (const title of created) gates.get(title)!();
+    const result = await promise;
+    expect(result.map((row) => row.folder)).toEqual(["batch/A", "batch/B", "batch/C", "batch/D", "batch/E"]);
+    expect(finished).toHaveLength(5);
+  });
+});
