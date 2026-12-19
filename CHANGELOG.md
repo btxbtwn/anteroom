@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1625 — 2026-12-19
+
+- Stop chat and listing editors from refetching full messages and listing payloads every second while a draft is generating, and share one jobs query per open draft.
+
 ## 0.1.1624 — 2026-12-19
 
 - Speed up hosted measurements and size-tag reads from saved photos, the API inventory summary, price-drop previews on hosted shops, and hosted open-tab checks.
