@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
 from fastapi.responses import StreamingResponse
@@ -22,10 +23,12 @@ _DONE = object()
 _generation_tasks: set[asyncio.Task] = set()
 _generations: dict[str, GenerationRun] = {}
 # How each listing's last run ended, for an agent following it once it is gone.
-_outcomes: dict[str, dict[str, str]] = {}
+_outcomes: OrderedDict[str, dict[str, str]] = OrderedDict()
 # How many runs each listing has started here, so a record about one run can tell
 # when a newer run has replaced it.
-_runs_started: dict[str, int] = {}
+_runs_started: OrderedDict[str, int] = OrderedDict()
+_OUTCOME_KEEP = 512
+_RUNS_KEEP = 1024
 
 
 class GenerationRun:
@@ -91,12 +94,18 @@ def active_generation(conv_id: str) -> GenerationRun | None:
 
 
 def runs_started(conv_id: str) -> int:
-    return _runs_started.get(conv_id, 0)
+    count = _runs_started.get(conv_id, 0)
+    if conv_id in _runs_started:
+        _runs_started.move_to_end(conv_id)
+    return count
 
 
 def generation_outcome(conv_id: str) -> dict[str, str] | None:
     """How this listing's last run here ended: completed, failed (with why) or cancelled."""
-    return _outcomes.get(conv_id)
+    outcome = _outcomes.get(conv_id)
+    if outcome is not None:
+        _outcomes.move_to_end(conv_id)
+    return outcome
 
 
 def _outcome(run: GenerationRun) -> dict[str, str]:
@@ -161,6 +170,9 @@ async def _pump_generation(run: GenerationRun, work) -> None:
         for conv_id, active in list(_generations.items()):
             if active is run:
                 _outcomes[conv_id] = _outcome(run)
+                _outcomes.move_to_end(conv_id)
+                while len(_outcomes) > _OUTCOME_KEEP:
+                    _outcomes.popitem(last=False)
                 _forget_generation(conv_id, run)
                 break
 
@@ -278,5 +290,8 @@ def start_generation(conv_id: str, work: Callable[[GenerationRun], Awaitable[Non
     _generations[conv_id] = run
     _outcomes.pop(conv_id, None)
     _runs_started[conv_id] = _runs_started.get(conv_id, 0) + 1
+    _runs_started.move_to_end(conv_id)
+    while len(_runs_started) > _RUNS_KEEP:
+        _runs_started.popitem(last=False)
     run.task = spawn(_pump_generation(run, work))
     return run

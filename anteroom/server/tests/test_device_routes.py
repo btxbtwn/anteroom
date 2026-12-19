@@ -363,3 +363,15 @@ def test_lookup_does_not_postpone_heartbeat_and_release_fences_late_fill(storage
     # A cached lookup would skip the renewal (and the hook); a stale fill
     # would hide the release. In either case this would still appear owned.
     assert device_routes.lookup(owner, 'chrome', engine) is None
+
+
+def test_expired_device_route_cache_entries_are_swept_without_reuse(monkeypatch):
+    from anteroom.services import device_routes
+
+    device_routes.clear_route_cache()
+    monkeypatch.setattr(device_routes.time, 'monotonic', lambda: 100.0)
+    key = ('m', 1, 'owner', 'chrome')
+    device_routes._route_cache[key] = (90.0, device_routes.DeviceRoute('m', 'http://127.0.0.1:8080', True))
+    device_routes._last_route_sweep = 0.0
+    assert device_routes.prune_route_cache() == 1
+    assert device_routes._route_cache == {}

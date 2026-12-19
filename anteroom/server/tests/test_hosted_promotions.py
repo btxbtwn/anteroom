@@ -232,12 +232,38 @@ def test_disconnected_seller_is_monitored_without_running_a_round(monkeypatch):
     monkeypatch.setattr(scheduler, 'for_seller', lambda owner: owner)
     monkeypatch.setattr(scheduler, 'use', nullcontext)
     monkeypatch.setattr(scheduler, 'SessionLocal', lambda: nullcontext(db))
+    monkeypatch.setattr(scheduler.promotion_automations, 'has_enabled_automations', lambda _db: True)
     monkeypatch.setattr(scheduler.promotion_automations, 'report_overdue', report)
     monkeypatch.setattr(scheduler, 'check_seller', run)
-    asyncio.run(scheduler.check_ready_sellers({USER_ID}))
+    recovered = {USER_ID}
+    asyncio.run(scheduler.check_ready_sellers(recovered))
     report.assert_called_once()
     assert report.call_args.args == (db,)
     assert report.call_args.kwargs["reason"] == "chrome_disconnected"
+    run.assert_not_awaited()
+    assert USER_ID in recovered
+
+
+def test_disconnected_seller_without_enabled_rules_is_forgotten(monkeypatch):
+    import asyncio
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock, Mock
+    from anteroom.services import hosted_promotion_scheduler as scheduler
+
+    db = object()
+    report = Mock()
+    run = AsyncMock()
+    monkeypatch.setattr(scheduler, 'ready_sellers', lambda _: [])
+    monkeypatch.setattr(scheduler, 'for_seller', lambda owner: owner)
+    monkeypatch.setattr(scheduler, 'use', nullcontext)
+    monkeypatch.setattr(scheduler, 'SessionLocal', lambda: nullcontext(db))
+    monkeypatch.setattr(scheduler.promotion_automations, 'has_enabled_automations', lambda _db: False)
+    monkeypatch.setattr(scheduler.promotion_automations, 'report_overdue', report)
+    monkeypatch.setattr(scheduler, 'check_seller', run)
+    recovered = {USER_ID}
+    asyncio.run(scheduler.check_ready_sellers(recovered))
+    assert recovered == set()
+    report.assert_not_called()
     run.assert_not_awaited()
 
 

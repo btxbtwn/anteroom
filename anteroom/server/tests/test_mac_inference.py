@@ -592,3 +592,24 @@ def test_relayed_calls_are_recorded_with_their_model_time_and_outcome():
 
 async def _collect(stream):
     return [chunk async for chunk in stream]
+
+
+def test_private_inference_relays_are_pruned_and_bounded(monkeypatch):
+    from collections import OrderedDict
+    import time as _time
+    from anteroom.services import mac_inference
+
+    monkeypatch.setattr(mac_inference, '_RELAY_KEEP', 2)
+    monkeypatch.setattr(mac_inference, '_relays', OrderedDict())
+    mac_inference.relay_for('relay-owner-1')
+    mac_inference.relay_for('relay-owner-2')
+    assert len(mac_inference._relays) <= 2
+
+    active = mac_inference.relay_for('relay-owner-active')
+    with active.condition:
+        active.worker = object()
+        active.seen = _time.monotonic()
+    mac_inference.relay_for('relay-owner-3')
+    mac_inference.relay_for('relay-owner-4')
+    assert 'relay-owner-active' in mac_inference._relays, 'an in-use relay is never evicted'
+    assert len(mac_inference._relays) <= 2

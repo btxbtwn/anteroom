@@ -552,3 +552,16 @@ def test_a_hosted_stop_while_reading_saves_nothing(
     assert "measurements" not in notes
     listing, _ = _call(client, "get_listing", {"conversation_id": conv_id}, alice)
     assert "reads" not in listing["generation"]
+
+
+def test_mac_read_outcomes_are_bounded(monkeypatch):
+    monkeypatch.setattr(mcp_generation_tools, "_MAC_READS_KEEP", 2)
+    mcp_generation_tools._mac_reads.clear()
+    try:
+        for conv_id in ("conv-r1", "conv-r2", "conv-r3"):
+            mcp_generation_tools.record_mac_reads(conv_id, {"conv": conv_id})
+        assert list(mcp_generation_tools._mac_reads) == ["conv-r2", "conv-r3"]
+        mcp_generation_tools.forget_mac_reads("conv-r2")
+        assert list(mcp_generation_tools._mac_reads) == ["conv-r3"]
+    finally:
+        mcp_generation_tools._mac_reads.clear()

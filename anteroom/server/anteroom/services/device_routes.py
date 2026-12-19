@@ -29,6 +29,8 @@ _CACHE_TTL_FRACTION = 1 / 3
 _cache_generation = 0
 _route_cache_lock = threading.Lock()
 _route_cache: dict[tuple[str, int, str, str], tuple[float, DeviceRoute]] = {}
+_ROUTE_SWEEP_SECONDS = 5.0
+_last_route_sweep = 0.0
 _draining = threading.Event()
 _MACHINE = re.compile(r'^[A-Za-z0-9]{1,64}$')
 _URL = re.compile(r'^http://(\[[0-9a-f:]+\]|127\.0\.0\.1):[0-9]{2,5}$')
@@ -55,15 +57,37 @@ class DeviceRoute:
 
 def clear_route_cache() -> None:
     """Drop cached locally-owned device routes (called on drain, release, and reset)."""
-    global _cache_generation
+    global _cache_generation, _last_route_sweep
     with _route_cache_lock:
         _cache_generation += 1
         _route_cache.clear()
+        _last_route_sweep = 0.0
+
+
+def _sweep_expired_routes_locked(now: float) -> None:
+    for key, (expires_at, _route) in list(_route_cache.items()):
+        if expires_at <= now:
+            _route_cache.pop(key, None)
+
+
+def prune_route_cache(now: float | None = None) -> int:
+    """Drop expired route-cache entries even when that exact route is never looked up again."""
+    global _last_route_sweep
+    moment = time.monotonic() if now is None else now
+    with _route_cache_lock:
+        before = len(_route_cache)
+        _sweep_expired_routes_locked(moment)
+        _last_route_sweep = moment
+        return before - len(_route_cache)
 
 
 def _cached_owned_route(key: tuple[str, int, str, str], expected_url: str | None = None) -> tuple[DeviceRoute | None, int]:
+    global _last_route_sweep
     now = time.monotonic()
     with _route_cache_lock:
+        if now - _last_route_sweep >= _ROUTE_SWEEP_SECONDS:
+            _sweep_expired_routes_locked(now)
+            _last_route_sweep = now
         entry = _route_cache.get(key)
         if entry is None:
             return None, _cache_generation
@@ -76,9 +100,14 @@ def _cached_owned_route(key: tuple[str, int, str, str], expected_url: str | None
 
 def _store_owned_route(key: tuple[str, int, str, str], device: str, route: DeviceRoute | None,
                        generation: int, started: float) -> None:
+    global _last_route_sweep
     with _route_cache_lock:
         if generation != _cache_generation:
             return
+        now = time.monotonic()
+        if now - _last_route_sweep >= _ROUTE_SWEEP_SECONDS:
+            _sweep_expired_routes_locked(now)
+            _last_route_sweep = now
         if route is not None and route.owned:
             _route_cache[key] = (started + STALE_SECONDS[device] * _CACHE_TTL_FRACTION, route)
         else:

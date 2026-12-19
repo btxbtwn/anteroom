@@ -39,7 +39,8 @@ async def check_ready_sellers() -> None:
         async with slots:
             await check_seller(seller)
 
-    await asyncio.gather(*(bounded(seller) for seller in ready_sellers(order_history.CAPABILITY)))
+    sellers = await asyncio.to_thread(ready_sellers, order_history.CAPABILITY)
+    await asyncio.gather(*(bounded(seller) for seller in sellers))
 
 
 async def serve() -> None:

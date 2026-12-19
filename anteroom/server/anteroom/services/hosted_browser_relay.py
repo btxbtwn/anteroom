@@ -149,13 +149,14 @@ class BrowserRelay(ReplyWaits):
         """
         actionable = (MARKETPLACE_ACTIONS, MARKETPLACE_PROMOTIONS, SALES_HISTORY)
         now = time.monotonic()
-        was_connected = (now - self._seen_at < SEEN_FOR_S) and any(cap in self._capabilities for cap in actionable)
-        self._seen_at = now
-        self._capabilities = frozenset(capabilities)
-        if version is not None:
-            cleaned = version.strip()
-            self._version = cleaned or None
-        now_connected = any(cap in self._capabilities for cap in actionable)
+        with self._reply_lock:
+            was_connected = (now - self._seen_at < SEEN_FOR_S) and any(cap in self._capabilities for cap in actionable)
+            self._seen_at = now
+            self._capabilities = frozenset(capabilities)
+            if version is not None:
+                cleaned = version.strip()
+                self._version = cleaned or None
+            now_connected = any(cap in self._capabilities for cap in actionable)
         return not was_connected and now_connected
 
     def note_reconnect_handshake(self, now: float | None = None) -> bool:
@@ -179,9 +180,11 @@ class BrowserRelay(ReplyWaits):
     def _local_refusal(self, capability: str) -> str | None:
         # A tab that declared nothing has not connected a Bridge yet. Name a
         # version only when a Bridge declared reads but not the one needed.
-        if time.monotonic() - self._seen_at >= SEEN_FOR_S or not self._capabilities:
+        with self._reply_lock:
+            seen_at, capabilities = self._seen_at, self._capabilities
+        if time.monotonic() - seen_at >= SEEN_FOR_S or not capabilities:
             return CHROME_DISCONNECTED
-        if capability not in self._capabilities:
+        if capability not in capabilities:
             version, purpose = NEEDS[capability]
             return f"Update Anteroom Bridge in Chrome to {version} or later to {purpose} from the web."
         return None
@@ -211,13 +214,14 @@ class BrowserRelay(ReplyWaits):
             # Nothing waits for a cancel's reply, but the page still needs an id to carry it by.
             request_id = uuid.uuid4().hex
             command.update(message_id=request_id, payload={**(command["payload"] or {}), "request_id": request_id})
-        self._outbox.append(command)
-        message_id = command.get("message_id")
-        if _tracks_job_timing(command) and isinstance(message_id, str):
-            while len(self._sent) >= SENT_KEPT:
-                self._sent.pop(next(iter(self._sent)))
-            self._sent[message_id] = {"job_id": command["job_id"], "type": command["type"],
-                                      "queued": time.monotonic()}
+        with self._reply_lock:
+            self._outbox.append(command)
+            message_id = command.get("message_id")
+            if _tracks_job_timing(command) and isinstance(message_id, str):
+                while len(self._sent) >= SENT_KEPT:
+                    self._sent.pop(next(iter(self._sent)))
+                self._sent[message_id] = {"job_id": command["job_id"], "type": command["type"],
+                                          "queued": time.monotonic()}
         self._ready.set()
         return True
 
@@ -255,14 +259,17 @@ class BrowserRelay(ReplyWaits):
             on_reconnect()
         self._loop = asyncio.get_running_loop()
         deadline = time.monotonic() + timeout
+        command: dict | None = None
         while True:
-            index = next((index for index, queued in enumerate(self._outbox)
-                          if COMMANDS.get(str(queued.get("type"))) in capabilities
-                          and (MARKETPLACE_REGIONS in capabilities
-                               or not needs_regional_bridge(str(queued.get("type")), queued.get("payload") or {}))), None)
-            if index is not None:
-                command = self._outbox[index]
-                del self._outbox[index]
+            with self._reply_lock:
+                index = next((index for index, queued in enumerate(self._outbox)
+                              if COMMANDS.get(str(queued.get("type"))) in capabilities
+                              and (MARKETPLACE_REGIONS in capabilities
+                                   or not needs_regional_bridge(str(queued.get("type")), queued.get("payload") or {}))), None)
+                if index is not None:
+                    command = self._outbox[index]
+                    del self._outbox[index]
+            if command is not None:
                 break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -274,6 +281,7 @@ class BrowserRelay(ReplyWaits):
                 return None
             finally:
                 self._seen_at = time.monotonic()
+        assert command is not None
         if (sent := self._sent.get(str(command.get("message_id")))) is not None:
             sent["delivered"] = time.monotonic()
         # Signed as the page takes it, so the approval's few minutes start now.
@@ -284,13 +292,15 @@ class BrowserRelay(ReplyWaits):
                 photos = await approved_photo_hashes(str(command["job_id"]))
             except asyncio.CancelledError:
                 # The page went away while the photos were read: the next poll takes the command.
-                self._outbox.appendleft(command)
+                with self._reply_lock:
+                    self._outbox.appendleft(command)
                 raise
         try:
             linked = await with_video_link(command)
         except asyncio.CancelledError:
             # The same for its video link: the next poll takes the command.
-            self._outbox.appendleft(command)
+            with self._reply_lock:
+                self._outbox.appendleft(command)
             raise
         return bridge_approvals.signed(self.owner, linked, capabilities, photos)
 
@@ -320,7 +330,8 @@ class BrowserRelay(ReplyWaits):
             raise ChromeReadError("Chrome did not answer in time. Try again.") from None
         finally:
             self.cancel_wait(request_id)
-            self._outbox = deque(item for item in self._outbox if item.get('message_id') != request_id)
+            with self._reply_lock:
+                self._outbox = deque(item for item in self._outbox if item.get('message_id') != request_id)
         return reply if isinstance(reply, dict) else {"ok": False}
 
     async def request_local(self, message: dict, timeout: float) -> dict:
@@ -437,8 +448,46 @@ def relay_for(seller_id: str) -> BrowserRelay:
             _relays[seller_id] = relay
         return relay
 
+def _relay_evictable_locked(relay: BrowserRelay, now: float) -> bool:
+    if now - relay._seen_at < SEEN_FOR_S:
+        return False
+    if relay._outbox:
+        return False
+    return not any(not future.done() for future in relay._waits.values())
+
+
+def _relay_evictable(relay: BrowserRelay, now: float) -> bool:
+    with relay._reply_lock:
+        return _relay_evictable_locked(relay, now)
+
+
+def prune_stale_relays(now: float | None = None) -> int:
+    """Forget relays whose tab stopped polling here and is not connected elsewhere."""
+    from anteroom.services.device_routes import remote_fresh
+
+    moment = time.monotonic() if now is None else now
+    with _lock:
+        relays = list(_relays.items())
+    candidates = [(seller, relay) for seller, relay in relays if _relay_evictable(relay, moment)]
+    removed = 0
+    for seller, relay in candidates:
+        if remote_fresh(seller, 'chrome'):
+            continue
+        # Hold the relay state lock continuously across the final check and
+        # registry removal, so a reconnect/command enqueued meanwhile is safe.
+        with relay._reply_lock:
+            if not _relay_evictable_locked(relay, time.monotonic()):
+                continue
+            with _lock:
+                if _relays.get(seller) is relay:
+                    _relays.pop(seller, None)
+                    removed += 1
+    return removed
+
+
 def ready_sellers(capability: str) -> list[str]:
     """Sellers with a recently connected tab and the required Bridge capability."""
+    prune_stale_relays()
     with _lock:
         relays = list(_relays.items())
     return [seller for seller, relay in relays if relay.refusal(capability) is None]

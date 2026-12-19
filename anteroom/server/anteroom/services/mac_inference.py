@@ -10,7 +10,7 @@ import concurrent.futures
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Literal
 
 from anteroom.services.provider_deadlines import CALL_DEADLINE_SEC, operation_stalled, provider_label
@@ -79,13 +79,14 @@ class MacInference:
         self.condition = threading.Condition()
         self.worker = None
         self.seen = 0.0
+        self.created_at = time.monotonic()
         self.models = {}
         self.outbox = deque()
         self.pending = {}
 
     def _local(self):
         with self.condition:
-            return self.worker is not None and time.monotonic() - self.seen < 45
+            return self.worker is not None and time.monotonic() - self.seen < MAC_STALE_SECONDS
 
     @property
     def connected(self):
@@ -202,22 +203,67 @@ class MacInference:
                 self.outbox = deque(command for command in self.outbox if command['id'] != identity)
 
 
-_relays = {}
+MAC_STALE_SECONDS = 45
+_RELAY_KEEP = 256
+_relays: OrderedDict[str, MacInference] = OrderedDict()
 _lock = threading.Lock()
+
+
+def _relay_in_use(relay: MacInference, now: float) -> bool:
+    with relay.condition:
+        if relay.outbox:
+            return True
+        if any(not future.done() for future in relay.pending.values()):
+            return True
+        return relay.worker is not None and now - relay.seen < MAC_STALE_SECONDS
+
+
+def _relay_evictable(relay: MacInference, now: float) -> bool:
+    with relay.condition:
+        if relay.outbox:
+            return False
+        if any(not future.done() for future in relay.pending.values()):
+            return False
+        if relay.worker is not None:
+            return now - relay.seen >= MAC_STALE_SECONDS
+        return now - relay.created_at >= MAC_STALE_SECONDS
+
+
+def _relay_move_to_end(owner: str) -> None:
+    move = getattr(_relays, "move_to_end", None)
+    if callable(move):
+        move(owner)
 
 
 def existing_relay(owner):
     """Observe a relay without creating one, changing a heartbeat or starting work."""
     with _lock:
-        return _relays.get(owner)
+        relay = _relays.get(owner)
+        if relay is not None:
+            _relay_move_to_end(owner)
+        return relay
 
 
 def relay_for(owner):
+    moment = time.monotonic()
     with _lock:
         relay = _relays.get(owner)
-        if relay is None:
-            relay = MacInference(owner)
-            _relays[owner] = relay
+        if relay is not None:
+            _relay_move_to_end(owner)
+            return relay
+        stale = [key for key, item in _relays.items() if _relay_evictable(item, moment)]
+        for key in stale:
+            _relays.pop(key, None)
+        relay = MacInference(owner)
+        _relays[owner] = relay
+        if len(_relays) > _RELAY_KEEP:
+            for key in list(_relays):
+                if len(_relays) <= _RELAY_KEEP:
+                    break
+                if key == owner:
+                    continue
+                if not _relay_in_use(_relays[key], moment):
+                    _relays.pop(key, None)
         return relay
 
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextvars import ContextVar
+from collections import OrderedDict
 from typing import Any
 
 from fastapi import HTTPException
@@ -84,7 +85,8 @@ _NOTE = (
     "or failed, with each requested read's outcome (read, not_found, ambiguous or failed)."
 )
 # Each Mac draft's read outcomes, kept until its next generate_listings (the hosted app journals them).
-_mac_reads: dict[str, dict[str, Any]] = {}
+_mac_reads: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_MAC_READS_KEEP = 512
 READING_EVENT = "reading"
 
 
@@ -321,6 +323,9 @@ def record_mac_reads(
 
     _mac_reads[conv_id] = {"reads": reads, "run": runs_started(conv_id),
                            **({"error": error} if error else {}), **({"cancelled": True} if cancelled else {})}
+    _mac_reads.move_to_end(conv_id)
+    while len(_mac_reads) > _MAC_READS_KEEP:
+        _mac_reads.popitem(last=False)
 
 
 def pending_generations(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:

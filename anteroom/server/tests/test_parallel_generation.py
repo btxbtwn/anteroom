@@ -161,6 +161,19 @@ class AgentActivityTest(unittest.TestCase):
         activity.record_agent("conv-a", new, json.dumps({"id": "new-1", "status": "running"}))
         self.assertEqual([state["id"] for state in activity.agents("conv-a")], ["new-1"])
 
+    def test_agent_state_is_bounded(self):
+        old_keep = activity._AGENT_KEEP
+        activity._AGENT_KEEP = 2
+        try:
+            activity._agents.clear()
+            activity.begin_agents("conv-keep-1")
+            activity.begin_agents("conv-keep-2")
+            activity.begin_agents("conv-keep-3")
+            assert list(activity._agents) == ["conv-keep-2", "conv-keep-3"]
+        finally:
+            activity._AGENT_KEEP = old_keep
+            activity._agents.clear()
+
     def test_deleting_the_listing_drops_its_agents(self):
         from anteroom.database import SessionLocal
         from anteroom.repositories.queries import ConversationRepo
@@ -175,6 +188,32 @@ class AgentActivityTest(unittest.TestCase):
             self.assertEqual(activity.agents(conv.id), [])
         finally:
             db.close()
+
+
+class ProcessMapBoundsTest(unittest.TestCase):
+    def test_streaming_outcomes_and_run_counts_are_bounded(self):
+        from anteroom.services import streaming
+
+        old_outcomes, old_runs = streaming._OUTCOME_KEEP, streaming._RUNS_KEEP
+        streaming._OUTCOME_KEEP, streaming._RUNS_KEEP = 2, 2
+        streaming._outcomes.clear()
+        streaming._runs_started.clear()
+        try:
+            async def finish_all():
+                async def work(_run):
+                    return None
+                for conv_id in ("conv-o1", "conv-o2", "conv-o3"):
+                    run = streaming.start_generation(conv_id, work)
+                    await run.task
+            asyncio.run(finish_all())
+            assert len(streaming._outcomes) == 2
+            assert len(streaming._runs_started) == 2
+            assert set(streaming._outcomes) == {"conv-o2", "conv-o3"}
+            assert set(streaming._runs_started) == {"conv-o2", "conv-o3"}
+        finally:
+            streaming._OUTCOME_KEEP, streaming._RUNS_KEEP = old_outcomes, old_runs
+            streaming._outcomes.clear()
+            streaming._runs_started.clear()
 
 
 class ModelSlotsTest(unittest.TestCase):

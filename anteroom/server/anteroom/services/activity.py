@@ -12,6 +12,7 @@ import asyncio
 import itertools
 import json
 import copy
+from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -36,7 +37,8 @@ _work: dict[str, list[Work]] = {}
 # events, but the stream has ended by the time marketplace fields are filled,
 # so activity polling exposes them too. Each generation gets a run token;
 # events carrying an older token (a cancelled run still unwinding) are dropped.
-_agents: dict[str, tuple[int, dict[str, dict]]] = {}
+_agents: OrderedDict[str, tuple[int, dict[str, dict]]] = OrderedDict()
+_AGENT_KEEP = 256
 _runs = itertools.count(1)
 edit_fields: ContextVar[tuple[str, ...] | None] = ContextVar("agent_edit_fields", default=None)
 
@@ -126,6 +128,9 @@ def begin_agents(conv_id: str) -> int:
     """Start a new generation's agent list; returns its run token."""
     token = next(_runs)
     _agents[conv_id] = (token, {})
+    _agents.move_to_end(conv_id)
+    while len(_agents) > _AGENT_KEEP:
+        _agents.popitem(last=False)
     return token
 
 
@@ -144,6 +149,7 @@ def record_agent(conv_id: str, token: int, event: str | dict) -> None:
     if not isinstance(state, dict) or not state.get("id"):
         return
     current[1][str(state["id"])] = state
+    _agents.move_to_end(conv_id)
 
 
 def agents(conv_id: str) -> list[dict]:
