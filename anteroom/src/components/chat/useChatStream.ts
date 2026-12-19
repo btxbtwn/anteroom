@@ -73,7 +73,10 @@ export function useChatStream({
     const stillMine = () => getLive(convId).controller === controller;
     const errorContext = () => {
       const live = getLive(convId);
-      const probe = (queryClient.getQueryData<Job[]>(["jobs"]) || []).find(
+      const probe = [
+        ...(queryClient.getQueryData<Job[]>(["jobs"]) || []),
+        ...(queryClient.getQueryData<Job[]>(["jobs", convId]) || []),
+      ].find(
         (j) =>
           j.conversation_id === convId
           && j.mode === "schema_probe"

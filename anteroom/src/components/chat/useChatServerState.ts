@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
-import { activityPollMs, BUSY_POLL_MS, LIVE_POLL_MS, pollMs } from "../../api/polling";
+import { activityPollMs, IDLE_POLL_MS, pollMs } from "../../api/polling";
 import { useListingSessionActive } from "../listingSession";
 import { useListingRevisionSync } from "../listingRevisionSync";
 import { getLive, refreshListingQueries } from "./liveChatStore";
@@ -26,10 +26,12 @@ export function useChatServerState(convId: string, localBusy: boolean) {
   // Listing jobs still drive refreshes, but only a chat request drives its spinner.
   const busy = localBusy;
 
+  // SSE paints the live turn and activity/revision invalidation catches saved state;
+  // only a slow fallback read remains while busy (no 1 s full-messages poll).
   const { data: messages, isLoading } = useQuery({
     queryKey: ["messages", convId],
     queryFn: ({ signal }) => api.conversations.messages(convId, { signal }),
-    refetchInterval: busy && sessionActive ? () => pollMs(LIVE_POLL_MS) : false,
+    refetchInterval: busy && sessionActive ? () => pollMs(IDLE_POLL_MS) : false,
   });
 
   const { data: photos } = useQuery({
@@ -37,17 +39,29 @@ export function useChatServerState(convId: string, localBusy: boolean) {
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
   });
 
+  // useListingRevisionSync and stream-end refreshes drive listing updates; keep only
+  // a slow fallback while busy instead of a 2 s full-listing poll.
   const { data: listing } = useQuery({
     queryKey: ["listing", convId],
     queryFn: ({ signal }) => api.listings.get(convId, { signal }),
-    refetchInterval: busy && sessionActive ? () => pollMs(BUSY_POLL_MS) : false,
+    refetchInterval: busy && sessionActive ? () => pollMs(IDLE_POLL_MS) : false,
   });
 
+  // Share the conversation-scoped jobs query and poll with ListingEditor
+  // instead of keeping a second global /jobs timer for the same draft.
   const { data: jobs } = useQuery({
-    queryKey: ["jobs"],
-    queryFn: ({ signal }) => api.jobs.list(undefined, { signal }),
-    refetchInterval: busy && sessionActive ? () => pollMs(BUSY_POLL_MS) : false,
+    queryKey: ["jobs", convId],
+    queryFn: ({ signal }) => api.jobs.list(convId, { signal }),
+    refetchInterval: false,
   });
+
+  // A new chat request may queue a schema probe right away; ask for the shared
+  // jobs query so activeProbe appears without waiting for the next idle poll.
+  const wasBusyRef = useRef(busy);
+  useEffect(() => {
+    if (busy && !wasBusyRef.current) void queryClient.invalidateQueries({ queryKey: ["jobs", convId] });
+    wasBusyRef.current = busy;
+  }, [busy, convId, queryClient]);
 
   // Anything posted in the background shows up as soon as activity notices it.
   const lastMessageId = messages?.length ? messages[messages.length - 1].id : null;

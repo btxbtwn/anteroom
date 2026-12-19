@@ -31,7 +31,7 @@ import { ETSY_CATEGORY_OPTIONALS } from "../marketplaceFields";
 import { depopSizeGroupingApplies } from "../marketplaceFields";
 import { withDropdownOptions } from "../dropdownOptions";
 import { applyBottomsFields, isBottomsListing } from "../bottomsSizes";
-import { activityPollMs, jobsPollMs } from "../api/polling";
+import { activityPollMs, conversationJobsPollMs } from "../api/polling";
 import { toastManager } from "./ui/toast";
 import { Radio, RadioGroup } from "./ui/radio-group";
 import { Toggle } from "./ui/toggle";
@@ -193,10 +193,11 @@ export function ListingEditor({
   const [fieldTarget, setFieldTarget] = React.useState<{ field: string; sequence: number } | null>(null);
   const editorRef = React.useRef<HTMLDivElement>(null);
   const sessionActive = useListingSessionActive();
+  const chatBusy = useChatBusy(convId);
   const { data: jobs } = useQuery({
     queryKey: ["jobs", convId],
     queryFn: ({ signal }) => api.jobs.list(convId, { signal }),
-    refetchInterval: (query) => (sessionActive ? jobsPollMs(query.state.data) : false),
+    refetchInterval: (query) => (sessionActive ? conversationJobsPollMs(query.state.data, chatBusy) : false),
   });
 
   const listingQuery = useQuery({
@@ -268,7 +269,6 @@ export function ListingEditor({
 
   // Error cards offer "Fix in chat" / "Fill empty fields"; mid-generation the
   // listing is still being written, so those prompts would chase half-done values.
-  const chatBusy = useChatBusy(convId);
   // Same query ChatPanel polls: background field fills keep writing after the
   // stream ends, so the editor can show when those fills are still running.
   const { data: activity } = useQuery({
