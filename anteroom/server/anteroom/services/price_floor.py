@@ -73,7 +73,7 @@ def _positive_price(value: Any) -> float | None:
 class PriceFloorReader:
     """Reads Auto-Relist floors once per request, and relist logs only when a floor exists."""
 
-    def __init__(self, db: Session, conv_id: str | None = None):
+    def __init__(self, db: Session, conv_id: str | None = None, *, conv_ids: Collection[str] | None = None):
         rules = db.scalars(select(MarketplaceRelistRule)).all()
         self.floors: dict[str, float] = {}
         for rule in rules:
@@ -83,7 +83,7 @@ class PriceFloorReader:
         self.logs: dict[tuple[str, str], _RelistFloorRecord] = {}
         if not self.floors:
             return
-        query = (
+        base = (
             select(
                 MarketplaceRelistLog.conversation_id,
                 MarketplaceRelistLog.marketplace,
@@ -98,8 +98,23 @@ class PriceFloorReader:
             .order_by(MarketplaceRelistLog.created_at.asc(), MarketplaceRelistLog.id.asc())
         )
         if conv_id is not None:
-            query = query.where(MarketplaceRelistLog.conversation_id == conv_id)
-        for item_id, marketplace, raw_old, raw_new, created_at in db.execute(query):
+            statements = [base.where(MarketplaceRelistLog.conversation_id == conv_id)]
+        elif conv_ids is not None:
+            ids = list(dict.fromkeys(conv_ids))
+            if not ids:
+                return
+            # Keep each IN list under SQLite's variable limit for large shops.
+            statements = [
+                base.where(MarketplaceRelistLog.conversation_id.in_(ids[start:start + 500]))
+                for start in range(0, len(ids), 500)
+            ]
+        else:
+            statements = [base]
+        rows = []
+        for statement in statements:
+            rows.extend(db.execute(statement))
+        rows.sort(key=lambda row: (row[4] or datetime.min.replace(tzinfo=UTC), row[0], row[1]))
+        for item_id, marketplace, raw_old, raw_new, created_at in rows:
             key = (item_id, marketplace)
             old_price = _positive_price(raw_old)
             new_price = _positive_price(raw_new)

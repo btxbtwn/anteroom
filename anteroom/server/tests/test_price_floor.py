@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -207,6 +208,35 @@ class PriceFloorWorkflowTest(unittest.TestCase):
         ml.state = "deleted"
         self.db.commit()
         self.assertEqual(self.client.get(f"/api/conversations/{floored.id}").json()["price_floor_hits"], [])
+
+    def test_scoped_reader_ignores_old_history_for_other_listings(self):
+        self._set_rule("poshmark", floor=30.0)
+        floored, _rev, _ml = self._create_item("Floored Jacket", 30)
+        old_item, _rev2, _ml2 = self._create_item("Old Tee", 20)
+        self._add_relist_log(floored.id, old_price=50, new_price=30, hours_ago=2)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        self.db.bulk_save_objects([
+            MarketplaceRelistLog(
+                conversation_id=old_item.id,
+                marketplace="poshmark",
+                old_price=50.0,
+                new_price=30.0,
+                status="completed",
+                created_at=now - timedelta(minutes=index),
+            )
+            for index in range(10_000)
+        ])
+        self.db.commit()
+
+        started = time.perf_counter()
+        reader = PriceFloorReader(self.db, conv_ids={floored.id})
+        elapsed = time.perf_counter() - started
+        assert set(reader.logs) == {(floored.id, "poshmark")}
+        assert elapsed < 0.5
+        hits = reader.hits(floored.id, {"poshmark": {"state": "published", "price": 30.0}})
+        assert len(hits) == 1
+        assert reader.hits(old_item.id, {"poshmark": {"state": "published", "price": 30.0}}) == []
+        assert PriceFloorReader(self.db, conv_ids=set()).logs == {}
 
     def test_second_cycle_uses_new_cycle_starting_price(self):
         self._set_rule("poshmark", floor=30.0)

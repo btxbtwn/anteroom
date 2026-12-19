@@ -89,8 +89,17 @@ def list_conversations(db: Session = Depends(get_db)):
     from anteroom.services.price_consistency import DriftReader
     from anteroom.services.price_floor import PriceFloorReader
 
+    from anteroom.models.marketplace_listing import LIVE_STATES
+
     drift = DriftReader(db)
-    floor_hits = PriceFloorReader(db)
+    floor_conv_ids = {
+        c.id for c in conversations
+        if any(
+            isinstance(record, dict) and record.get("state") in LIVE_STATES and not record.get("inactive")
+            for record in direct.get(c.id, {}).values()
+        )
+    }
+    floor_hits = PriceFloorReader(db, conv_ids=floor_conv_ids)
     bundle_info = bundles.bundle_summaries(db, {c.id for c in conversations})
     return [
         _conv_response(c, {
