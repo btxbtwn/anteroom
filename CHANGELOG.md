@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1628 — 2026-12-19
+
+- Refresh inventory and home data once per marketplace action or bulk price drop instead of after every selected listing and read-only check.
+- Upload hosted photos and bulk-upload folders with bounded concurrency with a request deadline, upload-slot busy retries, and persisted selected photo order, start generating each folder's draft as soon as its photos finish, and keep photo rotation errors in file order.
+
 ## 0.1.1627 — 2026-12-19
 
 - Keep hosted Needs Attention checks, device relays and long-running draft workers bounded over long uptimes so they do not slow down or grow in memory.
