@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1633 — 2026-12-19
+
+- Build chat and generation marketplace forms from one shared snapshot with cached editor definitions and no forced Mercari quote refresh, while explicit Reload fields still refreshes live choices.
+
 ## 0.1.1632 — 2026-12-19
 
 - Keep large eBay image-search bodies out of decoded JS strings, validate base64 incrementally over bytes, and stream the extracted image upstream to cut relay memory copies.

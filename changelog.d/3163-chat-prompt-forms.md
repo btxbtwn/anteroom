@@ -1,1 +1,0 @@
-- Build chat and generation marketplace forms from one shared snapshot with cached editor definitions and no forced Mercari quote refresh, while explicit Reload fields still refreshes live choices.
