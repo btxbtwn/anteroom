@@ -689,6 +689,53 @@ def test_scheduled_chrome_wait_appears_after_five_minutes_and_clears_when_it_pub
                        for item in home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))["needs_attention"])
 
 
+def test_scheduled_waiting_queries_do_not_scale_with_due_drafts(monkeypatch):
+    monkeypatch.setattr(
+        "anteroom.services.extension_connection.chrome_unavailable_for",
+        lambda *args, **kwargs: True,
+    )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    prefix = uuid.uuid4().hex[:8]
+
+    def seed(start: int, count: int) -> None:
+        with SessionLocal() as db:
+            for index in range(start, start + count):
+                conv = Conversation(id=f"conv-wait-{prefix}-{index}", title=f"Waiting Coat {index}", status="draft")
+                db.add(conv)
+                db.flush()
+                rev = _add_listing(db, conv, {"title": f"Waiting Coat {index}", "price": 80.0})
+                listing = db.get(Listing, conv.id)
+                listing.ready_to_list = True
+                listing.scheduled_status = "scheduled"
+                listing.scheduled_marketplaces = ["mercari"]
+                listing.scheduled_confirmed_at = now - timedelta(minutes=10)
+                listing.scheduled_publish_at = now - timedelta(minutes=6)
+                listing.scheduled_revision_id = rev
+            db.commit()
+
+    def measure():
+        with SessionLocal() as db:
+            seen: list[str] = []
+
+            def record(_conn, _cursor, statement, *_args):
+                seen.append(statement)
+
+            event.listen(engine, "before_cursor_execute", record)
+            try:
+                items = home_dashboard._scheduled_waiting_items(db, now)
+            finally:
+                event.remove(engine, "before_cursor_execute", record)
+            return items, len(seen)
+
+    seed(0, 1)
+    one, queries_one = measure()
+    assert len(one) == 1
+    seed(1, 4)
+    five, queries_five = measure()
+    assert len(five) == 5
+    assert queries_five == queries_one, (queries_one, queries_five)
+
+
 def test_scheduled_chrome_wait_names_only_marketplaces_not_already_live():
     now = datetime.now(UTC).replace(tzinfo=None)
     with SessionLocal() as db:

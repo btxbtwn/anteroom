@@ -1,0 +1,1 @@
+- Keep hosted Needs Attention and the iPhone attention badge fast by caching the inbox like Today, and keep the "waiting for Chrome" alert cheap when many drafts are due.

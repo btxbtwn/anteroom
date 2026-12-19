@@ -66,6 +66,14 @@ async def get_hosted_home_summary(request: Request, response: Response, timezone
         f"home:{timezone}", lambda db: home_dashboard.home_summary(db, tz_name=timezone), refresh_seconds=60)
 
 
+@hosted_router.get("/attention", response_model=AttentionInbox)
+async def get_hosted_attention(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    # The same shop-wide inbox Today reads; repeat reads with nothing changed cost a version check.
+    return await request.app.state.seller_reads.read(
+        "attention", lambda db: home_dashboard.attention_inbox(db), refresh_seconds=60)
+
+
 @router.post("/goals", response_model=GoalChangeResult)
 def upsert_goal(
     body: GoalInput,
