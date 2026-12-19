@@ -629,20 +629,31 @@ def _inventory_summary(db: Session, _args: dict[str, Any], **_kw: Any) -> dict[s
 
 def _live_listings(db: Session, conv_ids: set[str]) -> list[tuple[str, str]]:
     """(marketplace, item) for each active item's live listings, as search_inventory reads them."""
-    direct = MarketplaceListingRepo(db).summaries()
+    if not conv_ids:
+        return []
+    from anteroom.repositories.note_fields import note_fields
+    from anteroom.services.inventory_analytics import _id_batches
+
+    ids = sorted(conv_ids)
+    direct: dict[str, dict[str, dict]] = {}
+    for batch in _id_batches(ids):
+        direct.update(MarketplaceListingRepo(db).summaries(batch))
     live: list[tuple[str, str]] = []
-    for conv_id, raw_notes in db.execute(select(Conversation.id, Conversation.notes)):
-        if conv_id not in conv_ids:
-            continue
-        notes = parse_notes(raw_notes)
-        mine = direct.get(conv_id) or {}
-        sold = {m for m, rec in mine.items() if rec.get("state") == "sold"} | {
-            str(m).lower() for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items() if when
-        }
-        removed = set(removed_marketplaces(notes, {m: str(rec["listing_url"]) for m, rec in mine.items() if rec.get("listing_url")}))
-        imported = {str(m).lower() for m in (notes.get("vendooMarketplaces") or []) if isinstance(m, str)}
-        markets = ({m for m, rec in mine.items() if rec.get("state") in LIVE_STATES} | (imported - removed)) - sold
-        live.extend((marketplace, conv_id) for marketplace in sorted(markets))
+    for batch in _id_batches(ids):
+        rows = db.execute(
+            select(Conversation.id, note_fields(Conversation.notes, db.get_bind()))
+            .where(Conversation.id.in_(batch))
+        )
+        for conv_id, raw_notes in rows:
+            notes = parse_notes(raw_notes)
+            mine = direct.get(conv_id) or {}
+            sold = {m for m, rec in mine.items() if rec.get("state") == "sold"} | {
+                str(m).lower() for m, when in ((notes.get("vendooDates") or {}).get("soldByMarketplace") or {}).items() if when
+            }
+            removed = set(removed_marketplaces(notes, {m: str(rec["listing_url"]) for m, rec in mine.items() if rec.get("listing_url")}))
+            imported = {str(m).lower() for m in (notes.get("vendooMarketplaces") or []) if isinstance(m, str)}
+            markets = ({m for m, rec in mine.items() if rec.get("state") in LIVE_STATES} | (imported - removed)) - sold
+            live.extend((marketplace, conv_id) for marketplace in sorted(markets))
     return live
 
 

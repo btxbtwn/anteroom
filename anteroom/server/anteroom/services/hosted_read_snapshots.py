@@ -72,17 +72,38 @@ def _version(context, name):
 
 def seller_changes(db, topics: tuple[str, ...] | None = None):
     """When each of ``topics`` (every topic for None) last changed, and which items have work running."""
-    query = select(SellerChange.topic, SellerChange.changed_at).order_by(SellerChange.topic)
+    from sqlalchemy import cast, literal, union_all
+
+    change_rows = select(
+        literal("change").label("kind"),
+        SellerChange.topic.label("key"),
+        SellerChange.changed_at.label("at"),
+        cast(literal(None), SellerChange.topic.type).label("item"),
+    )
     if topics is not None:
-        query = query.where(SellerChange.topic.in_(topics))
-    changes = tuple(tuple(row) for row in db.execute(query))
+        change_rows = change_rows.where(SellerChange.topic.in_(topics))
     # Trusted worker SQL can change durable task state without publishing
     # a feed row. Busy membership must still invalidate suggestions. Lease
     # timestamps and queued -> running do not change that membership.
-    busy = tuple(db.scalars(select(BackgroundTask.conversation_id).where(
-        BackgroundTask.status.in_(ACTIVE), BackgroundTask.conversation_id.isnot(None))
-        .distinct().order_by(BackgroundTask.conversation_id)).all())
-    return changes, busy
+    busy_rows = select(
+        literal("busy").label("kind"),
+        cast(literal(None), SellerChange.topic.type).label("key"),
+        cast(literal(None), SellerChange.changed_at.type).label("at"),
+        BackgroundTask.conversation_id.label("item"),
+    ).where(
+        BackgroundTask.status.in_(ACTIVE), BackgroundTask.conversation_id.isnot(None),
+    ).distinct()
+    combined = union_all(change_rows, busy_rows)
+    changes: list[tuple[Any, Any]] = []
+    busy: list[str] = []
+    for kind, key, changed_at, item in db.execute(combined):
+        if kind == "change":
+            changes.append((key, changed_at))
+        elif item is not None:
+            busy.append(item)
+    changes.sort(key=lambda row: row[0])
+    busy.sort()
+    return tuple(changes), tuple(busy)
 
 
 # The seller, topics and version a snapshot build started from. Reads inside

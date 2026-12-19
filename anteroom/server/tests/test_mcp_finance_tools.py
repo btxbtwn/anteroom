@@ -328,6 +328,34 @@ def test_get_inventory_summary_counts_status_marketplaces_value_and_age():
     assert summary["oldest"][0]["conversation_id"] == "conv-old"
 
 
+def test_live_listings_reads_only_the_active_conversation_ids_and_notes():
+    from sqlalchemy import event
+
+    with SessionLocal() as db:
+        _item(db, "conv-live", "Live item", listed_days_ago=1)
+        for index in range(10):
+            _item(db, f"conv-draft-{index}", f"Draft {index}", status="draft")
+        db.commit()
+        statements: list[tuple[str, object]] = []
+
+        def record(_conn, _cursor, statement, parameters, *_args):
+            if "conversations" in statement or "marketplace_listings" in statement:
+                statements.append((" ".join(statement.split()), parameters))
+
+        event.listen(db.get_bind(), "before_cursor_execute", record)
+        try:
+            live = mcp_finance_tools._live_listings(db, {"conv-live"})
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", record)
+    assert live == [("ebay", "conv-live")]
+    note_reads = [sql for sql, _params in statements if "conversations.notes" in sql]
+    assert note_reads, statements
+    assert all("WHERE conversations.id IN" in sql for sql in note_reads), note_reads
+    listing_reads = [sql for sql, _params in statements if "FROM marketplace_listings" in sql]
+    assert listing_reads, statements
+    assert all("WHERE marketplace_listings.conversation_id IN" in sql for sql in listing_reads), listing_reads
+
+
 def test_hosted_finance_tools_read_only_the_tokens_seller(cloud, signing_keys):  # noqa: F811
     client, engine = cloud
     alice = headers(signing_keys, USER_ID)

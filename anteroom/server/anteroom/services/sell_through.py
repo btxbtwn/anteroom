@@ -295,13 +295,33 @@ _outcome_cache: OrderedDict[tuple, tuple[tuple | None, list[SoldOutcome]]] = Ord
 _ID_BATCH = 500
 
 
-def _evidence_fingerprint(db) -> tuple:
-    """A cheap stand-in for "the sold items or their prices changed"."""
-    from sqlalchemy import func
+def _evidence_fingerprint(db) -> tuple | None:
+    """A cheap stand-in for "the sold items or their prices changed", or None when session writes are pending."""
+    from sqlalchemy import func, text
 
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import ListingRevision
     from anteroom.models.marketplace_sale import MarketplaceSale
+
+    # On hosted, the seller's change feed already records writes to these
+    # tables in one small indexed query instead of three whole-table aggregates.
+    from anteroom.services.hosted_database import SellerDatabaseSession
+
+    if isinstance(db, SellerDatabaseSession):
+        from anteroom.models.seller_change import TOPIC_BY_TABLE
+        from anteroom.services.hosted_read_snapshots import seller_changes
+
+        if db.autoflush:
+            db.flush()
+        if not bool(db.execute(text("SELECT pg_current_xact_id_if_assigned() IS NULL")).scalar()):
+            # Uncommitted writes are not in the change feed yet; do not reuse cached outcomes.
+            return None
+        topics = tuple(sorted({
+            topic for table in ("conversations", "listing_revisions", "marketplace_sales")
+            if (topic := TOPIC_BY_TABLE.get(table))
+        }))
+        changes, _busy = seller_changes(db, topics)
+        return ("feed", db.user_id, changes)
 
     convs = db.query(func.count(Conversation.id), func.max(Conversation.updated_at)).one()
     revs = db.query(func.count(ListingRevision.id), func.max(ListingRevision.created_at)).one()
@@ -328,7 +348,7 @@ def collect_outcomes(db, *, use_cache: bool = True) -> list[SoldOutcome]:
     ensure_archived(db)
     key = _cache_key(db) if use_cache else None
     fingerprint = _evidence_fingerprint(db) if use_cache else None
-    if key is not None:
+    if key is not None and fingerprint is not None:
         cached = _outcome_cache.get(key)
         if cached and cached[0] == fingerprint:
             _outcome_cache.move_to_end(key)
