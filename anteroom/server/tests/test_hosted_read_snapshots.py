@@ -143,6 +143,33 @@ def test_inventory_refreshes_share_work_until_the_seller_data_changes(cloud, sig
     assert len(calls) == 2, 'A committed change must rebuild the snapshot'
 
 
+def test_hosted_attention_uses_the_snapshot_cache_until_something_changes(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from anteroom.services import home_dashboard
+
+    client, _engine = cloud
+    alice = headers(signing_keys)
+    monkeypatch.setitem(snapshots.REBUILD_SECONDS, 'attention', 0.0)
+    original = home_dashboard.attention_inbox
+    calls: list[int] = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(home_dashboard, 'attention_inbox', counted)
+    first = client.get('/api/home/attention', headers=alice)
+    assert first.status_code == 200, first.text
+    assert len(calls) == 1
+    second = client.get('/api/home/attention', headers=alice)
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    assert len(calls) == 1, 'unchanged attention must come from the snapshot'
+    assert client.post('/api/drafts', headers=alice, json={'title': 'New attention item'}).status_code == 201
+    changed = client.get('/api/home/attention', headers=alice)
+    assert changed.status_code == 200
+    assert len(calls) == 2, 'a committed change must rebuild the attention snapshot'
+
+
 def test_busy_membership_changes_the_version_but_lease_renewals_do_not(cloud, signing_keys):  # noqa: F811
     from datetime import UTC, datetime, timedelta
     from sqlalchemy.orm import Session

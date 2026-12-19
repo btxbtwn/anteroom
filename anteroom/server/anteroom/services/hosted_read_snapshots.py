@@ -34,6 +34,8 @@ _SIDEBAR_TOPICS = {
     # Today and Needs attention: failed sends, sessions, approvals, goals,
     # promotion counts, and the photos similar-item checks compare.
     'home': ('automations', 'promotions', 'jobs', 'listings', 'photos', 'sales', 'settings'),
+    # Needs Attention alone, read by the iPhone badge; same inputs as Today.
+    'attention': ('automations', 'promotions', 'jobs', 'listings', 'photos', 'sales', 'settings'),
     # Analytics, the sales overview and the sales ledger read items, sales and
     # the seller's preferences; photos and jobs never change them.
     'analytics': ('listings', 'sales', 'settings'),
@@ -51,7 +53,7 @@ _SIDEBAR_TOPICS = {
 # connection, so no answer is older than the request and the change after
 # the last one is always built.
 REBUILD_SECONDS = {'inventory': 5.0, 'marketplace_sales': 5.0, 'still_listed': 15.0, 'home': 15.0,
-                   'analytics': 15.0, 'overview': 15.0, 'ledger': 15.0, 'tax': 15.0}
+                   'attention': 15.0, 'analytics': 15.0, 'overview': 15.0, 'ledger': 15.0, 'tax': 15.0}
 
 
 def family(name: str) -> str:

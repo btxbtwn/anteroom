@@ -801,13 +801,16 @@ def _relative_span(elapsed: timedelta) -> str:
 
 def _scheduled_waiting_items(db: Session, now_utc: datetime) -> list[dict[str, Any]]:
     """Scheduled drafts past their time that still wait for disconnected Chrome."""
-    from anteroom.services.draft_scheduling import _partition_scheduled_markets
+    from anteroom.models.job import Job
+    from anteroom.models.marketplace_listing import UNSETTLED_STATES
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services.draft_scheduling import LIVE_PUBLISH_STATES
     from anteroom.services.extension_connection import chrome_unavailable_for
-    from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES
+    from anteroom.services.marketplace_delist import BROWSER_MARKETPLACES, listings_for
 
     clock = (_utc(now_utc) or datetime.now(UTC)).replace(tzinfo=None)
     cutoff = clock - CHROME_WAIT_ALERT_AFTER
-    rows = db.query(Listing, Conversation.title).join(
+    rows = db.query(Listing, Conversation).join(
         Conversation, Conversation.id == Listing.conversation_id,
     ).filter(
         Listing.ready_to_list.is_(True),
@@ -816,16 +819,60 @@ def _scheduled_waiting_items(db: Session, now_utc: datetime) -> list[dict[str, A
         Listing.scheduled_publish_at.isnot(None),
         Listing.scheduled_publish_at <= cutoff,
     ).order_by(Listing.scheduled_publish_at.asc()).limit(100).all()
+    if not rows:
+        return []
+    conv_ids = [conv.id for _listing, conv in rows]
+    records = MarketplaceListingRepo(db).for_conversations(conv_ids)
+    known = listings_for(db, [conv for _listing, conv in rows], native=records)
+    publish_steps = {
+        f"native_{market}_{action}": market
+        for market in BROWSER_MARKETPLACES
+        for action in ("list", "save_draft", "publish")
+    }
+    confirmed = [
+        listing.scheduled_confirmed_at for listing, _conv in rows
+        if listing.scheduled_confirmed_at is not None
+    ]
+    latest_job: dict[tuple[str, str], datetime] = {}
+    if confirmed:
+        job_rows = db.query(Job.conversation_id, Job.current_step, Job.created_at).filter(
+            Job.conversation_id.in_(conv_ids),
+            Job.current_step.in_(tuple(publish_steps)),
+            Job.created_at >= min(confirmed),
+        ).all()
+        for conv_id, step, created_at in job_rows:
+            market = publish_steps.get(step or "")
+            if not conv_id or not market or created_at is None:
+                continue
+            key = (conv_id, market)
+            if key not in latest_job or created_at > latest_job[key]:
+                latest_job[key] = created_at
     unavailable: dict[str, bool] = {}
     items: list[dict[str, Any]] = []
-    for listing, title in rows:
+    for listing, conv in rows:
+        title = conv.title
         scheduled = [str(market) for market in (listing.scheduled_marketplaces or []) if str(market) in BROWSER_MARKETPLACES]
         if not scheduled:
             continue
-        _, _, _, remaining, _ = _partition_scheduled_markets(
-            db, listing.conversation_id, scheduled, confirmed_at=listing.scheduled_confirmed_at,
-        )
-        markets = [str(market) for market in remaining if str(market) in BROWSER_MARKETPLACES]
+        mine = records.get(conv.id) or {}
+        known_mine = known.get(conv.id) or {}
+        confirmed_at = listing.scheduled_confirmed_at
+        markets: list[str] = []
+        for market in scheduled:
+            rec = mine.get(market) or {}
+            known_entry = known_mine.get(market) or {}
+            if rec.get("state") in UNSETTLED_STATES or known_entry.get("state") == "deleting":
+                continue
+            if (
+                rec.get("state") in LIVE_PUBLISH_STATES
+                or (known_entry.get("listing_id") and known_entry.get("state") != "deleted")
+                or known_entry.get("sold_here")
+            ):
+                continue
+            attempted = latest_job.get((conv.id, market))
+            if confirmed_at is not None and attempted is not None and attempted >= confirmed_at:
+                continue
+            markets.append(market)
         waiting: list[str] = []
         for market in markets:
             if market not in unavailable:
