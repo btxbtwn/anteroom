@@ -9,6 +9,7 @@ import { SearchableMultiSelect, SearchableSelect } from "./ListingFormControls";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { useFormDraftGuard } from "./formDraftGuard";
+import { useListingSessionActive } from "./listingSession";
 
 /** eBay allows five aspects to vary and twelve photos for each value of the photo aspect. */
 export const MAX_VARIATION_ASPECTS = 5;
@@ -101,6 +102,7 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
   disabled?: boolean;
   onChange: (value: EbayVariations) => void;
 }) {
+  const sessionActive = useListingSessionActive();
   const [draft, setDraft] = React.useState(value);
   const [base, setBase] = React.useState(value);
   const signature = JSON.stringify(value);
@@ -115,8 +117,8 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
     if (dirty) setDirty(JSON.stringify(merged) !== signature);
   }
   // A variation's photos come from the ones the eBay form sends.
-  const { data: item = [] } = useQuery({ queryKey: ["photos", convId], queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }) });
-  const { data: own = [] } = useQuery({ queryKey: ["photos", convId, "ebay"], queryFn: ({ signal }) => api.conversations.photos(convId, "ebay", { signal }) });
+  const { data: item = [] } = useQuery({ queryKey: ["photos", convId], queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }), enabled: sessionActive });
+  const { data: own = [] } = useQuery({ queryKey: ["photos", convId, "ebay"], queryFn: ({ signal }) => api.conversations.photos(convId, "ebay", { signal }), enabled: sessionActive });
   const photos = formPhotos(listing, item, own, "ebay").picked;
   const commit = (next: EbayVariations) => { setDraft(next); setDirty(false); onChange(next); };
   const updateRow = (index: number, patch: Partial<EbayVariationRow>, save = false) => {

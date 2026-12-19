@@ -17,6 +17,7 @@ import { waitlist } from "./MarketplaceActivity";
 import { delistPrompt, delistTargets } from "./marketplaceDelist";
 import { RegeneratePriceDialog } from "./RegeneratePriceDialog";
 import { Button } from "./ui/button";
+import { useListingSessionActive } from "./listingSession";
 
 const CLEAR_WARNING = [
   "Clear this listing and start over?",
@@ -134,6 +135,7 @@ export function RegenerateListingButton({
 }) {
   const queryClient = useQueryClient();
   const runtime = useWorkspaceRuntime();
+  const sessionActive = useListingSessionActive();
   const busy = useChatBusy(convId);
   const [priceDialogOpen, setPriceDialogOpen] = useState(false);
   // Held from the rewrite confirm through the delist question until the reset starts.
@@ -142,10 +144,12 @@ export function RegenerateListingButton({
   const { data: photos } = useQuery({
     queryKey: ["photos", convId],
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
+    enabled: sessionActive,
   });
   const { data: listingData } = useQuery({
     queryKey: ["listing", convId],
     queryFn: ({ signal }) => api.listings.get(convId, { signal }),
+    enabled: sessionActive,
   });
   const hasPhotos = Boolean(photos?.length);
   const hasPrice = listingHasPrice(listingData?.listing);

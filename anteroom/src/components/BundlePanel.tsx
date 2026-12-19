@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
+import { useListingSessionActive } from "./listingSession";
 
 function formatCents(cents: number | null): string {
   if (cents == null) return "—";
@@ -27,6 +28,7 @@ export function BundlePanel({
   onOpenListing?: (id: string) => void;
 }) {
   const client = useQueryClient();
+  const sessionActive = useListingSessionActive();
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<Array<{ conversation_id: string; title: string; quantity: string; cost: string }>>([]);
   const [confirmingUnbundle, setConfirmingUnbundle] = useState(false);
@@ -34,7 +36,7 @@ export function BundlePanel({
   const bundleQuery = useQuery({
     queryKey: ["bundle", convId],
     queryFn: () => api.bundles.get(convId),
-    enabled: Boolean(isBundle),
+    enabled: sessionActive && Boolean(isBundle),
     retry: false,
   });
 

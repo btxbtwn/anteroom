@@ -17,6 +17,7 @@ export function useChatServerState(convId: string, localBusy: boolean) {
   const { data: activity } = useQuery({
     queryKey: ["activity", convId],
     queryFn: ({ signal }) => api.conversations.activity(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: (query) =>
       sessionActive
         ? activityPollMs(getLive(convId).streaming || getLive(convId).generating || Boolean(query.state.data?.busy))
@@ -31,12 +32,14 @@ export function useChatServerState(convId: string, localBusy: boolean) {
   const { data: messages, isLoading } = useQuery({
     queryKey: ["messages", convId],
     queryFn: ({ signal }) => api.conversations.messages(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: busy && sessionActive ? () => pollMs(IDLE_POLL_MS) : false,
   });
 
   const { data: photos } = useQuery({
     queryKey: ["photos", convId],
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
+    enabled: sessionActive,
   });
 
   // useListingRevisionSync and stream-end refreshes drive listing updates; keep only
@@ -44,6 +47,7 @@ export function useChatServerState(convId: string, localBusy: boolean) {
   const { data: listing } = useQuery({
     queryKey: ["listing", convId],
     queryFn: ({ signal }) => api.listings.get(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: busy && sessionActive ? () => pollMs(IDLE_POLL_MS) : false,
   });
 
@@ -52,6 +56,7 @@ export function useChatServerState(convId: string, localBusy: boolean) {
   const { data: jobs } = useQuery({
     queryKey: ["jobs", convId],
     queryFn: ({ signal }) => api.jobs.list(convId, { signal }),
+    enabled: sessionActive,
     refetchInterval: false,
   });
 

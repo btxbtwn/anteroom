@@ -5,6 +5,7 @@ import { api, type GenerationRating } from "../api/client";
 import { Button } from "./ui/button";
 import { Dialog, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "./ui/dialog";
 import { Textarea } from "./ui/textarea";
+import { useListingSessionActive } from "./listingSession";
 
 const issues = {
   category: "Wrong category",
@@ -16,10 +17,12 @@ const issues = {
 
 export function GenerationFeedback({ id, revision }: { id: string; revision: string }) {
   const client = useQueryClient();
+  const sessionActive = useListingSessionActive();
   const queryKey = ["generation-feedback", id, revision];
   const current = useQuery({
     queryKey,
     queryFn: () => api.generationFeedback.get(id),
+    enabled: sessionActive,
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === id ? previous : undefined,
   });

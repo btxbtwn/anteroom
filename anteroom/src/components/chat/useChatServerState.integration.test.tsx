@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   photos: vi.fn(),
   listing: vi.fn(),
   jobs: vi.fn(),
+  session: { active: true },
 }));
 
 vi.mock("../../api/client", () => ({
@@ -20,7 +21,7 @@ vi.mock("../../api/client", () => ({
     jobs: { list: mocks.jobs },
   },
 }));
-vi.mock("../listingSession", () => ({ useListingSessionActive: () => true }));
+vi.mock("../listingSession", () => ({ useListingSessionActive: () => mocks.session.active }));
 vi.mock("../listingRevisionSync", () => ({ useListingRevisionSync: () => {} }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,6 +34,7 @@ afterEach(async () => {
   root = createRoot(container);
   vi.useRealTimers();
   vi.clearAllMocks();
+  mocks.session.active = true;
 });
 
 function Probe({ busy }: { busy: boolean }) {
@@ -83,5 +85,43 @@ describe("chat server state under slow polling", () => {
     expect(listing).toBeGreaterThan(1);
     expect(listing).toBeLessThanOrEqual(8);
     expect(mocks.jobs.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("hidden chat session queries", () => {
+  it("does not fetch while hidden and resumes when the listing is shown", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+    mocks.messages.mockResolvedValue([{ id: "m1", role: "user", text: "first" }]);
+    mocks.photos.mockResolvedValue([]);
+    mocks.listing.mockResolvedValue({ id: "conv-1", current_revision_id: "r1" });
+    mocks.jobs.mockResolvedValue([]);
+    mocks.activity.mockResolvedValue({ busy: false, message_count: 1, last_message_id: "m1" });
+    mocks.session.active = false;
+    act(() => root.render(<QueryClientProvider client={client}><Probe busy={false} /></QueryClientProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(mocks.messages).not.toHaveBeenCalled();
+    expect(mocks.activity).not.toHaveBeenCalled();
+    expect(mocks.photos).not.toHaveBeenCalled();
+    expect(mocks.listing).not.toHaveBeenCalled();
+    expect(mocks.jobs).not.toHaveBeenCalled();
+
+    mocks.session.active = true;
+    act(() => root.render(<QueryClientProvider client={client}><Probe busy={false} /></QueryClientProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(mocks.messages).toHaveBeenCalledTimes(1);
+    expect(mocks.activity).toHaveBeenCalledTimes(1);
+    const listingCalls = mocks.listing.mock.calls.length;
+    const messageCalls = mocks.messages.mock.calls.length;
+
+    mocks.session.active = false;
+    act(() => root.render(<QueryClientProvider client={client}><Probe busy={false} /></QueryClientProvider>));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["listing", "conv-1"] });
+      await client.invalidateQueries({ queryKey: ["messages", "conv-1"] });
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(mocks.listing.mock.calls.length).toBe(listingCalls);
+    expect(mocks.messages.mock.calls.length).toBe(messageCalls);
   });
 });
