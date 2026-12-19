@@ -1,1 +1,0 @@
-- Keep inventory sorting, sidebar filters and search responsive on large shops.

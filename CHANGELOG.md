@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1622 — 2026-12-19
+
+- Keep inventory sorting, sidebar filters and search responsive on large shops.
+
 ## 0.1.1621 — 2026-12-18
 
 - Ignore harmless browser resize notices while checking pages for errors.
