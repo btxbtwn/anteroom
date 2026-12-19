@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1629 — 2026-12-19
+
+- Speed up shop snapshots and inventory lists by reading only each listing's latest photo-analysis size and only Auto-Relist floor history for currently live listings.
+
 ## 0.1.1628 — 2026-12-19
 
 - Refresh inventory and home data once per marketplace action or bulk price drop instead of after every selected listing and read-only check.
