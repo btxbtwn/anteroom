@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { BulkCopyDialog } from "../BulkCopyDialog";
 import { BundleCreateDialog } from "../BundleCreateDialog";
 import { BulkDeleteDialog } from "../BulkDeleteDialog";
@@ -6,7 +7,6 @@ import { useEditFlags } from "../listingEditFlags";
 import { BulkMarketplaceDialog } from "../BulkMarketplaceDialog";
 import { PromotionDialog } from "../PromotionDialog";
 import { BulkRegeneratePriceDialog } from "../BulkRegeneratePriceDialog";
-import { BulkPriceDropDialog } from "../BulkPriceDropDialog";
 import { RegenerateReviewDialog } from "../RegenerateReviewDialog";
 import type { BulkRegenerate, BulkRegenerateRun } from "../useBulkRegenerate";
 import type { ListingSelection } from "./useListingSelection";
@@ -15,6 +15,8 @@ import { ChevronDownIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
+
+const BulkPriceDropDialog = lazy(() => import("../BulkPriceDropDialog").then((module) => ({ default: module.BulkPriceDropDialog })));
 
 /** The bar under the list while selecting or while a bulk run is going.
  *  Like Polaris's bulk actions: the count leads, the common actions sit in
@@ -154,13 +156,15 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
         />
       ) : null}
       {markdownIds ? (
-        <BulkPriceDropDialog
-          conversationIds={markdownIds}
-          onClose={() => {
-            setMarkdownIds(null);
-            exitSelecting();
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkPriceDropDialog
+            conversationIds={markdownIds}
+            onClose={() => {
+              setMarkdownIds(null);
+              exitSelecting();
+            }}
+          />
+        </Suspense>
       ) : null}
       {reviewPrompt ? (
         <RegenerateReviewDialog

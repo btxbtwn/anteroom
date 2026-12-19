@@ -33,6 +33,7 @@ import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { TooltipProvider } from "../ui/tooltip";
 import { providerModelKey, sortProviderModelItems } from "./modelOrdering";
 import type { ProviderInstanceEntry } from "./useComposerModel";
+import { isMacPlatform } from "../../lib/platform";
 
 type ModelPickerItem = {
   slug: string;
@@ -55,9 +56,6 @@ export function resolveModelPickerSelectedModel(input: {
   return input.options.find((option) => option.slug === input.model);
 }
 
-export function isMacPlatform(platform: string = typeof navigator === "undefined" ? "" : navigator.platform): boolean {
-  return /mac|iphone|ipad|ipod/i.test(platform);
-}
 
 /** T3's label for `mod+N`: ⌘N on a Mac, Ctrl+N elsewhere. */
 export function modelPickerJumpLabel(index: number, mac: boolean = isMacPlatform()): string {

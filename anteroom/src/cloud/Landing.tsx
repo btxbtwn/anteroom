@@ -1,13 +1,14 @@
-import { useEffect, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, type CSSProperties } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import "@fontsource/instrument-serif/400.css";
 import "@fontsource/instrument-serif/400-italic.css";
 import { Button } from "../components/ui/button";
-import { GlassButton } from "../components/liquid-glass/glass-button";
 import { CREATE_ACCOUNT_PATH, SIGN_IN_PATH } from "./landingRoute";
 import { installPublicAnalytics } from "./publicAnalytics";
 import listingPhoto from "./assets/listing-example.webp";
 import "./landing.css";
+
+const GlassButton = lazy(() => import("../components/liquid-glass/glass-button").then((module) => ({ default: module.GlassButton })));
 
 const MARKETPLACES = ["eBay", "Poshmark", "Mercari", "Depop", "Etsy"];
 
@@ -78,9 +79,15 @@ export function Landing() {
           <h1>One listing. <em>Every storefront.</em></h1>
           <p className="landing-lede">Write a listing once and Anteroom fills it in on eBay, Poshmark, Mercari, Depop and Etsy. You review each one and hit publish.</p>
           <div className="landing-cta-row">
-            <GlassButton material="tinted" size="lg" className="bg-primary text-primary-foreground" asChild>
-              <a href={CREATE_ACCOUNT_PATH}>Create your account</a>
-            </GlassButton>
+            <Suspense fallback={(
+              <Button size="lg" className="rounded-full bg-primary text-primary-foreground" render={<a href={CREATE_ACCOUNT_PATH} />}>
+                Create your account
+              </Button>
+            )}>
+              <GlassButton material="tinted" size="lg" className="bg-primary text-primary-foreground" asChild>
+                <a href={CREATE_ACCOUNT_PATH}>Create your account</a>
+              </GlassButton>
+            </Suspense>
             <a className="landing-text-link" href="#how">See how it works <ArrowRight aria-hidden="true" /></a>
           </div>
           <p className="landing-assurance">Web, iOS and desktop · You press publish</p>

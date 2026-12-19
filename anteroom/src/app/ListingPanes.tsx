@@ -1,7 +1,8 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import type { BulkListingUploadResult } from "../bulkPhotoUpload";
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { isChatToggleShortcut, ListingChatPopup, type ListingChatStatus } from "../components/ListingChatPopup";
+import { isChatToggleShortcut } from "../lib/chatToggleShortcut";
+import type { ListingChatStatus } from "../components/ListingChatPopup";
 import { useListingSessionActive } from "../components/listingSession";
 import { isConfirmDialogOpen } from "../ui/confirmDialog";
 import type { ListingReviewTab } from "../components/ListingReviewTabs";
@@ -11,6 +12,7 @@ import { loadChatPanel, loadListingEditor } from "./pageLoaders";
 
 const ChatPanel = lazy(loadChatPanel);
 const ListingEditor = lazy(loadListingEditor);
+const ListingChatPopup = lazy(() => import("../components/ListingChatPopup").then((module) => ({ default: module.ListingChatPopup })));
 
 export const pageLoading = (
   <div className="flex flex-1 items-center justify-center" role="status" aria-label="Loading">
@@ -108,9 +110,11 @@ const DesktopListingChat = memo(function DesktopListingChat({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, open, setOpen]);
   return (
-    <ListingChatPopup convId={listing.id} open={open} onOpenChange={setOpen} status={status}>
-      <ListingChatPane listing={listing} actions={actions} onStatusChange={setStatus} />
-    </ListingChatPopup>
+    <Suspense fallback={null}>
+      <ListingChatPopup convId={listing.id} open={open} onOpenChange={setOpen} status={status}>
+        <ListingChatPane listing={listing} actions={actions} onStatusChange={setStatus} />
+      </ListingChatPopup>
+    </Suspense>
   );
 });
 
