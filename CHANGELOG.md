@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1632 — 2026-12-19
+
+- Keep large eBay image-search bodies out of decoded JS strings, validate base64 incrementally over bytes, and stream the extracted image upstream to cut relay memory copies.
+
 ## 0.1.1631 — 2026-12-19
 
 - Poll marketplace sign-in status less often with backoff, and resolve each relay poll in one Directory request without expiry alarm work.
