@@ -24,7 +24,7 @@ WORKDIR /src/cloud_runner
 COPY anteroom/server/anteroom/cloud_runner/package.json anteroom/server/anteroom/cloud_runner/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Static single-binary ffmpeg for wholesale sourcing video keyframes; hachoir handles duration probing.
 FROM mwader/static-ffmpeg:9.1-1@sha256:52d9dd0ea1d6521e6205634f27bb187860b1c5a4bb8f7f1279aded27184ae138 AS ffmpeg
