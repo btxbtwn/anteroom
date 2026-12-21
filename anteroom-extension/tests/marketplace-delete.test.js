@@ -127,6 +127,11 @@ function mercari(item, statusReply = { status: 'cancel' }) {
     if (body.operationName === 'sellFetchItemsDetails' && !/\$itemId:\s*String!/.test(body.query)) {
       return [400, { errors: [{ message: 'Variable "$itemId" of type "String" used in position expecting type "String!".' }] }];
     }
+    // Production rejects id on ItemDetailPhoto, even for a delete preflight.
+    if (body.operationName === 'sellFetchItemsDetails' && /photos\s*\{[^}]*\bid\b/.test(body.query)) {
+      const message = 'Cannot query field "id" on type "ItemDetailPhoto".';
+      return [400, { errors: [{ message }] }];
+    }
     return [200, body.operationName === 'sellFetchItemsDetails' ? item : { data: { updateItemStatus: statusReply } }];
   } });
   return { c, operations, bodies, run: () => c.runMarketplaceDelete({ marketplace: 'mercari', listing_id: MERCARI_ID, confirm: true }) };

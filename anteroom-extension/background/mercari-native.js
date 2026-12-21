@@ -1120,14 +1120,14 @@ async function publishMercariDraft(payload, storeReceipt, recovery) {
 // sends the whole form as one editListing. The form drops empty values, so a
 // field left out is cleared: every value starts from the live item and only
 // what this revision changes replaces it. photoIds are Mercari's own photo
-// IDs, taken from each live photo's id or its image URL, which keeps the
-// photos already on the listing.
+// IDs, derived from each live photo's image URL; ItemDetailPhoto does not
+// expose an id field. This keeps the photos already on the listing.
 const MERCARI_LIVE_ITEM_QUERY = `query sellFetchItemsDetails($itemId: String!) {
   item(id: $itemId) {
     itemId: id
     name
     description
-    photos { id imageUrl }
+    photos { imageUrl }
     status
     itemCondition { id }
     shippingPayer { id }

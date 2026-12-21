@@ -49,6 +49,11 @@ function mercari({ item = mercariItem(), keep = true, edit, quote } = {}) {
     if (body.operationName === 'sellFetchItemsDetails' && !/\$itemId:\s*String!/.test(body.query)) {
       return reply(400, { errors: [{ message: 'Variable "$itemId" of type "String" used in position expecting type "String!".' }] });
     }
+    // Production rejects id on ItemDetailPhoto, even for a delete preflight.
+    if (body.operationName === 'sellFetchItemsDetails' && /photos\s*\{[^}]*\bid\b/.test(body.query)) {
+      const message = 'Cannot query field "id" on type "ItemDetailPhoto".';
+      return reply(400, { errors: [{ message }] });
+    }
     if (body.operationName === 'sellFetchItemsDetails') return reply(200, { data: { item: live } });
     if (body.operationName === 'smartSalesFeeQuery') {
       return reply(200, quote || { data: { smartSalesFee: { version: 1, minPrice: 0, maxPrice: 2000,
@@ -74,7 +79,7 @@ test('a Mercari update sends one editListing with the live photos and values, ch
   const result = plain(await c.runMercariNative(mercariUpdate()));
   assert.deepEqual(result, { ok: true, state: 'published', listing_url: 'https://www.mercari.com/us/item/m12345678/', observedAccountId: '7' });
   assert.deepEqual(ops(), ['sellFetchItemsDetails', 'smartSalesFeeQuery', 'editListing', 'sellFetchItemsDetails']);
-  assert.match(requests[0].query, /photos\s*\{\s*id\s+imageUrl\s*\}/);
+  assert.match(requests[0].query, /photos\s*\{\s*imageUrl\s*\}/);
   const quote = requests[1];
   assert.deepEqual(quote.variables, { input: {
     itemId: 'm12345678',
