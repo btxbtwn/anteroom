@@ -65,27 +65,28 @@ if [[ -d "$HOME/.gemini/config/skills" ]]; then
 fi
 
 echo
-echo "== eval-hillclimb skill (repo-backed)"
-EVAL_SKILL_SRC="$REPO_ROOT/scripts/agent-skills/eval-hillclimb"
-if [[ ! -f "$EVAL_SKILL_SRC/SKILL.md" ]]; then
-  echo "Missing $EVAL_SKILL_SRC/SKILL.md" >&2
-  exit 1
-fi
+echo "== Repo-backed agent skills"
 mkdir -p "$HOME/.agents/skills"
-link_eval_skill() {
-  local dest="$1"
+link_repo_skill() {
+  local src="$1" dest="$2"
   if [[ -e "$dest" && ! -L "$dest" ]]; then
     echo "Skipping $dest: exists and is not a symlink" >&2
     return 0
   fi
-  ln -sfn "$EVAL_SKILL_SRC" "$dest"
+  ln -sfn "$src" "$dest"
   echo "Linked $dest"
 }
-link_eval_skill "$HOME/.agents/skills/eval-hillclimb"
-for skill_dir in "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.codex/skills"; do
-  if [[ -d "$skill_dir" ]]; then
-    link_eval_skill "$skill_dir/eval-hillclimb"
+for skill in eval-hillclimb ui-motion-design; do
+  src="$REPO_ROOT/scripts/agent-skills/$skill"
+  if [[ ! -f "$src/SKILL.md" ]]; then
+    echo "Missing $src/SKILL.md" >&2
+    exit 1
   fi
+  for skill_dir in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.codex/skills"; do
+    if [[ -d "$skill_dir" ]]; then
+      link_repo_skill "$src" "$skill_dir/$skill"
+    fi
+  done
 done
 
 echo

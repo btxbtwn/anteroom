@@ -1,0 +1,4 @@
+interface:
+  display_name: "UI and Motion Design"
+  short_description: "Design accessible interfaces and purposeful motion"
+  default_prompt: "Use $ui-motion-design to refine this interface and verify its interactions."

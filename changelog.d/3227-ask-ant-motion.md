@@ -1,0 +1,1 @@
+- Ask Ant opens with a brief transition that respects reduced motion. New replies are easier to spot when chat is minimized.

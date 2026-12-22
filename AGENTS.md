@@ -34,6 +34,7 @@ No other automatic publish or delist is allowed.
 - Make long-term architectural fixes; temporary mitigations are allowed only for production incidents, labeled as such, and followed by a root-cause fix.
 - Direct marketplace tabs (eBay, Poshmark, Mercari, Depop) mirror each marketplace's native listing form 1:1 (exact fields, labels, order, sections, `width: "half"`) with no hand-kept or fallback editor rows.
 - Follow `DESIGN.md` for visible web UI changes, and include desktop + phone sandbox screenshots in both the PR and reply.
+- For web UI design and motion work, use [ui-motion-design](scripts/agent-skills/ui-motion-design/SKILL.md) with `DESIGN.md`. Install it with `./scripts/setup-agent-tools.sh`. Check normal and reduced motion in the sandbox.
 - **Maintainer parity (repo-backed agent tooling):** Never leave agent rules, workflows, skills, or helper tool setups local-only. Whenever adopting a new agent capability, verification tool, or workflow rule, commit the instruction in `AGENTS.md` and wire its reproducible setup into `scripts/setup-agent-tools.sh` (or existing repo scripts) so every maintainer's agent gets identical behavior from `main`.
 
 ## Responsiveness and concurrent work

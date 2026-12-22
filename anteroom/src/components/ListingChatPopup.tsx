@@ -156,7 +156,7 @@ export function ListingChatPopup({
           <span className="inline-flex min-w-0 items-center gap-2">
             <AntAvatar convId={convId} working={busy} />
             <span className="min-w-0 truncate">{busy ? label || "Working…" : "Ask Ant"}</span>
-            {unread ? <span aria-label="New reply" className="size-2 shrink-0 rounded-full bg-primary" /> : null}
+            {unread ? <span role="img" aria-label="New reply" className="size-2 shrink-0 rounded-full bg-current" /> : null}
             <Kbd className="bg-background/15 text-background/70">{shortcut}</Kbd>
           </span>
         </GlassButton>

@@ -14,6 +14,7 @@ test("a listing with saved copy opens on the listing and its chat invites edits"
     expect(saved.ok(), await saved.text()).toBe(true);
     await openListing(page, phone, title);
 
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     if (phone) {
       // An existing listing opens on its form, not on chat.
       await expect(page.getByRole("tab", { name: "Listing" })).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
@@ -27,6 +28,10 @@ test("a listing with saved copy opens on the listing and its chat invites edits"
     }
     const chat = phone ? page.locator("main") : await openAnt(page);
     await expect(chat.getByText("Ask Ant about this listing")).toBeVisible({ timeout: 30_000 });
+    const pane = phone ? page.locator(".chat-column:visible") : chat;
+    await expect(pane).toHaveCSS("animation-name", "listing-chat-enter");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(pane).toHaveCSS("animation-name", "none");
     await page.screenshot({ path: info.outputPath("ant-listing-assistant.png") });
     await info.attach("existing-listing-chat.png", { body: await page.screenshot(), contentType: "image/png" });
     await expect(chat.getByRole("button", { name: "Generate listing" })).toHaveCount(0);
