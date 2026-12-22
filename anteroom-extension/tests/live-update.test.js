@@ -127,16 +127,25 @@ test('a Mercari update sums every fee in the smartSalesFee quote into salesFee, 
   assert.ok(Number.isInteger(fractionalFee));
 });
 
-test('a Mercari update normalizes photo IDs from live photo objects, URLs and uploaded IDs', async () => {
+test('a Mercari update preserves photo order and strips URL parameters from image IDs', async () => {
   const { c, requests } = mercari({ item: { ...mercariItem(), photos: [
-    { id: 'live-photo-1', imageUrl: 'https://u-mercari-images.mercdn.net/photos/m12345678_1.jpg' },
     { imageUrl: 'https://u-mercari-images.mercdn.net/photos/m12345678_2.jpg?width=600' },
-    'uploaded-photo-3',
+    { imageUrl: '//u-mercari-images.mercdn.net/photos/m12345678_1.jpg' },
   ] } });
   const result = plain(await c.runMercariNative(mercariUpdate()));
   assert.equal(result.ok, true, result.error);
   const edit = requests.find(body => body.operationName === 'editListing');
-  assert.deepEqual(edit.variables.input.photoIds, ['live-photo-1', 'm12345678_2', 'uploaded-photo-3']);
+  assert.deepEqual(edit.variables.input.photoIds, ['m12345678_2', 'm12345678_1']);
+});
+
+test('a Mercari update stops before replacing photos if any image URL is unreadable', async () => {
+  for (const imageUrl of [null, 'invalid', 'https://u-mercari-images.mercdn.net/photos/']) {
+    const { c, ops } = mercari({ item: { ...mercariItem(), photos: [MERCARI_PHOTOS[0], { imageUrl }] } });
+    const result = plain(await c.runMercariNative(mercariUpdate()));
+    assert.equal(result.ok, false);
+    assert.match(result.error, /photos/);
+    assert.deepEqual(ops(), ['sellFetchItemsDetails']);
+  }
 });
 
 test('a missing Mercari sales fee quote stops the update before editListing and is safe to retry', async () => {

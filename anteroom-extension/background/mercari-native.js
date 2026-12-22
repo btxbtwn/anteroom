@@ -1177,19 +1177,12 @@ async function readMercariItem(id, deadline) {
   return item;
 }
 
-// Mercari's photo ID from a live photo object or URL, or from an uploaded
-// photo ID. Draft uploads return IDs directly; live reads may carry either.
 function mercariPhotoId(photo) {
-  if (photo && typeof photo === 'object') {
-    return mercariPhotoId(photo.id) || mercariPhotoId(photo.photoId)
-      || mercariPhotoId(photo.imageUrl) || mercariPhotoId(photo.url);
-  }
-  const value = String(photo ?? '').trim();
-  if (!value) return '';
-  if (!/^(?:https?:)?\/\//i.test(value)) return /^[A-Za-z0-9_-]{1,120}$/.test(value) ? value : '';
+  const value = photo?.imageUrl?.trim();
+  if (!/^(?:https?:)?\/\//i.test(value)) return '';
   try {
     const url = new URL(value.startsWith('//') ? `https:${value}` : value);
-    const name = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
+    const name = decodeURIComponent(url.pathname.split('/').pop() || '');
     const id = name.replace(/\.[A-Za-z0-9]+$/, '');
     return /^[A-Za-z0-9_-]{1,120}$/.test(id) ? id : '';
   } catch {
@@ -1198,7 +1191,9 @@ function mercariPhotoId(photo) {
 }
 
 function mercariPhotoIds(photos) {
-  return (Array.isArray(photos) ? photos : []).map(mercariPhotoId).filter(Boolean);
+  // editListing replaces the whole list. Never send a partial set of IDs.
+  const ids = Array.isArray(photos) ? photos.map(mercariPhotoId) : [];
+  return ids.every(Boolean) ? ids : [];
 }
 
 // The edit form's values for the item as Mercari has it now.
