@@ -33,7 +33,7 @@ No other automatic publish or delist is allowed.
 - Every external await (AI provider, Chrome, Keychain, marketplace) must have a deadline (idle timeout for streams, overall timeout for single calls; AI providers use `services/provider_deadlines.py`) and clear busy state in a `finally` path so the seller sees what stalled.
 - Make long-term architectural fixes; temporary mitigations are allowed only for production incidents, labeled as such, and followed by a root-cause fix.
 - Direct marketplace tabs (eBay, Poshmark, Mercari, Depop) mirror each marketplace's native listing form 1:1 (exact fields, labels, order, sections, `width: "half"`) with no hand-kept or fallback editor rows.
-- Follow `DESIGN.md` for visible web UI changes, and include desktop + phone sandbox screenshots in both the PR and reply.
+- For web UI, follow `DESIGN.md` and [ui-motion-design](scripts/agent-skills/ui-motion-design/SKILL.md). Test normal and reduced motion. Include desktop + phone sandbox screenshots in the PR and reply.
 - **Maintainer parity (repo-backed agent tooling):** Never leave agent rules, workflows, skills, or helper tool setups local-only. Whenever adopting a new agent capability, verification tool, or workflow rule, commit the instruction in `AGENTS.md` and wire its reproducible setup into `scripts/setup-agent-tools.sh` (or existing repo scripts) so every maintainer's agent gets identical behavior from `main`.
 
 ## Responsiveness and concurrent work
