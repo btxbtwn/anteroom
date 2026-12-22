@@ -24,6 +24,11 @@ for arg in "$@"; do
   esac
 done
 
+# Existing clones get the shared hook on their first local verification.
+if [[ -z "${CI:-}" ]] && git ls-files --error-unmatch scripts/pre-push >/dev/null 2>&1; then
+  ./scripts/setup-agent-tools.sh --pre-push || exit 1
+fi
+
 BASE="$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)"
 CHANGED="$( { git diff --name-only "$BASE"; git ls-files --others --exclude-standard; } | sort -u)"
 export CHANGED
@@ -64,7 +69,7 @@ run() {
 # The secrets scan reads the commits on this branch and the uncommitted
 # changes; CI also scans its clean checkout. Local data folders are not scanned.
 if command -v gitleaks >/dev/null 2>&1; then
-  run "Secrets" bash -c "
+  run "Secrets" bash -ec "
     gitleaks git . --log-opts='$BASE..HEAD' --redact --no-banner
     gitleaks git . --pre-commit --redact --no-banner
     gitleaks git . --pre-commit --staged --redact --no-banner
@@ -289,7 +294,8 @@ if component relay; then
 fi
 
 if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
-  run "Repo script tests" bash -c "
+  run "Repo script tests" bash -ec "
+    python3 scripts/test_pre_push.py
     python3 .github/scripts/test-required-checks.py
     python3 .github/scripts/test_outcome_tracker.py
     python3 .github/scripts/test_deploy_blocker_report.py

@@ -17,7 +17,7 @@ Anteroom is a cross-listing app for resellers. Photograph an item once; Anteroom
 ## Quickstart
 
 ```bash
-./setup.sh     # install the backend venv and frontend packages
+./setup.sh     # install clone-local push checks, backend venv and frontend packages
 ./sandbox.sh   # whole app offline on sample data, fake AI, publishing refused (UI :5174)
 ./start.sh     # the real local app (UI :5173, API :4318, loopback only)
 ./check.sh     # what CI checks for the paths you changed

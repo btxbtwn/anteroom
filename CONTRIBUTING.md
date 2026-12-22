@@ -31,6 +31,32 @@ The full loop (diagnose, reproduce as a failing test, fix, verify) and the rules
 
 CI on every pull request and push to `main` runs these jobs and a secret scan (Xcode Cloud runs the iPhone build and unit tests separately). Merging to `main` releases: it bumps the version when `changelog.d/` notes are present, builds the macOS app, migrates and deploys the hosted API to production, and submits a new Bridge version to the Chrome Web Store when `anteroom-extension/` changed. iPhone TestFlight uploads are started manually in Xcode Cloud after local simulator verification (see [`docs/xcode-cloud.md`](docs/xcode-cloud.md)). Merge only when the seller asks.
 
+## Verification across agent tools
+
+In a trusted clone, install [gitleaks](https://github.com/gitleaks/gitleaks#installing) and run `./setup.sh`. Existing clones get the Git pre-push hook from `./check.sh` or `./scripts/setup-agent-tools.sh`. To install just the hook, run `./scripts/setup-agent-tools.sh --pre-push`. Cloning or pulling alone cannot run a repository hook.
+
+- Every worktree shares the hook. It rejects direct pushes to `main`, including deletions, and scans each outgoing commit range with gitleaks. For a new branch or tag, it compares against the common ancestor with `origin/main`. For updates it uses the previous remote tip. Fetch missing history first. Uncommitted edits stay out of the scan.
+- The installer sets the clone's `core.hooksPath` and links existing executable hooks. It stops on relative hook paths, conflicting pre-push hooks or local modifications. Resolve the conflict with the maintainer before continuing. Global settings stay unchanged.
+- For agents that support a completion command, use `./check.sh --fast` from the repository root. A nonzero exit requires repair and a rerun or a clear report of the blocker. Run `./check.sh` before a PR. Share unfinished work as a draft and list any failing checks. GitHub runs quick checks on the PR and the full selected suite when the PR queues. Required CI must pass before merge.
+
+### Isolated offline tasks
+
+Use Docker on macOS or Linux to run a worker, acceptance check and review command against the committed files at HEAD. Start with the smallest task and write its acceptance criteria before the worker runs. For example, this smoke test adds a temporary file only inside a disposable volume.
+
+```bash
+python3 scripts/agent_task.py --prepare
+patch=$(mktemp)
+python3 scripts/agent_task.py \
+  --worker 'echo verified > task-result' \
+  --check 'test "$(cat task-result)" = verified' \
+  --review 'grep -qx "+verified"' > "$patch" &&
+git apply --check -p2 "$patch"
+```
+
+Preparation downloads the pinned helper image. Supply `--image` for a trusted local image with your offline tools and `/bin/sh`. Give each independent task its own invocation and output file. Each stage gets a fresh container with no network, host mounts, Git history, inherited shell secrets or Docker socket. Only the worker can write the task files. The check and reviewer see the result read-only. Review reads a binary-capable Git diff on stdin. Each command must return zero. The default deadline is 300 seconds per stage, adjustable with `--timeout`.
+
+A failure releases no patch. On success inspect the patch before applying it with `git apply -p2`, then run the repository checks. Keep credentials out of commands, images and tracked files. Use a trusted review command and a separate fresh-context reviewer for the pre-PR review in [AGENTS.md](AGENTS.md). The example checks one line and does not perform a semantic review. Only commands launched through this runner are isolated. It cannot sandbox your surrounding agent or authorize a push or deployment.
+
 ## Invariants
 
 The product and security invariants (marketplace actions only on the seller's explicit, per-marketplace confirmation; seller isolation; where secrets live; loopback binding on the Mac; approved cloud services) are in [`AGENTS.md`](AGENTS.md) under **Security and Product Invariants**, and are not repeated here. Keep listing rules in `skills/`; do not copy them into the extension or the apps.

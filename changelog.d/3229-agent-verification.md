@@ -1,0 +1,1 @@
+- Added a check that resetting a custom description restores the default sections and keeps them after reopening Settings.

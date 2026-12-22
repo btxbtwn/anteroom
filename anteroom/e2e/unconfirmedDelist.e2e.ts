@@ -2,8 +2,8 @@ import { createListing, expect, openForm, openListing, test } from "./fixtures";
 
 test("View opens the saved marketplace link when the result is unconfirmed", async ({ context, page, phone, request }, info) => {
   const title = `Unconfirmed delist ${info.project.name} ${Date.now()}`;
-  const url = "https://www.depop.com/products/sandbox-original-tee/";
   const id = await createListing(request, title);
+  const url = `https://www.depop.com/products/sandbox-original-tee-${id}/`;
   try {
     const marked = await request.post(`/api/conversations/${id}/marketplace-listings/depop/mark`, {
       data: { state: "listed", url },
