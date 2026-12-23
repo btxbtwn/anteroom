@@ -90,6 +90,11 @@ RULES: dict[str, tuple[str, re.Pattern[str], tuple[str, ...]]] = {
         re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u26FF\u2728]"),
         (".tsx",),
     ),
+    "sparkles-icon": (
+        "a sparkles icon; pick a lucide-react icon that matches the actual action (PenLineIcon, WrenchIcon, CameraIcon, …)",
+        re.compile(r"\b(?:SparklesIcon|IconSparkles)\b|<Sparkles\b|\bimport\b[^;\n]*\bSparkles\b"),
+        (".tsx", ".ts"),
+    ),
     "hype-copy": (
         "performative marketing copy; use plain, literal words in the seller's voice",
         re.compile(

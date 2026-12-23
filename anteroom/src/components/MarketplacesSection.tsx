@@ -1,7 +1,7 @@
 import { useChromeBridge } from "../app/chromeBridge";
 import { useWorkspaceRuntime } from "../app/runtime";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangleIcon, BadgeDollarSignIcon, CalendarClockIcon, CheckCircle2Icon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleIcon, ClockIcon, EllipsisIcon, ExternalLinkIcon, MinusCircleIcon, ReceiptIcon, SendIcon, SparklesIcon, SquarePenIcon, Trash2Icon, XCircleIcon } from "lucide-react";
+import { AlertTriangleIcon, BadgeDollarSignIcon, CalendarClockIcon, CheckCircle2Icon, CheckIcon, ChevronDownIcon, ChevronRightIcon, CircleIcon, ClockIcon, EllipsisIcon, ExternalLinkIcon, MinusCircleIcon, ReceiptIcon, SendIcon, SquarePenIcon, Trash2Icon, WrenchIcon, XCircleIcon } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { ApiRequestError } from "../api/transport";
@@ -1070,7 +1070,7 @@ export function MarketplacesLayout({
             </CollapsibleTrigger>
             {onAskChat && fixableIssues.length > 1 && !collapsedSummaries[marketplace] && (
               <Button size="xs" variant="outline" className="my-1 max-[900px]:min-h-11" title="Ant uses AI to correct all flagged fields in this draft."
-                onClick={() => onAskChat(allPrompt)}><SparklesIcon aria-hidden />Fix all with Ant</Button>
+                onClick={() => onAskChat(allPrompt)}><WrenchIcon aria-hidden />Fix all with Ant</Button>
             )}
           </div>
           <CollapsiblePanel animate={false} className="max-h-[min(12rem,24dvh)] overflow-y-auto px-0.5 pb-2">
@@ -1099,7 +1099,7 @@ export function MarketplacesLayout({
                             aria-describedby={`${summaryId}-${index}`}
                             title="Ant uses AI to correct this flagged field in this draft."
                             onClick={() => onAskChat(promptForIssue(issue))}>
-                            <SparklesIcon aria-hidden />Fix with Ant
+                            <WrenchIcon aria-hidden />Fix with Ant
                           </Button>
                         )}
                       </div>
@@ -1243,7 +1243,7 @@ export function MarketplacesLayout({
     if (chatCanFix(draft, marketplace) && onAskChat) {
       buttons.push(<Button key="ask" size="xs" variant="outline" className="max-[900px]:min-h-11"
         title="Ant uses AI to correct the flagged fields in this draft."
-        onClick={() => onAskChat(askChatPrompt(marketplace, draft))}><SparklesIcon aria-hidden />Fix with Ant</Button>);
+        onClick={() => onAskChat(askChatPrompt(marketplace, draft))}><WrenchIcon aria-hidden />Fix with Ant</Button>);
     }
     const shipping = shippingRecovery(marketplace, draft);
     return buttons.length || shipping ? <div className="space-y-2">
