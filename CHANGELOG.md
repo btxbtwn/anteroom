@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1636 — 2026-12-23
+
+- Replaced generic sparkle icons on AI Studio, draft generation, field fill, and Ant fix actions with action-specific icons and tightened UI design rules.
+
 ## 0.1.1635 — 2026-12-22
 
 - Ask Ant opens with a brief transition that respects reduced motion. New replies are easier to spot when chat is minimized.
