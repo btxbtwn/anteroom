@@ -5,7 +5,7 @@ import { PhotoLoadFailure, StudioImage } from "./StudioImage";
  * (MIT, (c) 2026 T3 Tools Inc.): a media dialog with corner close, side
  * navigation and a caption line under the image.
  */
-import { ArrowLeftIcon, ArrowRightIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon, RotateCcwIcon, RotateCwIcon, SlidersHorizontalIcon, SparklesIcon, Trash2Icon, Undo2Icon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, CameraIcon, ChevronLeftIcon, ChevronRightIcon, PlusIcon, RotateCcwIcon, RotateCwIcon, SlidersHorizontalIcon, Trash2Icon, Undo2Icon, XIcon } from "lucide-react";
 import { useState, type ComponentProps, type KeyboardEvent } from "react";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -333,7 +333,7 @@ export function PhotoLightbox({
                 material="tinted"
                 size="md"
                 className="bg-zinc-900 text-white"
-                icon={<SparklesIcon />}
+                icon={<CameraIcon />}
                 onClick={onStudio}
                 disabled={rotating}
                 aria-label="AI Studio"

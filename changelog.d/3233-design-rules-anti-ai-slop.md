@@ -1,0 +1,1 @@
+- Replaced generic sparkle icons on AI Studio, draft generation, field fill, and Ant fix actions with action-specific icons and tightened UI design rules.

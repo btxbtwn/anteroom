@@ -88,3 +88,14 @@ def test_hype_copy_is_flagged_but_plain_copy_passes():
     assert matches("hype-copy", "<p>It's your command center to streamline listings</p>") == 2
     assert matches("hype-copy", "<p>List once across eBay, Poshmark, and Depop.</p>") == 0
 
+
+def test_sparkles_icon_is_flagged_but_action_icons_pass():
+    assert matches("sparkles-icon", 'import { SparklesIcon } from "lucide-react";') == 1
+    assert matches("sparkles-icon", 'import { Sparkles } from "lucide-react";') == 1
+    assert matches("sparkles-icon", "<SparklesIcon aria-hidden />") == 1
+    assert matches("sparkles-icon", "<IconSparkles />") == 1
+    assert matches("sparkles-icon", '<Sparkles className="size-4" />') == 1
+    assert matches("sparkles-icon", "<WrenchIcon aria-hidden /><PenLineIcon aria-hidden />") == 0
+    assert matches("sparkles-icon", "<p>Sparkles in direct sunlight</p>") == 0
+
+

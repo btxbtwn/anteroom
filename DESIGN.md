@@ -1,34 +1,28 @@
 # Anteroom design rules
 
-How Anteroom's web UI should look, and what to check before shipping a visible
-change. These rules keep the app consistent with its best screens (Settings,
-the chat composer) and away from the look of generated UI. They are drawn from
-Linear's and Vercel's published design guidance and Stripe's work on color
-systems (sources at the end).
-
-When a rule here and a screen in the app disagree, the rule wins: fix the
-screen in the same PR or note it for a follow-up.
+Visual and interaction rules for Anteroom's web UI, keeping every screen
+consistent with Settings and the chat composer (drawn from Linear, Vercel, and
+Stripe; sources below). When a rule here and a screen disagree, fix the screen
+in the same PR or file a follow-up.
 
 ## Principles
 
 1. **Neutral by default.** Text, borders, surfaces and the primary action are
    gray or ink. Color means a status the seller should notice. The primary
-   button is the darkest thing on the page (light) or the lightest (dark), as
-   in Linear and Vercel; it is never a brand blue. A marketplace's brand color
-   appears in its logo only.
+   button is the darkest element (light) or lightest (dark), never brand blue.
+   Marketplace brand colors appear in their logos only.
 2. **One of everything.** One page layout, one tab style, one card surface, one
-   type scale. Before writing new markup, find the shared component that
-   already does it.
+   type scale. Reuse shared components before writing new markup.
 3. **Content first, chrome quiet.** Navigation, labels and helper text sit
-   behind the seller's data. Nothing decorative competes with a listing, a
-   price or an order. Every border, badge, animation or flourish must orient
-   the seller, communicate a state change or guide a high-priority action — if
-   it only exists to look finished, delete it.
-4. **Say less, in the seller's words.** A page description is one sentence.
-   Explain a rule once, where the seller makes the decision, not in every
-   section. Use literal, plain-spoken verbs and nouns; never leak backend
-   architecture, queues, databases or raw internal status values into
-   user-facing copy.
+   behind seller data. Every border, badge or animation must orient the seller,
+   show state, or guide action — delete anything purely decorative.
+4. **Say less, in the seller's words.** Delete any text the seller can act
+   without. Keep page descriptions to one sentence; put secondary explanations
+   in tooltips, not sublabels or walls of text. Show each fact once per page
+   and use one term per concept everywhere. Write plain, literal copy — no
+   slogans, cute headings, "X, not Y" phrasing, or backend/enum leaks. Name
+   every button after its exact action ("Create rule", not "Submit"). Avoid
+   joining words with `·` or `|` separators; use layout instead.
 
 ## Use these, not new markup
 
@@ -89,15 +83,20 @@ exception is drawing over live third-party content (the browser preview).
 | Labels, descriptions, metadata | 12px (`text-xs`) | 500 for labels, 400 otherwise |
 | Dense metadata, IDs, counters | 11px (`text-2xs`) | 400 |
 
-- Weights are 400, 500 and 600 only. No 700 or 800 in app UI.
+- Weights are 400, 500 and 600 only. No 700 or 800 in app UI. Never change
+  font weight on selection or hover (it causes layout shift).
 - No uppercase or letter-spaced "eyebrow" labels above headings. Labels are
   sentence case.
-- Figures, prices and counts use `tabular-nums`. Order IDs, SKUs and other
-  machine values use `font-mono` at `text-2xs`, muted.
+- Figures, prices and counts use `tabular-nums`. Use `font-mono` only for
+  literal machine text (order IDs, SKUs, code, commands) at `text-2xs`, muted;
+  dropdown and menu options always use the body font.
 - Tighten letter-spacing only at 20px and above.
 
 **Spacing.** Multiples of 4px: 4, 8, 12, 16, 20, 24, 32, 48. Inside a panel, 16px
-padding (12px on phones). Between page sections, 24–32px.
+padding (12px on phones). Between page sections, 24–32px. Apply proximity: keep
+related items close together and use larger gaps between groups for visual
+breaks. Put each control next to the thing it changes, align items cleanly, and
+give sibling controls the same size.
 
 **Radius.** Controls `rounded-lg` (10px); cards and panels `rounded-xl` (14px);
 dialogs as `ui/dialog` sets them. An inner radius is never larger than its
@@ -106,16 +105,19 @@ container's.
 ## Patterns
 
 **Page header.** Title, at most one sentence of description, actions on the
-right with at most one primary button. The breadcrumb already names the page;
-do not repeat it in a second large heading below. If a page has no visible
-title, keep an `sr-only` `<h1>`.
+right with at most one filled primary button per view. Give each view one
+dominant element so the page stays simple without feeling bland. The breadcrumb
+already names the page; do not repeat it in a second large heading below. If a
+page has no visible title, keep an `sr-only` `<h1>`.
 
 **Page width.** Every page uses one of two widths from `PAGE_WIDTH` in
 `WorkspacePage.tsx`. `readable` (896px, the default) is for forms, settings
 and lists read top to bottom: Today, Settings, Automations. `expanded`
 (1280px) is only for pages built around a table, calendar or chart:
 Analytics and the inventory table. Do not add a third width or a page-local
-`max-w-*`.
+`max-w-*`. Inside the container, use the available width before wrapping or
+truncating, and do not add extra max-width caps to text. Keep the main content
+above the fold on a 14-inch laptop, and check narrow widths.
 
 **Navigation.** Every page link has a visible name or, where space forces an
 icon, a tooltip with its name. On desktop the pages sit in the navigation rail
@@ -135,29 +137,41 @@ on normal default items, and hide zero-count badges when nothing needs
 attention. Never animate or pulse a badge or status dot unless it represents an
 active in-flight process.
 
-**Metrics.** Label (12px, muted), figure (24px), optional one-line footnote.
-An unknown value keeps its words ("Not available", "—") but renders at body
-size in muted color (`MetricValue`), so it never looks like data. Never show
-`$0.00` for something that was not recorded.
+**Metrics and charts.** Label (12px, muted), figure (24px), optional one-line
+footnote. Delete low-value data (unnecessary counts, timestamps, KPI tiles,
+share bars) unless the seller can act on it. An unknown value keeps its words
+("Not available", "—") but renders at body size in muted color (`MetricValue`),
+so it never looks like data. Never show `$0.00` for something that was not
+recorded. Draw charts with straight lines and square marks, and always show
+isolated points.
 
 **Lists.** One `Panel` with dividers, not a stack of separate cards. Title on
-the left, the figure right-aligned, actions at the end of the row. Do not nest
-cards inside cards (`Panel` inside `Panel`, `RowList` inside `Panel`, or
-bordered sub-cards inside a `SettingsRow`); separate groups inside a panel with
-spacing and hairline dividers.
+the left, the figure right-aligned, actions at the end of the row. Make the full
+row clickable, with a cue visible before hover. Show a summary first, and cap
+long lists with "Show more". Show logos instead of words whenever possible for
+brands and integrations (`MarketplaceLogo`, `providerIcons`). Do not nest cards
+inside cards (`Panel` inside `Panel`, `RowList` inside `Panel`, or bordered
+sub-cards inside a `SettingsRow`); separate groups inside a panel with spacing
+and hairline dividers.
 
-**Forms.** Label above every control. Group related checkboxes under a
-`legend` ("Actions", "Marketplaces"). Placeholders show an example or the
-empty meaning ("Any", "All matching items"), never a value that looks
-filled in. Show proper names (`marketplaceName("ebay")` is "eBay"), never
-internal ids or raw enum strings. Keep a disabled button's label as its action
-("Save offer settings"), not an instruction or status sentence ("Select items
-to import"); explain why it is disabled beside it when needed. Put an error
-next to its field.
+**Forms.** One label above every control — do not add a sublabel except to
+display an error message; put optional guidance in a tooltip instead. Group
+related checkboxes under a `legend` ("Actions", "Marketplaces"). Placeholders
+show an example or the empty meaning ("Any", "All matching items"), never a
+value that looks filled in. Show proper names (`marketplaceName("ebay")` is
+"eBay"), never internal ids or raw enum strings. Keep a disabled button's label
+as its action ("Save offer settings"), not an instruction or status sentence
+("Select items to import"); explain why it is disabled beside it when needed.
+Put an error next to its field.
 
-**Loading and empty states.** Skeletons should match the shape of the content
-they replace. An empty state says what is missing and what to do next, in one
-line.
+**Loading and empty states.** Use one skeleton that matches the shape of the
+final layout; never chain skeletons or flash an empty state while loading. Hide
+a section that does not apply; show an empty state with a CTA only when the
+seller can add the missing data, stating what is missing and what to do next in
+one line.
+
+**Dialogs.** Never nest modals. If a flow needs a second step or detail view,
+use an inline section, drawer, or navigation instead.
 
 ## How the interface behaves
 
@@ -179,167 +193,116 @@ spinner and the step's name are enough. Longer work shows the current step
 ("Uploading photos", "Saving the listing") or a count ("3 of 8"). Use a
 determinate progress bar only when the number is real.
 
-**Streaming replies.** A reply shows each word as it arrives: finished
-blocks render as markdown, and the block being written shows up to its last
-whole word, with any bold, italic or code the model has opened closed for it,
-so the seller never sees raw `**` turn into bold. Tables appear once whole.
-Text is revealed at a steady pace that follows how much has arrived, never in
-the chunks the network delivered, and never more than a moment behind; each
-new word fades in, and text already read never fades again. Once the reply has
-ended its last word no longer waits, and the saved reply always shows whole.
-With reduced motion, text appears as it arrives with no pacing or fade. A
-caret marks where text is arriving; it blinks only when motion is allowed. Stop
-sits where Send was, Esc in the message box does the same, and both keep what
-was already written. The transcript follows new text only while the reader is
-at the end; scrolling up to read stops it and shows **Scroll to end**. Screen
-readers hear that a reply has finished, once, never each word. On the iPhone,
-one haptic marks finished, failed or stopped, never each word.
+**Streaming replies.** Render finished blocks as markdown and stream the active
+block word-by-word with open bold/italic/code closed (tables appear whole). Pace
+reveals smoothly to match arrival, fading in new words once (no pacing/fade
+under reduced motion); show the saved reply whole when done. Mark the end with a
+caret that blinks only when motion is allowed. Stop replaces Send (Esc does the
+same) and keeps written text. Auto-scroll only while at the bottom; scrolling up
+shows **Scroll to end**. Announce completion once to screen readers (one haptic
+on iPhone), never per word.
 
-**Chat layout.** On a phone, replies are set at 16px, the size the message box types
-in, and code stays at 14px. The message box rests at one line (44px, a full
-touch target) and grows with the message. The messages and the message box
-share their left and right edges at every width. A table copies as cells, so
-it pastes into a spreadsheet.
+**Chat layout.** On phones, set replies at 16px (code 14px). The composer rests
+at one line (44px touch target) and grows with input; messages and composer
+share left/right edges at every width. Tables copy as spreadsheet cells.
 
-**Busy is a state, not an error.** When something the seller asked for has to
-wait its turn (a marketplace already working on another item, a provider at
-its limit), accept the request, show it as *Waiting* with the reason ("Waiting
-for Depop · 1 ahead") and a **Cancel**, and start it when its turn comes. Do
-not refuse the click with a red message that tells the seller to try again
-later. Waiting work lives only as long as the page that started it unless the
-seller asked for it to be kept, and a marketplace action still runs only what
-the seller confirmed (see **Security and Product Invariants** in `AGENTS.md`).
+**Busy is a state, not an error.** When work must wait (a busy marketplace or
+rate-limited provider), accept it, show *Waiting* with reason ("Waiting for
+Depop (1 ahead)") and **Cancel**, and start it on its turn — never refuse with
+a red error. Waiting work stays scoped to the page unless saved, and marketplace
+actions still require explicit confirmation (`AGENTS.md`).
 
-**Keep the seller moving.** Long work never blocks navigation, typing or
-another draft. Show running and waiting work in one place the seller can
-open from anywhere (a small activity tray, like a browser's downloads list)
-as well as on the item itself, and send the seller to the item when it needs
-them.
+**Keep the seller moving.** Long work never blocks navigation, typing or other
+drafts. Surface running/waiting work in both the global activity tray and on the
+item itself.
 
-**Prevent errors before reporting them.** Disable or hide an action that
-cannot succeed, and say why next to it ("Add a price to list on Mercari").
-Validate a field when the seller leaves it, not on every keystroke. Keep what
-the seller typed when something fails.
+**Prevent errors before reporting them.** Disable or hide impossible actions and
+explain why beside them ("Add a price to list on Mercari"). Validate on blur,
+not every keystroke, and preserve typed input on failure.
 
-**Write errors the seller can act on.** Say what failed, in the seller's
-words, and what to do next: "Depop didn't accept the size. Pick one from
-Depop's list." Name the marketplace or provider that failed. No codes, stack
-traces or "Something went wrong" on their own. Put the error next to the
-thing it is about; use a page-level error only when the whole page failed.
+**Write errors the seller can act on.** Name what failed (including the
+marketplace/provider) and the next step in the seller's words ("Depop didn't
+accept the size. Pick one from Depop's list."). No error codes, stack traces or
+bare "Something went wrong". Place errors next to their target; use page-level
+errors only for full-page failures.
 
-**Undo over confirm, except where it reaches outside.** Changes inside
-Anteroom (archive, delete a draft, remove a photo) happen at once and offer
-**Undo** in a toast. Ask first only when the action cannot be undone or
-reaches a marketplace, buyer or account: publishing, delisting, ending an
-eBay listing, sending an offer. Those confirmations name what will happen and
-where ("List on eBay and Depop"), and the button says the action, never "OK".
+**Undo over confirm, except where it reaches outside.** In-app changes (archive,
+delete draft, remove photo) apply immediately with **Undo** in a toast. Confirm
+only irreversible or external actions (publishing, delisting, sending offers),
+naming what happens and where ("List on eBay and Depop"), with an action button
+label — never "OK".
 
-**Toasts are for news, not for decisions.** A toast reports something that
-just happened somewhere the seller isn't looking, stays for about five
-seconds (longer if it has an action) and holds at most one action. Anything
-the seller must decide or read carefully goes in place, not in a toast.
+**Toasts are for news, not decisions.** Use toasts for off-screen updates (~5s,
+longer with an action, max one action). Put decisions and careful reading in
+place.
 
-**Remember where the seller was.** Going back restores the list's scroll
-position, filters, search and selection. A half-written message or edit
-survives switching items.
+**Remember where the seller was.** Keep tabs and filters in the URL so views
+are shareable and survive refresh. Restoring back navigation preserves scroll,
+filters, search, selection, and in-progress edits.
 
-**Reachable by everyone.** Every action works from the keyboard with a
-visible focus ring. Touch targets are at least 24×24px (WCAG 2.2 AA) and 44px
-on phones (HIG). Status changes that appear without a page change (*Listed*,
-*Waiting*, an error) are announced to screen readers through a live region.
-Never rely on color alone: a status has a word or an icon too.
+**No layout shift.** Reserve space for loading, hover, and selected states.
+Apply shared component changes across all sibling pages and remove obsolete
+plumbing when deleting UI.
+
+**Reachable by everyone.** Full keyboard support with visible focus rings. Touch
+targets ≥ 24×24px (WCAG 2.2 AA) and 44px on phones (HIG). Announce in-place
+status changes via live regions, and never rely on color alone.
 
 ## What generated UI tends to get wrong
 
-Reject a change that adds any of these:
+Reject any change that adds:
 
-- Purple, indigo or blue gradients; glows; aurora or blurred color backgrounds.
-- A saturated blue or purple primary button, send button or switch; colored drop
-  shadows under buttons; soft floating shadows under inputs.
-- Pulsing dots or perpetual telemetry badges (*Active*, *Connected*, *Live*,
-  *Synced*, *Verified*) on static, normal states.
-- A cloud of pill-shaped suggestion chips. Offer example prompts as a plain
-  list with dividers.
-- Brand or accent colors in chrome: tab underlines, card top borders, side
-  stripes, tinted section backgrounds.
-- Uppercase, letter-spaced or monospace "eyebrow" labels (`01 // OVERVIEW`),
-  decorative `//` prefixes, or zero-padded step numbers above headings.
-- Oversized bold headings (28px+, weight 700+) inside the app.
-- Context leakage in copy: exposing backend, database, queue or build internals,
-  raw enum values (`needs_review`, `succeeded`), or internal names (`thread`,
-  `answer object`) to the seller.
-- Performative marketing copy: hype verbs (*elevate, supercharge, unleash,
-  streamline, empower, unlock, transform*), slogan stacks, a hint beside a
-  button that repeats the button, or a disabled button labelled with an
-  instruction or status sentence instead of the action.
-- A heading, a subheading and a paragraph that all say the same thing.
-- Every section or list row boxed in its own bordered card; cards inside cards;
-  "fingernail" notch or pill tabs sticking off a card edge.
-- The second-order "tasteful AI" template: warm oatmeal/cream backgrounds,
-  decorative editorial serifs paired with monospace tags, or terracotta/sage
-  accents in a utilitarian workspace.
-- Emoji as icons. Use `lucide-react` icons at 16px, muted unless active.
-- Native browser controls next to styled ones.
-- A new gray, radius or font size that isn't in the scales above.
-- Helper paragraphs longer than two lines.
+- Purple/indigo/blue gradients, glows, aurora/blurred color backdrops, or
+  colored/floating button or input shadows.
+- Saturated blue/purple primary buttons, switches, or chrome accents (tab
+  underlines, top/side stripes, tinted sections).
+- Pulsing dots or perpetual badges (*Active*, *Connected*, *Live*, *Synced*,
+  *Verified*) on normal static states.
+- Pill clouds for suggestions (use a plain divided list), cards inside cards,
+  or "fingernail" notch tabs.
+- Uppercase/monospace "eyebrow" labels (`01 // OVERVIEW`), zero-padded numbers,
+  or 28px+ / 700+ weight headings.
+- Backend/enum leakage (`needs_review`, `thread`), hype verbs (*elevate,
+  supercharge, unleash, streamline, empower, unlock, transform*), `"X, not Y"`
+  copy, generic `"Submit"`/`"OK"` buttons, `·`/`|` text separators, or redundant
+  heading/subheading/paragraph trios.
+- Stacked input sublabels (use tooltips for secondary context), helper copy over
+  two lines, nested modals, chained skeletons, or font-weight shifts on select.
+- Second-order "tasteful AI" templates (oatmeal/cream surfaces, editorial serifs
+  with mono tags, terracotta/sage accents).
+- UI emoji or `SparklesIcon` (`IconSparkles`) — use action-specific 16px
+  `lucide-react` icons (`PenLineIcon`, `WrenchIcon`, `CameraIcon`).
+- Native browser controls next to styled ones, or off-scale grays/radii/sizes.
 
 ## Research before you design
 
-Use the living [design reference library](docs/design-references.md) to find
-relevant catalogs, product examples and research. It lists the products to
-compare against (cross-listing tools, seller admins, the workspaces Anteroom
-looks like, and open-source apps whose code and history are public) and where
-each records its changes. When you borrow from one, link the dated changelog
-entry, release, pull request or archived page, not an undated screenshot.
-Consult what helps the current task and maintain the directory as sources
-change; it supplements these rules rather than adding another checklist.
-
-Before building or changing a visible element, look up how established design
-systems handle that element: Material Design 3, Apple's Human Interface
-Guidelines, Shopify Polaris, WCAG 2.2, and products the seller already uses.
-Look for sizes, spacing, touch targets, states and how the content is
-arranged. For behavior that research has measured (menu and hover timing,
-navigation, forms, search, filters, product lists, mobile), check Baymard
-Institute's e-commerce UX research and Nielsen Norman Group as well. Apply what fits Anteroom. When a finding conflicts with a rule
-here, say so in the PR and update this file in the same PR. List what you
-applied, what you did not and why, with links to the sources, in the PR and
-in your reply to the seller.
-
-The sidebar listing row is an example. Material 3 sets a three-line list row
-at 88px with a 56px leading image and a 16px gap to the text. Polaris keeps
-one thumbnail size throughout a list. So every row is 88px (96px on phones)
-whether or not it shows marketplace logos.
+Consult [docs/design-references.md](docs/design-references.md) and established
+systems (Material 3, Apple HIG, Shopify Polaris, WCAG 2.2, Baymard, NN/g) before
+changing visible UI; cite dated changelogs/releases rather than undated
+screenshots. When research conflicts with a rule here, update this file in the
+same PR and document what you applied and why. For a large redesign, propose ~3
+structurally different options and wait for a choice before coding.
 
 ## Before you ship a visible change
 
-`scripts/check-design.py` (run by `./check.sh` and CI) fails on a new hard-coded
-color, blue or purple accent, uppercase label, weight above 600, gradient,
-native select or checkbox, arbitrary text size (Tailwind bracket or literal CSS
-`font-size`), UI emoji, or marketing hype word. `design_baseline.json` records
-the cases that were already there; it only shrinks. The rest of this list needs
-a person's eye.
+`scripts/check-design.py` (run by `./check.sh` and CI) blocks new hard-coded
+colors, blue/purple accents, uppercase labels, weights > 600, gradients, native
+controls, arbitrary text sizes, UI emoji, `SparklesIcon`, and hype words
+(`design_baseline.json` only shrinks). Check the rest by eye:
 
-
-- [ ] Uses the shared components above; no one-off page, tab or card styles, and
-      no nested panels or stacked row cards.
-- [ ] No hard-coded colors; status color only where the state needs attention;
-      badges appear only for dynamic, exceptional or non-default states and
-      never pulse unless work is in flight.
-- [ ] Sizes, weights, spacing and radii come from the scales above.
-- [ ] Figures use `tabular-nums`; IDs are mono and muted.
-- [ ] Empty, loading and error states are designed, not left blank.
-- [ ] Input is acknowledged at once; waits show their status in place; a busy
-      resource shows *Waiting* with **Cancel** instead of an error (see **How
-      the interface behaves**).
-- [ ] Works from the keyboard; touch targets meet the sizes above; new status
-      changes are announced.
-- [ ] Copy is short, literal and in the seller's words; no marketing hype,
-      repeated explanations, context leakage, or raw internal status enums.
-- [ ] Researched how established design systems handle the element (see
-      **Research before you design**); findings and sources are in the PR.
-- [ ] Checked in the sandbox in dark and light, at desktop (1440×900) and phone
-      (iPhone 15) sizes. Screenshots are in the PR and shown to the seller in
-      your reply.
+- [ ] Uses shared components; no one-off styles, nested panels, or stacked cards.
+- [ ] Neutral chrome; semantic status color only; badges only for exceptions.
+- [ ] Scale-compliant sizes, weights, spacing, radii; `tabular-nums` figures;
+      muted mono IDs only (body font in menus).
+- [ ] Designed empty, loading (single skeleton), and error states; no layout
+      shift or nested modals; tabs/filters in URL.
+- [ ] Immediate input feedback, in-place wait status, *Waiting* + **Cancel** on
+      busy resources; keyboard, touch-target, and live-region accessible.
+- [ ] Short, literal copy with action-named buttons; critiqued screen and
+      deleted unnecessary text/UI and obsolete plumbing.
+- [ ] Researched design-system guidance with links in the PR.
+- [ ] Verified in sandbox (dark + light, 1440×900 above-the-fold + iPhone 15)
+      with screenshots in the PR and reply.
 
 ## Sources
 
@@ -372,3 +335,6 @@ a person's eye.
 - [LLM UI Smells & How to Avoid Them](https://gist.github.com/birep/bb865b2799d3f86d55fde62d7911afbb)
   (motivated UI elements, context leakage, fake telemetry, performative copy,
   and second-order AI templates)
+- Grant Evans, [UI mistakes AI repeats across 4,000+ sessions](https://x.com/gwevans6/status/2135441238375489556)
+  (Dec 2026: concise copy, tooltip-first explanations, zero layout shift,
+  non-nested modals, URL-persisted state, and meaningful icons over sparkles)

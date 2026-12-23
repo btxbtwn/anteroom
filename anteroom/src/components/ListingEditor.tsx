@@ -46,7 +46,7 @@ import { FavoriteToggle } from "./favorites";
 import { type ListingReviewTab } from "./ListingReviewTabs";
 import type { BulkListingUploadResult } from "../bulkPhotoUpload";
 import { GenerationFeedback } from "./GenerationFeedback";
-import { BookmarkCheckIcon, BookmarkPlusIcon, CircleAlertIcon, HistoryIcon, SparklesIcon, Trash2Icon } from "lucide-react";
+import { BookmarkCheckIcon, BookmarkPlusIcon, CircleAlertIcon, HistoryIcon, PenLineIcon, Trash2Icon, WrenchIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { cn } from "../lib/utils";
 import { pathCategoryChoices } from "./categoryTree";
@@ -370,7 +370,7 @@ export function ListingEditor({
               className={hasPhotos ? "bg-primary text-primary-foreground" : undefined}
               disabled={!hasPhotos || generating}
               title={hasPhotos ? "Let Ant draft this listing from your photos" : "Add product photos first so Ant can draft your listing"}
-              icon={<SparklesIcon />}
+              icon={<PenLineIcon />}
               onClick={() => {
                 queueChatGenerate(convId);
                 onOpenChat?.();
@@ -504,7 +504,7 @@ function FieldTools({ label, onAsk }: { label: string; onAsk?: () => void }) {
               />
             }
           >
-            <SparklesIcon aria-hidden />
+            <PenLineIcon aria-hidden />
           </TooltipTrigger>
           <TooltipPopup side="top" sideOffset={6}>{action}</TooltipPopup>
         </Tooltip>
@@ -1422,7 +1422,7 @@ export function StructuredEditor({
             `Review these ${marketplaceName(tab)} form messages and fix the affected fields in this listing:`,
             ...formNotes,
             "Save the corrections in this listing. Do not list or publish it; I will press List after reviewing the changes.",
-          ].join("\n"))}><SparklesIcon aria-hidden />Fix with Ant</Button>
+          ].join("\n"))}><WrenchIcon aria-hidden />Fix with Ant</Button>
       </div>}
 
       {sections.map((section, sectionIndex) => {
