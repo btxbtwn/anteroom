@@ -195,10 +195,11 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
       placeholder={field === "package_dimensions_in" ? "13x10x3" : field === "zipCode" ? "94107" : undefined}
       onChange={(event) => set(event.target.value)} />;
   };
+  const countLabel = `${conversationIds.length} ${conversationIds.length === 1 ? "listing" : "listings"}`;
   const title = apply.data ? "Bulk edit results" : review ? "Review bulk edits"
-    : mode === "price" ? `Change price for ${conversationIds.length} listings`
-    : mode === "shipping" ? `Apply a shipping preset to ${conversationIds.length} listings`
-    : `Edit ${conversationIds.length} listings`;
+    : mode === "price" ? `Change price for ${countLabel}`
+    : mode === "shipping" ? `Apply a shipping preset to ${countLabel}`
+    : `Edit ${countLabel}`;
   const description = mode === "price"
     ? "Change each selected item’s own price, or set them all to the same price. Review each new price before saving. Saving changes Anteroom only."
     : mode === "shipping"
@@ -339,7 +340,7 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
     ) : <>
       {review ? <Button variant="ghost" disabled={busy} onClick={() => { setReview(null); apply.reset(); }}>Back</Button> : null}
       <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-      <Button disabled={busy || Boolean(review && !tokens.length)} onClick={review ? () => apply.mutate() : submitReview}>{busy ? "Working…" : review ? `Save ${tokens.length} listings` : "Review changes"}</Button>
+      <Button disabled={busy || Boolean(review && !tokens.length)} onClick={review ? () => apply.mutate() : submitReview}>{busy ? "Working…" : review ? `Save ${tokens.length} ${tokens.length === 1 ? "listing" : "listings"}` : "Review changes"}</Button>
     </>}>
     {error || preview.error || apply.error ? <PageError message={error || preview.error?.message || apply.error?.message || "Could not save changes"} /> : null}
     {apply.data ? <div className="space-y-3"><PageNote>{apply.data.applied.length} saved · {apply.data.skipped.length} not changed</PageNote>

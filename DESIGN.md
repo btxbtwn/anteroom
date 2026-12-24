@@ -22,7 +22,9 @@ in the same PR or file a follow-up.
    and use one term per concept everywhere. Write plain, literal copy — no
    slogans, cute headings, "X, not Y" phrasing, or backend/enum leaks. Name
    every button after its exact action ("Create rule", not "Submit"). Avoid
-   joining words with `·` or `|` separators; use layout instead.
+   joining words with `·` or `|` separators; use layout instead. Switch
+   relative timestamps to an absolute date after 7 days, and always pluralize
+   counts properly (never `1 items`).
 
 ## Use these, not new markup
 
@@ -94,13 +96,18 @@ exception is drawing over live third-party content (the browser preview).
 
 **Spacing.** Multiples of 4px: 4, 8, 12, 16, 20, 24, 32, 48. Inside a panel, 16px
 padding (12px on phones). Between page sections, 24–32px. Apply proximity: keep
-related items close together and use larger gaps between groups for visual
-breaks. Put each control next to the thing it changes, align items cleanly, and
-give sibling controls the same size.
+related items close together, use larger gaps between groups for visual breaks,
+and give every heading more space above it than below it so it binds to the
+section it introduces. Put each control next to the thing it changes, align
+items cleanly, and give sibling controls the same size.
 
 **Radius.** Controls `rounded-lg` (10px); cards and panels `rounded-xl` (14px);
 dialogs as `ui/dialog` sets them. An inner radius is never larger than its
 container's.
+
+**Browser surfaces.** Style text selection, caret, scrollbars, focus rings, and
+link underline offsets from `styles/t3-theme.css` tokens rather than raw browser
+defaults.
 
 ## Patterns
 
@@ -165,10 +172,11 @@ as its action ("Save offer settings"), not an instruction or status sentence
 Put an error next to its field.
 
 **Loading and empty states.** Use one skeleton that matches the shape of the
-final layout; never chain skeletons or flash an empty state while loading. Hide
-a section that does not apply; show an empty state with a CTA only when the
-seller can add the missing data, stating what is missing and what to do next in
-one line.
+final layout; never chain skeletons or flash an empty state while loading. When
+filtering, sorting, or paginating, keep previous rows rendered with a quiet
+in-place indicator instead of collapsing the list to a spinner. Hide a section
+that does not apply; show an empty state with a CTA only when the seller can add
+the missing data, stating what is missing and what to do next in one line.
 
 **Dialogs.** Never nest modals. If a flow needs a second step or detail view,
 use an inline section, drawer, or navigation instead.
@@ -300,6 +308,9 @@ controls, arbitrary text sizes, UI emoji, `SparklesIcon`, and hype words
       busy resources; keyboard, touch-target, and live-region accessible.
 - [ ] Short, literal copy with action-named buttons; critiqued screen and
       deleted unnecessary text/UI and obsolete plumbing.
+- [ ] Polish stayed refinement, not concealed redesign: fixed broken flows and
+      missing states before cosmetic tweaks, and fixed recurring drift at the
+      shared token/component level.
 - [ ] Researched design-system guidance with links in the PR.
 - [ ] Verified in sandbox (dark + light, 1440×900 above-the-fold + iPhone 15)
       with screenshots in the PR and reply.
@@ -338,3 +349,8 @@ controls, arbitrary text sizes, UI emoji, `SparklesIcon`, and hype words
 - Grant Evans, [UI mistakes AI repeats across 4,000+ sessions](https://x.com/gwevans6/status/2135441238375489556)
   (Dec 2026: concise copy, tooltip-first explanations, zero layout shift,
   non-nested modals, URL-persisted state, and meaningful icons over sparkles)
+- Emil Kowalski, [Design Engineering Skills](https://github.com/emilkowalski/skills)
+  (frequency-gated motion, ease-out under 300 ms, origin-aware popovers,
+  relative timestamps switching to dates after 7 days, and refetch stability)
+- Paul Bakaus, [Impeccable](https://github.com/pbakaus/impeccable)
+  (heading proximity, themed browser surfaces, and polish triage order)

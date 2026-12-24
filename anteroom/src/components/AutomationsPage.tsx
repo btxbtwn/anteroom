@@ -877,7 +877,7 @@ function AutomationEditor({ task, onSaved, onBack }: { task: Automation | null; 
               <li key={item.conversation_id}>
                 {item.title}
                 {item.next_price != null ? ` · ${money(item.price)} → ${money(item.next_price)} from ${money(item.original_price)}` : ""}
-                {item.age_days != null ? ` · ${item.age_days} days (${listedSourceLabel(item.listed_source)}${item.listed_at ? `, ${item.listed_at.slice(0, 10)}` : ""})` : ""}
+                {item.age_days != null ? ` · ${item.age_days} ${item.age_days === 1 ? "day" : "days"} (${listedSourceLabel(item.listed_source)}${item.listed_at ? `, ${item.listed_at.slice(0, 10)}` : ""})` : ""}
                 {item.marketplaces.length ? ` · ${item.marketplaces.map(marketplaceName).join(", ")}` : ""}
               </li>
             ))}

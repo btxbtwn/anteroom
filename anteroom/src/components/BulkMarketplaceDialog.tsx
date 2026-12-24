@@ -145,8 +145,8 @@ export function BulkMarketplaceDialog({
       <label className="flex items-start gap-2 rounded-lg border p-3 font-medium">
         <Checkbox checked={confirmed} disabled={busy || !approved.length} onCheckedChange={(checked) => setConfirmed(checked === true)} />
         <span>{review.action === "not_listed"
-          ? `I reviewed these ${approved.length} items and want Anteroom to mark them not listed on the marketplaces shown.`
-          : `I reviewed these ${approved.length} items and want to ${verb.label.toLowerCase()} them on the marketplaces shown.`}</span>
+          ? `I reviewed ${approved.length === 1 ? "this 1 item" : `these ${approved.length} items`} and want Anteroom to mark ${approved.length === 1 ? "it" : "them"} not listed on the marketplaces shown.`
+          : `I reviewed ${approved.length === 1 ? "this 1 item" : `these ${approved.length} items`} and want to ${verb.label.toLowerCase()} ${approved.length === 1 ? "it" : "them"} on the marketplaces shown.`}</span>
       </label>
     </div> : <div className="space-y-4">
       <fieldset><legend className="mb-3 font-medium">Action</legend>

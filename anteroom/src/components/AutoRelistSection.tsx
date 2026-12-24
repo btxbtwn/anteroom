@@ -141,7 +141,7 @@ function bodyFromRuleForm(
 function ruleSummary(rule: AutoRelistRule, cadenceEnabled: boolean): string {
   const cadence = rule.marketplace === "ebay"
     ? `Recreates about ${rule.ebay_recreate_before_gtc_minutes ?? 30} min before eBay renews the listing`
-    : `Listings at least ${rule.min_age_days} days old`;
+    : `Listings at least ${rule.min_age_days} ${rule.min_age_days === 1 ? "day" : "days"} old`;
   const scheduled = cadenceEnabled && rule.marketplace !== "ebay" && (rule.scheduled_count ?? 0) > 0
     ? ` · ${rule.scheduled_count} scheduled`
     : "";
@@ -411,15 +411,16 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
   const toggleRule = async (rule: AutoRelistRule, nextEnabled: boolean) => {
     setError("");
     if (nextEnabled) {
+      const gtcMinutes = rule.ebay_recreate_before_gtc_minutes ?? 30;
       const modeText = rule.marketplace === "ebay"
-        ? `recreate eligible eBay listings about ${rule.ebay_recreate_before_gtc_minutes ?? 30} minutes before eBay renews them`
-        : `replace eligible ${marketplaceName(rule.marketplace)} listings at least ${rule.min_age_days} days old`;
+        ? `recreate eligible eBay listings about ${gtcMinutes} ${gtcMinutes === 1 ? "minute" : "minutes"} before eBay renews them`
+        : `replace eligible ${marketplaceName(rule.marketplace)} listings at least ${rule.min_age_days} ${rule.min_age_days === 1 ? "day" : "days"} old`;
       const name = marketplaceName(rule.marketplace);
       const prompt = rule.paused_reason
         ? `Resume Auto-Relist for ${name} when available? Auto-Relist is paused. When it resumes, Anteroom will`
         : `Turn on Auto-Relist for ${name}? Anteroom will`;
       const ok = await confirmDialog(
-        `${prompt} ${modeText}, up to ${rule.daily_cap} listings per day. Relisting ends any open offers on the old listing.`,
+        `${prompt} ${modeText}, up to ${rule.daily_cap} ${rule.daily_cap === 1 ? "listing" : "listings"} per day. Relisting ends any open offers on the old listing.`,
         { confirmLabel: rule.paused_reason ? "Resume when available" : "Enable auto-relist" },
       );
       if (!ok) return;

@@ -234,8 +234,9 @@ export function BulkRunBanner({ bulk }: { bulk: BulkRegenerate }) {
 
 function bulkRunStatusLabel(run: BulkRegenerateRun): string {
   if (run.mode === "generate") {
-    if (run.cancelRequested) return `Finishing ${run.active.size} active listings…`;
-    return `Generating ${run.active.size} listings · ${run.finished} of ${run.total} finished`;
+    const activeLabel = `${run.active.size} ${run.active.size === 1 ? "listing" : "listings"}`;
+    if (run.cancelRequested) return `Finishing ${run.active.size} active ${run.active.size === 1 ? "listing" : "listings"}…`;
+    return `Generating ${activeLabel} · ${run.finished} of ${run.total} finished`;
   }
   const { title } = run;
   const place = `${run.index + 1} of ${run.total}`;

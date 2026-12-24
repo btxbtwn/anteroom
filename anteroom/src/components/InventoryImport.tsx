@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { ImportMarketplace, ImportReview, MarketplaceImportResult } from "../api/inventoryImport";
 import { clearImportAll, importerFor, startImportAll, stopImportAll, useImportAll, type ImportAllRun } from "../importAll";
@@ -50,7 +50,9 @@ export function InventoryImport({ marketplace, accountKey, onOpenListing }: { ma
   const reviews = useQuery({ queryKey: ["import-reviews", marketplace], queryFn: () => api.importReviews.list(marketplace) });
   const candidates = useQuery({
     queryKey: direct ? ["inventory-import", marketplace, accountKey, page] : ["inventory-import", marketplace, accountKey, page, cursor],
-    queryFn: () => importer.candidates(page, cursor), retry: false,
+    queryFn: () => importer.candidates(page, cursor),
+    placeholderData: keepPreviousData,
+    retry: false,
   });
   const refreshInventory = () => {
     void queryClient.invalidateQueries({ queryKey: ["conversations"] });
@@ -126,21 +128,21 @@ export function InventoryImport({ marketplace, accountKey, onOpenListing }: { ma
     </form>
     {candidates.error ? <PageError message={candidates.error.message} /> : null}
     <div className="flex flex-wrap items-center gap-2 text-xs">
-      <span>{candidates.isPending ? "Loading active listings…" : candidates.data?.total != null ? `${candidates.data.total} active listings` : `${rows.length} listings shown`}</span>
+      <span>{candidates.isPending ? "Loading active listings…" : candidates.data?.total != null ? plural(candidates.data.total, "active listing") : `${plural(rows.length, "listing")} shown`}</span>
       <Button className={TOUCH} size="xs" variant="ghost" disabled={run.isPending || candidates.isFetching} onClick={() => void candidates.refetch()}>Refresh listings</Button>
-      <Button className={TOUCH} size="xs" variant="ghost" disabled={run.isPending || allBusy || !available.length} onClick={() => setSelected(available)}>Select this page</Button>
-      <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending || allBusy || !selected.length} onClick={() => run.mutate(selected.map((id) => ({ id })))}>Import selected ({selected.length})</Button>
-      <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending || allBusy || !linkable.length} onClick={() => run.mutate(linkable)}>Link matches on this page ({linkable.length})</Button>
+      <Button className={TOUCH} size="xs" variant="ghost" disabled={run.isPending || allBusy || candidates.isPlaceholderData || !available.length} onClick={() => setSelected(available)}>Select this page</Button>
+      <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending || allBusy || candidates.isPlaceholderData || !selected.length} onClick={() => run.mutate(selected.map((id) => ({ id })))}>Import selected ({selected.length})</Button>
+      <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending || allBusy || candidates.isPlaceholderData || !linkable.length} onClick={() => run.mutate(linkable)}>Link matches on this page ({linkable.length})</Button>
       {run.isPending ? <Button className={TOUCH} size="xs" variant="ghost" disabled={stopping} onClick={() => { stop.current = true; setStopping(true); }}>
         {stopping ? "Stopping after this listing…" : "Stop after this listing"}</Button> : null}
     </div>
-    {rows.length ? <ul className="divide-y divide-border rounded-lg border border-border px-3">
+    {rows.length ? <ul aria-busy={candidates.isPlaceholderData || undefined} className="divide-y divide-border rounded-lg border border-border px-3">
       {rows.map((row) => {
         const localId = results[row.id]?.conversation_id || row.conversation_id;
         return <li key={row.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3 text-sm">
           {/* On a phone the actions wrap below the listing instead of squeezing it. */}
           <div className="flex min-w-0 basis-full items-center gap-3 sm:basis-0 sm:flex-1">
-          <Checkbox aria-label={`Select ${row.title}`} checked={selected.includes(row.id)} disabled={run.isPending || Boolean(row.reason) || Boolean(localId)}
+          <Checkbox aria-label={`Select ${row.title}`} checked={selected.includes(row.id)} disabled={run.isPending || candidates.isPlaceholderData || Boolean(row.reason) || Boolean(localId)}
             onCheckedChange={(next) => setSelected(next === true ? [...selected, row.id] : selected.filter((id) => id !== row.id))} />
           <div className="min-w-0 flex-1 break-words"><p className="font-medium">{row.title}</p>
             <p className="text-xs text-muted-foreground">{row.id}{row.price != null ? ` · $${row.price}` : ""}{row.quantity != null ? ` · ${row.quantity} available` : ""}</p>
@@ -150,7 +152,7 @@ export function InventoryImport({ marketplace, accountKey, onOpenListing }: { ma
           </div>
           {row.match && !localId ? <>
             <Button className={TOUCH} size="xs" variant="ghost" disabled={run.isPending} onClick={() => onOpenListing(row.match!.conversation_id)}>Compare</Button>
-            <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending || allBusy} onClick={() => run.mutate([{ id: row.id, link: row.match!.conversation_id }])}>Link to this item</Button>
+            <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending || allBusy || candidates.isPlaceholderData} onClick={() => run.mutate([{ id: row.id, link: row.match!.conversation_id }])}>Link to this item</Button>
           </> : null}
           {localId ? <Button className={TOUCH} size="xs" variant="outline" disabled={run.isPending} onClick={() => onOpenListing(localId)}>Open item</Button> : null}
         </li>;
@@ -163,7 +165,7 @@ export function InventoryImport({ marketplace, accountKey, onOpenListing }: { ma
     {run.isPending ? <p role="status" className="text-sm">Importing listings and photos…</p> : null}
     {imported.length ? <div className="space-y-2" role="status">
       {imported.map((result) => <div key={result.listing_id} className="rounded-lg border border-border p-3 text-xs">
-        <p>{result.listing_id}: {result.linked ? "Linked" : result.reused ? "Already in Anteroom" : "Imported"} · {result.photo_count} photos</p>
+        <p>{result.listing_id}: {result.linked ? "Linked" : result.reused ? "Already in Anteroom" : "Imported"} · {plural(result.photo_count, "photo")}</p>
         {result.warnings.map((warning) => <p key={warning} className="text-muted-foreground">{warning}</p>)}
         <Button className={TOUCH} size="xs" variant="ghost" disabled={run.isPending} onClick={() => onOpenListing(result.conversation_id)}>Open item</Button>
       </div>)}

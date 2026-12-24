@@ -92,7 +92,7 @@ it.each([
   ["rewrite", sampleRun({ phase: "generating" }), "Rewriting Wool Coat (1 of 3)", "Stop batch", false],
   ["price drop", sampleRun({ phase: "dropping", index: 1 }), "Dropping the price on Wool Coat (2 of 3)", "Stop batch", false],
   ["finishing fields", sampleRun({ phase: "finishing" }), "Finishing fields on Wool Coat (1 of 3)", "Stop batch", false],
-  ["generate", sampleRun({ mode: "generate", active: new Map([["a", { index: 0, total: 3, id: "a", phase: "generating" }]]), finished: 1 }), "Generating 1 listings · 1 of 3 finished", "Stop batch", false],
+  ["generate", sampleRun({ mode: "generate", active: new Map([["a", { index: 0, total: 3, id: "a", phase: "generating" }]]), finished: 1 }), "Generating 1 listing · 1 of 3 finished", "Stop batch", false],
   ["cancel requested", sampleRun({ cancelRequested: true }), "Finishing Wool Coat…", "Finishing…", true],
 ] as const)("BulkRunBanner shows status and Stop control for %s", (_, run, expectedStatus, expectedButton, expectedDisabled) => {
   const cancel = vi.fn();

@@ -62,7 +62,7 @@ test("flag listings for edit, add a reason, and clear a selection", async ({ pag
   await page.getByRole("button", { name: "Select listings", exact: true }).click();
   await bar.getByRole("button", { name: "Select all", exact: true }).click();
   await bar.getByRole("button", { name: "Edit fields" }).click();
-  const editDialog = page.getByRole("dialog", { name: "Edit 1 listings" });
+  const editDialog = page.getByRole("dialog", { name: "Edit 1 listing" });
   await expect(editDialog).toBeVisible();
   await editDialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(bar).toHaveCount(0);

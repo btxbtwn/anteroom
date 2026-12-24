@@ -129,7 +129,7 @@ html, body {
   color: var(--color-cobalt);
 }
 
-a { color: var(--color-cobalt); text-decoration: none; }
+a { color: var(--color-cobalt); text-decoration: none; text-underline-offset: 3px; }
 a:hover { text-decoration: underline; }
 
 button {
@@ -143,6 +143,7 @@ button {
 input, select, textarea {
   font-family: inherit;
   font-size: inherit;
+  caret-color: var(--contrast-foreground);
 }
 
 /* Thin overlay scrollbars — transparent track, inset pill thumb */

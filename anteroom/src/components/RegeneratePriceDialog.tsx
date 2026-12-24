@@ -22,7 +22,7 @@ function formatDropWhen(iso: string): string {
   const days = Math.max(0, Math.round((Date.now() - date.getTime()) / 86_400_000));
   if (days <= 0) return "today";
   if (days === 1) return "1d ago";
-  if (days < 30) return `${days}d ago`;
+  if (days < 7) return `${days}d ago`;
   return date.toLocaleDateString();
 }
 
@@ -328,9 +328,9 @@ export function RegeneratePriceDialog({
                 ? ` at a median ${percentLabel(preview.sell_through.median_discount_percent)}% off`
                 : ""}
               {preview.sell_through.median_days != null
-                ? `, typically in ${preview.sell_through.median_days} days`
+                ? `, typically in ${preview.sell_through.median_days} ${preview.sell_through.median_days === 1 ? "day" : "days"}`
                 : ""}
-              {preview.age_days != null ? ` · this one: ${preview.age_days} days listed` : ""}
+              {preview.age_days != null ? ` · this one: ${preview.age_days} ${preview.age_days === 1 ? "day" : "days"} listed` : ""}
             </p>
           ) : null}
 

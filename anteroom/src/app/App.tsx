@@ -767,7 +767,7 @@ export function App() {
         }
         const totalPhotos = result.listings.reduce((sum, row) => sum + row.count, 0);
         const errors = result.listings.flatMap((row) => row.errors);
-        const title = `Started ${createdIds.length} listings`;
+        const title = `Started ${createdIds.length} ${createdIds.length === 1 ? "listing" : "listings"}`;
         const description = `Added ${totalPhotos} photo${totalPhotos === 1 ? "" : "s"} from separate folders.`;
         if (errors.length) {
           toastManager.add({ type: "error", title, description: errors.join("; ") });
@@ -895,8 +895,8 @@ export function App() {
       <span className="flex min-w-0 items-center gap-2 truncate text-xs font-medium text-foreground tabular-nums">
         {bulkDraftsRunning ? <Spinner size="xs" tone="muted" aria-hidden="true" role="presentation" aria-label={undefined} className="shrink-0" /> : null}
         {bulkDraftsRunning
-          ? `Generating ${bulkDraftEntries.length} drafts`
-          : `${bulkDraftsSaved} of ${bulkDraftEntries.length} drafts saved`}
+          ? `Generating ${bulkDraftEntries.length} ${bulkDraftEntries.length === 1 ? "draft" : "drafts"}`
+          : `${bulkDraftsSaved} of ${bulkDraftEntries.length} ${bulkDraftEntries.length === 1 ? "draft" : "drafts"} saved`}
       </span>
       <Button type="button" variant="outline" size="xs" onClick={() => setBulkProgressOpen(true)}>
         Bulk generation

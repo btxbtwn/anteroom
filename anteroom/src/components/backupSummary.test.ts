@@ -45,6 +45,12 @@ describe("formatWhen", () => {
     expect(formatWhen("2026-09-19T12:00:00Z", NOW)).toBe("1 day ago");
   });
 
+  it("switches to an absolute date after 7 days", () => {
+    const formatted = formatWhen("2026-09-10T12:00:00Z", NOW);
+    expect(formatted).not.toContain("days ago");
+    expect(formatted).toMatch(/Sep\s+10|10\s+Sep/);
+  });
+
   it("does not pretend to know about an unparseable date", () => {
     expect(formatWhen("not a date", NOW)).toBe("unknown");
   });

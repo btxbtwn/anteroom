@@ -4,7 +4,7 @@ import { InventoryImport } from "./InventoryImport";
 import { clearImportAll, importAllRun, startImportAll, type Importer } from "../importAll";
 
 const { useQuery, useMutation } = vi.hoisted(() => ({ useQuery: vi.fn(), useMutation: vi.fn() }));
-vi.mock("@tanstack/react-query", () => ({ useQuery, useMutation, useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
+vi.mock("@tanstack/react-query", () => ({ keepPreviousData: (prev: unknown) => prev, useQuery, useMutation, useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
 
 beforeEach(() => {
   useMutation.mockReturnValue({ mutate: vi.fn(), isPending: false });

@@ -285,17 +285,19 @@ function SalesStats({ data, accountingMode }: { data: InventoryAnalytics; accoun
   const pnl = useQuery({
     queryKey: ["profit-and-loss", reportParams],
     queryFn: ({ signal }) => api.businessExpenses.report(reportParams, signal),
+    placeholderData: keepPreviousData,
     enabled: pageActive && Boolean(accountingMode && data.window_end),
     refetchOnWindowFocus: pageActive,
   });
   const previousPnl = useQuery({
     queryKey: ["profit-and-loss", previousParams],
     queryFn: ({ signal }) => api.businessExpenses.report(previousParams ?? "", signal),
+    placeholderData: previousParams ? keepPreviousData : undefined,
     enabled: pageActive && Boolean(accountingMode && previousParams),
     refetchOnWindowFocus: pageActive,
   });
   const report = pnl.isError ? undefined : pnl.data;
-  const previousReport = previousPnl.isError ? undefined : previousPnl.data;
+  const previousReport = !previousParams || previousPnl.isError ? undefined : previousPnl.data;
   return (
     <StatGrid className="grid-cols-2">
       <Stat label="Revenue" value={sales.count > 0 && sales.revenue_known === 0 ? null : formatCurrency(sales.revenue)} hint={revenueHint(sales)}
