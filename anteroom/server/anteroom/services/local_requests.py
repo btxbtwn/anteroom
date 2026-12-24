@@ -37,6 +37,10 @@ def set_private_origin(origin: str | None, owner_login: str | None = None) -> No
     _private_owner = owner_login if origin else None
 
 
+def private_origin() -> str | None:
+    return _private_origin
+
+
 def unpacked_extension_id(path: str) -> str:
     """The ID Chrome gives an extension loaded unpacked from ``path``."""
     digest = hashlib.sha256(path.encode()).hexdigest()[:32]
