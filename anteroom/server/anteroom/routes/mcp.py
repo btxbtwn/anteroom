@@ -30,6 +30,7 @@ from anteroom.services import (
     mcp_generation_tools,
     mcp_http,
     mcp_import_match_tools,
+    mcp_limits,
     mcp_marketplace_tools,
     mcp_oauth,
     mcp_photo_tools,
@@ -87,6 +88,18 @@ def _is_json_content_type(content_type: str | None) -> bool:
     return content_type.split(";", 1)[0].strip().lower() == "application/json"
 
 
+def _authenticate_desktop_bearer(db, bearer_token: str, client_key: str) -> str:
+    """Verify a desktop MCP bearer token, recording auth failure and raising 401 if invalid."""
+    if not bearer_token:
+        mcp_tokens.record_auth_failure(client_key)
+        raise HTTPException(401, "Invalid bearer token")
+    verified = mcp_tokens.authenticate_token(db.get_bind(), bearer_token, hosted=False)
+    if verified is None:
+        mcp_tokens.record_auth_failure(client_key)
+        raise HTTPException(401, "Invalid or revoked MCP access token")
+    return verified.token_id
+
+
 def _run_mcp_call(
     db,
     payload: Any,
@@ -100,6 +113,7 @@ def _run_mcp_call(
     protocol_version: str | None,
     deferred_deletes: list[str],
     expired: Callable[[], bool],
+    post_auth_rate_limit: Callable[[], int | None] | None = None,
 ) -> tuple[Any | None, int, dict[str, str]]:
     if expired():
         raise TimeoutError
@@ -116,14 +130,15 @@ def _run_mcp_call(
     event.listen(db, "after_flush", lambda session, _context: refuse_late_commit(session))
     token_id = hosted_token_id
     if not is_hosted and bearer_token is not None:
-        if not bearer_token:
-            mcp_tokens.record_auth_failure(client_key)
-            raise HTTPException(401, "Invalid bearer token")
-        verified = mcp_tokens.authenticate_token(db.get_bind(), bearer_token, hosted=False)
-        if verified is None:
-            mcp_tokens.record_auth_failure(client_key)
-            raise HTTPException(401, "Invalid or revoked MCP access token")
-        token_id = verified.token_id
+        token_id = _authenticate_desktop_bearer(db, bearer_token, client_key)
+        if post_auth_rate_limit is not None:
+            retry_after = post_auth_rate_limit()
+            if retry_after is not None:
+                raise HTTPException(
+                    429,
+                    "Too many MCP requests in a short time. Try again shortly.",
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                )
     # Read fresh on every request, so a change in Settings applies to the next call.
     # A seller session, or loopback on the Mac without a token, reaches every tool.
     if oauth_client_id is not None:
@@ -197,6 +212,18 @@ async def mcp_post(request: Request):
             headers={"Cache-Control": "no-store"},
         )
 
+    limiter = mcp_limits.limiter_for(request)
+    seller_key = mcp_limits.seller_key_for(request, is_hosted=is_hosted)
+    defer_rate_limit_until_desktop_auth = not is_hosted and bearer is not None
+    if not defer_rate_limit_until_desktop_auth:
+        retry_after = limiter.check_rate_limits(seller_key, payload)
+        if retry_after is not None:
+            return JSONResponse(
+                {"detail": "Too many MCP requests in a short time. Try again shortly."},
+                status_code=429,
+                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+            )
+
     session_id = request.headers.get("mcp-session-id")
     protocol_version = request.headers.get("mcp-protocol-version")
     deferred_deletes: list[str] = []
@@ -234,6 +261,11 @@ async def mcp_post(request: Request):
                     protocol_version=protocol_version,
                     deferred_deletes=deferred_deletes,
                     expired=expired,
+                    post_auth_rate_limit=(
+                        (lambda: limiter.check_rate_limits(seller_key, payload))
+                        if defer_rate_limit_until_desktop_auth
+                        else None
+                    ),
                 )
             )
             pending = mcp_http.pending_photos(outcome[0])
@@ -288,27 +320,48 @@ async def mcp_post(request: Request):
             if not result.done():
                 result.set_exception(exc)
         finally:
-            # in_worker_session returns or raises after closing its session.
-            if deferred_deletes:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.to_thread(
-                            mcp_http.delete_hosted_storage_keys,
-                            deferred_deletes,
-                            bearer_token=bearer,
-                            deadline_seconds=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
-                            server_key=oauth_client_id is not None,
-                        ),
-                        timeout=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
-                    )
-                except Exception as exc:  # noqa: BLE001 - best-effort cleanup after DB commit
-                    log.warning(
-                        "MCP deferred photo cleanup failed (%s) for %d object(s)",
-                        type(exc).__name__,
-                        len(deferred_deletes),
-                    )
+            try:
+                # in_worker_session returns or raises after closing its session.
+                if deferred_deletes:
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.to_thread(
+                                mcp_http.delete_hosted_storage_keys,
+                                deferred_deletes,
+                                bearer_token=bearer,
+                                deadline_seconds=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
+                                server_key=oauth_client_id is not None,
+                            ),
+                            timeout=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - best-effort cleanup after DB commit
+                        log.warning(
+                            "MCP deferred photo cleanup failed (%s) for %d object(s)",
+                            type(exc).__name__,
+                            len(deferred_deletes),
+                        )
+            finally:
+                release_slot()
 
-    worker = asyncio.create_task(run_and_cleanup())
+    if not limiter.acquire_in_flight(seller_key):
+        return JSONResponse(
+            {"detail": "Too many concurrent MCP requests. Wait for one to finish and try again."},
+            status_code=429,
+            headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        )
+    slot_released = False
+
+    def release_slot() -> None:
+        nonlocal slot_released
+        if not slot_released:
+            slot_released = True
+            limiter.release_in_flight(seller_key)
+
+    try:
+        worker = asyncio.create_task(run_and_cleanup())
+    except BaseException:
+        release_slot()
+        raise
     # Keep the task alive after the request returns, and consume detached exceptions.
     _active_calls.add(worker)
     worker.add_done_callback(_finish_call)

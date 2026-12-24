@@ -2330,3 +2330,169 @@ def test_mcp_edit_updates_already_locked_marketplace_fields():
     assert (second["listing"].get("ebay_specifics") or {}).get("style") == "Basic"
     seller_fields = set(second["listing"].get("seller_fields") or [])
     assert {"ebay_specifics.description", "mercari_specifics.nativeSizeId", "ebay_specifics.style"} <= seller_fields
+
+
+def test_mcp_rate_limits_general_and_tool_sublimits_and_seller_isolation(monkeypatch):
+    """Exceeding general or expensive-tool rate limits returns 429 + Retry-After + no-store per seller."""
+    from fastapi import FastAPI
+    from anteroom.routes import mcp as mcp_route
+    from anteroom.services.mcp_limits import McpRateLimiter
+    from anteroom.services.seller_sessions import SellerIdentity
+
+    now = [100.0]
+    limiter = McpRateLimiter(
+        rpc_burst=4,
+        rpc_per_second=1.0,
+        max_in_flight=2,
+        tool_group_limits={"draft_create": (2, 0.5), "photos": (2, 0.5)},
+        clock=lambda: now[0],
+    )
+
+    test_app = FastAPI()
+    test_app.state.session_verifier = object()
+    test_app.state.mcp_limiter = limiter
+
+    @test_app.middleware("http")
+    async def bind_seller(request, call_next):
+        uid = request.headers.get("x-test-seller")
+        if uid:
+            request.state.seller = SellerIdentity(user_id=uid)
+        return await call_next(request)
+
+    test_app.include_router(mcp_route.router)
+    client = TestClient(test_app)
+
+    alice_h = {"x-test-seller": "seller-alice"}
+    bob_h = {"x-test-seller": "seller-bob"}
+
+    # Alice hits her 2-burst draft_create sub-limit; 3rd create_draft_listing returns 429.
+    for i in range(2):
+        r = _rpc(client, "tools/call", {"name": "create_draft_listing", "arguments": {"title": f"Item {i}"}}, extra_headers=alice_h)
+        assert r.status_code == 200, r.text
+    throttled_tool = _rpc(client, "tools/call", {"name": "create_draft_listing", "arguments": {"title": "Item 2"}}, extra_headers=alice_h)
+    assert throttled_tool.status_code == 429
+    assert int(throttled_tool.headers["retry-after"]) >= 1
+    assert throttled_tool.headers.get("cache-control") == "no-store"
+
+    # Bob is completely unaffected by Alice's throttling.
+    bob_ok = _rpc(client, "tools/call", {"name": "create_draft_listing", "arguments": {"title": "Bob item"}}, extra_headers=bob_h)
+    assert bob_ok.status_code == 200, bob_ok.text
+
+    # Rejected create_draft_listing did NOT burn a general token (atomic check-then-deduct),
+    # so Alice still has 2 general tokens left (used 2 of 4); a 2-item batch consumes both,
+    # and the next ping hits the general 429 limit.
+    batch_ok = client.post(
+        "/api/mcp",
+        json=[{"jsonrpc": "2.0", "id": 1, "method": "ping"}, {"jsonrpc": "2.0", "id": 2, "method": "ping"}],
+        headers=alice_h,
+    )
+    assert batch_ok.status_code == 200
+    throttled_rpc = _rpc(client, "ping", extra_headers=alice_h)
+    assert throttled_rpc.status_code == 429
+    assert int(throttled_rpc.headers["retry-after"]) >= 1
+    assert throttled_rpc.headers.get("cache-control") == "no-store"
+
+    # Bob's general RPCs remain unaffected.
+    assert _rpc(client, "ping", extra_headers=bob_h).status_code == 200
+
+    # Atomic batch retry: when Alice has 1 draft_create token after 2s, a 2-item draft_create
+    # batch is rejected WITHOUT burning that 1 token, so after another 2s it succeeds cleanly.
+    now[0] += 2.0
+    two_drafts = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "create_draft_listing", "arguments": {"title": "B1"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_draft_listing", "arguments": {"title": "B2"}}},
+    ]
+    refused_batch = client.post("/api/mcp", json=two_drafts, headers=alice_h)
+    assert refused_batch.status_code == 429
+    assert int(refused_batch.headers["retry-after"]) == 2
+    now[0] += 2.0
+    assert client.post("/api/mcp", json=two_drafts, headers=alice_h).status_code == 200
+
+    # Invalid desktop bearer tokens fail with 401 BEFORE charging the local seller's rate-limit bucket.
+    desktop_client = TestClient(app)
+    monkeypatch.setattr(
+        app.state,
+        "mcp_limiter",
+        McpRateLimiter(rpc_burst=2, rpc_per_second=0.1, max_in_flight=2, clock=lambda: now[0]),
+        raising=False,
+    )
+    bad_auth = {"Authorization": "Bearer arm_" + "z" * 40}
+    for _ in range(3):
+        assert _rpc(desktop_client, "ping", extra_headers=bad_auth).status_code == 401
+    # Legitimate local calls still have their full 2-token burst intact.
+    assert _rpc(desktop_client, "ping").status_code == 200
+    assert _rpc(desktop_client, "ping").status_code == 200
+    assert _rpc(desktop_client, "ping").status_code == 429
+
+
+def test_mcp_in_flight_concurrency_cap_is_per_seller_and_releases(monkeypatch):
+    """In-flight concurrency cap returns 429 for the saturated seller, spares others, and releases slots."""
+    import asyncio
+    from types import SimpleNamespace
+    from anteroom.routes import mcp as mcp_route
+    from anteroom.services.mcp_limits import McpRateLimiter
+    from anteroom.services.seller_sessions import SellerIdentity
+
+    async def exercise():
+        entered_a1, entered_a2, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        entered_count = {"alice": 0}
+        limiter = McpRateLimiter(rpc_burst=50, rpc_per_second=10.0, max_in_flight=2)
+        app_state = SimpleNamespace(session_verifier=object(), mcp_limiter=limiter)
+
+        async def fake_worker(fn):
+            return fn(object())
+
+        def fake_call(_db, _payload, **_kwargs):
+            return {"jsonrpc": "2.0", "id": 1, "result": {}}, 200, {}
+
+        async def slow_worker(fn):
+            entered_count["alice"] += 1
+            if entered_count["alice"] == 1:
+                entered_a1.set()
+            elif entered_count["alice"] == 2:
+                entered_a2.set()
+            await release.wait()
+            return fn(object())
+
+        async def fake_body(*_args, **_kwargs):
+            return b'{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+        def make_req(seller_id: str):
+            return SimpleNamespace(
+                state=SimpleNamespace(seller=SellerIdentity(user_id=seller_id)),
+                app=SimpleNamespace(state=app_state),
+                headers={"content-type": "application/json"},
+                client=None,
+                base_url="http://127.0.0.1:4318/",
+            )
+
+        monkeypatch.setattr(mcp_route, "read_bounded_body", fake_body)
+        monkeypatch.setattr(mcp_route, "_run_mcp_call", fake_call)
+        monkeypatch.setattr(mcp_route, "in_worker_session", slow_worker)
+
+        # Start 2 concurrent calls for Alice (fills her cap of 2).
+        t1 = asyncio.create_task(mcp_route.mcp_post(make_req("alice")))
+        t2 = asyncio.create_task(mcp_route.mcp_post(make_req("alice")))
+        await asyncio.wait_for(entered_a1.wait(), 2)
+        await asyncio.wait_for(entered_a2.wait(), 2)
+
+        # 3rd concurrent call for Alice is rejected with 429 + Retry-After + no-store.
+        over = await mcp_route.mcp_post(make_req("alice"))
+        assert over.status_code == 429
+        assert over.headers.get("retry-after") == "1"
+        assert over.headers.get("cache-control") == "no-store"
+
+        # Bob is completely unaffected and completes immediately.
+        monkeypatch.setattr(mcp_route, "in_worker_session", fake_worker)
+        bob_resp = await mcp_route.mcp_post(make_req("bob"))
+        assert bob_resp.status_code == 200
+
+        # Releasing Alice's 2 in-flight calls frees her slots cleanly.
+        release.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+        assert r1.status_code == 200 and r2.status_code == 200
+        assert limiter.in_flight_count("seller:alice") == 0
+        assert (await mcp_route.mcp_post(make_req("alice"))).status_code == 200
+
+    asyncio.run(exercise())
+
