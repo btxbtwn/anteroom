@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1638 — 2026-12-24
+
+- Stabilized mobile browser checks for Poshmark custom sizing and listing edit flags so releases are not blocked by teardown races.
+
 ## 0.1.1637 — 2026-12-24
 
 - Added a check that resetting a custom description restores the default sections and keeps them after reopening Settings.
