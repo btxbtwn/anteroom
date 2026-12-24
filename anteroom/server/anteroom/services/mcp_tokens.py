@@ -40,32 +40,17 @@ def _prune_failures_locked(cutoff: float) -> None:
         del _AUTH_FAILURES[key]
 
 
-def is_auth_rate_limited(
-    client_key: str,
-    *,
-    now: float | None = None,
-    engine: Engine | None = None,
-) -> bool:
-    """Return True when ``client_key`` exceeded failed MCP token attempts in the rolling window.
+_AUTH_FAIL_DB_STATEMENT_TIMEOUT_MS = 3000
+_AUTH_FAIL_DB_LOCK_TIMEOUT_MS = 2000
 
-    When ``engine`` is a PostgreSQL engine (hosted multi-replica API), checks the shared
-    ``anteroom_private.mcp_auth_failures`` store first and falls back to the in-process
-    tracker if the database check fails so rate limiting never fails open.
-    """
-    if not client_key:
-        return False
-    if engine is not None and engine.dialect.name == "postgresql":
-        try:
-            with engine.connect() as connection:
-                limited = connection.execute(
-                    text("SELECT anteroom_private.is_mcp_auth_rate_limited(:key, :win, :max_fail)"),
-                    {"key": client_key[:256], "win": int(AUTH_FAIL_WINDOW_S), "max_fail": AUTH_FAIL_MAX},
-                ).scalar()
-                if limited:
-                    return True
-                return False
-        except SQLAlchemyError as exc:
-            log.warning("Shared MCP auth rate-limit check failed (%s); falling back to local tracker", type(exc).__name__)
+
+def _set_auth_db_deadlines(connection) -> None:
+    """Bound shared Postgres auth-rate-limit queries so lock waits cannot stall auth workers."""
+    connection.execute(text(f"SET LOCAL statement_timeout = '{_AUTH_FAIL_DB_STATEMENT_TIMEOUT_MS}'"))
+    connection.execute(text(f"SET LOCAL lock_timeout = '{_AUTH_FAIL_DB_LOCK_TIMEOUT_MS}'"))
+
+
+def _local_is_auth_rate_limited(client_key: str, *, now: float | None = None) -> bool:
     clock = time.monotonic() if now is None else now
     cutoff = clock - AUTH_FAIL_WINDOW_S
     with _AUTH_FAIL_LOCK:
@@ -80,26 +65,7 @@ def is_auth_rate_limited(
         return len(recent) >= AUTH_FAIL_MAX
 
 
-def record_auth_failure(
-    client_key: str,
-    *,
-    now: float | None = None,
-    engine: Engine | None = None,
-    max_keys: int = _AUTH_FAIL_MAX_KEYS,
-) -> None:
-    """Record a failed MCP token verification attempt for ``client_key``."""
-    if not client_key:
-        return
-    if engine is not None and engine.dialect.name == "postgresql":
-        try:
-            with engine.begin() as connection:
-                connection.execute(
-                    text("SELECT anteroom_private.record_mcp_auth_failure(:key, :win, :max_keys)"),
-                    {"key": client_key[:256], "win": int(AUTH_FAIL_WINDOW_S), "max_keys": max(1, int(max_keys))},
-                )
-            return
-        except SQLAlchemyError as exc:
-            log.warning("Shared MCP auth failure write failed (%s); falling back to local tracker", type(exc).__name__)
+def _local_record_auth_failure(client_key: str, *, now: float | None = None) -> None:
     clock = time.monotonic() if now is None else now
     cutoff = clock - AUTH_FAIL_WINDOW_S
     with _AUTH_FAIL_LOCK:
@@ -111,6 +77,59 @@ def record_auth_failure(
         recent = [ts for ts in _AUTH_FAILURES.get(client_key, []) if ts > cutoff]
         recent.append(clock)
         _AUTH_FAILURES[client_key] = recent
+
+
+def is_auth_rate_limited(
+    client_key: str,
+    *,
+    now: float | None = None,
+    engine: Engine | None = None,
+) -> bool:
+    """Return True when ``client_key`` exceeded failed MCP token attempts in the rolling window.
+
+    When ``engine`` is a PostgreSQL engine (hosted multi-replica API), checks both the
+    in-process tracker and the shared ``anteroom_private.mcp_auth_failures`` store (with
+    bounded statement/lock timeouts) so partial DB failures cannot bypass rate limiting.
+    """
+    if not client_key:
+        return False
+    if _local_is_auth_rate_limited(client_key, now=now):
+        return True
+    if engine is not None and engine.dialect.name == "postgresql":
+        try:
+            with engine.begin() as connection:
+                _set_auth_db_deadlines(connection)
+                limited = connection.execute(
+                    text("SELECT anteroom_private.is_mcp_auth_rate_limited(:key, :win, :max_fail)"),
+                    {"key": client_key[:256], "win": int(AUTH_FAIL_WINDOW_S), "max_fail": AUTH_FAIL_MAX},
+                ).scalar()
+                return bool(limited)
+        except SQLAlchemyError as exc:
+            log.warning("Shared MCP auth rate-limit check failed (%s); using local tracker", type(exc).__name__)
+    return False
+
+
+def record_auth_failure(
+    client_key: str,
+    *,
+    now: float | None = None,
+    engine: Engine | None = None,
+    max_keys: int = _AUTH_FAIL_MAX_KEYS,
+) -> None:
+    """Record a failed MCP token verification attempt for ``client_key``."""
+    if not client_key:
+        return
+    _local_record_auth_failure(client_key, now=now)
+    if engine is not None and engine.dialect.name == "postgresql":
+        try:
+            with engine.begin() as connection:
+                _set_auth_db_deadlines(connection)
+                connection.execute(
+                    text("SELECT anteroom_private.record_mcp_auth_failure(:key, :win, :max_keys)"),
+                    {"key": client_key[:256], "win": int(AUTH_FAIL_WINDOW_S), "max_keys": max(1, int(max_keys))},
+                )
+        except SQLAlchemyError as exc:
+            log.warning("Shared MCP auth failure write failed (%s); recorded in local tracker", type(exc).__name__)
 
 
 def clear_auth_failures(client_key: str | None = None, *, engine: Engine | None = None) -> None:
