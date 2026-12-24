@@ -48,6 +48,7 @@ from anteroom.services import (
     answer_links,
     assistant_changes,
     assistant_memory,
+    assistant_visuals,
     business_context,
 )
 from anteroom.services.inventory_analytics import ANALYTICS_RANGES, AnalyticsItem
@@ -362,13 +363,14 @@ def list_messages(db: Session, thread_id: str | None = None) -> list[AssistantMe
 def add_message(
     db: Session, role: str, text: str, *, provider: str | None = None, model: str | None = None,
     changes: dict[str, Any] | None = None, attachments: list[dict[str, Any]] | None = None,
-    automation: dict[str, Any] | None = None, thread_id: str | None = None,
+    automation: dict[str, Any] | None = None, visuals: list[dict[str, Any]] | None = None,
+    thread_id: str | None = None,
     on_committed: Callable[[], None] | None = None,
 ):
     thread = resolve_thread(db, thread_id)
     row = AssistantMessage(
         thread_id=thread.id, role=role, text=text, provider=provider, model=model,
-        changes=changes, attachments=attachments or None, automation=automation,
+        changes=changes, attachments=attachments or None, automation=automation, visuals=visuals,
     )
     if role == "user" and thread.title == NEW_THREAD_TITLE:
         titled = thread_title_from(text)
@@ -411,6 +413,7 @@ def message_view(row: AssistantMessage) -> dict[str, Any]:
         "created_at": created.isoformat() if created else None,
         "changes": row.changes,
         "automation": row.automation,
+        "visuals": row.visuals,
         "attachments": row.attachments or [],
     }
 
@@ -668,7 +671,15 @@ def build_messages(db: Session, question: str, shop: Shop, thread_id: str | None
     while start + 1 < len(rows) and rows[start].role != "user":
         start += 1
     earlier = [
-        {"role": row.role, "content": row.text + assistant_changes.history_note(row.changes) + _automation_note(row.automation)}
+        {
+            "role": row.role,
+            "content": (
+                row.text
+                + assistant_changes.history_note(row.changes)
+                + _automation_note(row.automation)
+                + assistant_visuals.history_note(row.visuals)
+            ),
+        }
         for row in rows[start:]
     ]
     if not earlier or earlier[-1] != {"role": "user", "content": question}:
@@ -681,6 +692,7 @@ def build_messages(db: Session, question: str, shop: Shop, thread_id: str | None
         f"{INSTRUCTIONS}\n{lookups}\n"
         f"{CHANGES_INSTRUCTIONS.format(limit=assistant_changes.MAX_CHANGES)}\n"
         f"{AUTOMATION_INSTRUCTIONS}\n"
+        f"{assistant_visuals.INSTRUCTIONS}\n"
         f"{assistant_memory.INSTRUCTIONS}\n{shop.brief}"
     )
     return [{"role": "system", "content": system}, *earlier]
@@ -785,7 +797,7 @@ async def answer(
             timing.round_ms[-1] = elapsed_ms(round_started)
         lookups = find_lookups(reply)
         if not lookups:
-            words, memory, changes, automation = assistant_memory.peel(reply)
+            words, memory, changes, automation, visuals = assistant_memory.peel(reply)
             if memory is not None and not words.strip() and not written:
                 words = "I'll remember that."
             rest = links.clean(words[released:]) if len(words) > released else ""
@@ -797,6 +809,8 @@ async def answer(
                 yield "changes", changes
             if automation is not None:
                 yield "automation", automation
+            if visuals is not None:
+                yield "visuals", visuals
             return
         before = assistant_memory.visible_text(reply[:lookups[0].start]).rstrip()
         if len(before) > released:

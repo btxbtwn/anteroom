@@ -10,6 +10,7 @@ import { addToast } from "../ui/toast";
 import { useMobileLayout } from "../lib/useMobileLayout";
 import { AssistantAutomationCard } from "./AssistantAutomationCard";
 import { AssistantChangesCard } from "./AssistantChangesCard";
+import { AssistantVisuals } from "./AssistantVisuals";
 import { type ComposerPromptEditorHandle } from "./ComposerPromptEditor";
 import { coalesceSseEvents, emptySseParts, type SseParts } from "./sseCoalesce";
 import { streamingDisplayText } from "./streamingText";
@@ -1018,6 +1019,9 @@ export function AssistantPage({ onOpenProviders, onOpenListing, hasInventory = t
                   <UserMessageRow text={turn.text} createdAt={turn.created_at} attachments={turn.attachments} />
                 ) : (
                   <AssistantMessageRow text={turn.text} createdAt={turn.created_at}>
+                    {turn.visuals?.length ? (
+                      <AssistantVisuals blocks={turn.visuals} />
+                    ) : null}
                     {turn.changes ? (
                       <AssistantChangesCard message={turn} changes={turn.changes} onSettled={changesSettled} />
                     ) : null}

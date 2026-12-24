@@ -180,4 +180,26 @@ describe("AssistantPage", () => {
     expect(html).toContain("How do I import my existing listings from eBay, Etsy, or Poshmark?");
     expect(html).not.toContain("What has been listed longest, and what should I do with it?");
   });
+
+  it("renders inline visual blocks attached to an assistant answer", () => {
+    const html = render([
+      {
+        id: "v1",
+        role: "assistant",
+        text: "Last month was up 18%.",
+        created_at: null,
+        visuals: [
+          {
+            type: "metric_strip",
+            title: "Last month",
+            metrics: [{ label: "Revenue", value: "$1,420", change: "+18%", tone: "positive" }],
+          },
+        ],
+      },
+    ]);
+    expect(html).toContain("Last month was up 18%.");
+    expect(html).toContain("Last month");
+    expect(html).toContain("$1,420");
+    expect(html).toContain("+18%");
+  });
 });

@@ -1,0 +1,1 @@
+- Ant (the business assistant) can now display inline metric strips, bar charts, and clickable listing tables alongside its answers for sales comparisons, brand rankings, and inventory lookups.

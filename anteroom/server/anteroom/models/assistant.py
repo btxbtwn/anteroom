@@ -63,6 +63,8 @@ class AssistantMessage(SellerOwned, Base):
     changes: Mapped[Any] = mapped_column(JSON, nullable=True)
     # {"status": proposed | confirmed | dismissed, "proposal": {...}}; see services/automations.py.
     automation: Mapped[Any] = mapped_column(JSON, nullable=True)
+    # Read-only structured visual blocks (metric strips, bar charts, listing tables); see services/assistant_visuals.py.
+    visuals: Mapped[Any] = mapped_column(JSON, nullable=True)
     # Images attached to a question; see services/chat_attachments.py.
     attachments: Mapped[Any] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, index=True)
