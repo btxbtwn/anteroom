@@ -30,6 +30,7 @@ from anteroom.services import (
     mcp_generation_tools,
     mcp_http,
     mcp_import_match_tools,
+    mcp_limits,
     mcp_marketplace_tools,
     mcp_oauth,
     mcp_photo_tools,
@@ -197,6 +198,16 @@ async def mcp_post(request: Request):
             headers={"Cache-Control": "no-store"},
         )
 
+    limiter = mcp_limits.limiter_for(request)
+    seller_key = mcp_limits.seller_key_for(request, is_hosted=is_hosted)
+    retry_after = limiter.check_rate_limits(seller_key, payload)
+    if retry_after is not None:
+        return JSONResponse(
+            {"detail": "Too many MCP requests in a short time. Try again shortly."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+        )
+
     session_id = request.headers.get("mcp-session-id")
     protocol_version = request.headers.get("mcp-protocol-version")
     deferred_deletes: list[str] = []
@@ -288,27 +299,48 @@ async def mcp_post(request: Request):
             if not result.done():
                 result.set_exception(exc)
         finally:
-            # in_worker_session returns or raises after closing its session.
-            if deferred_deletes:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.to_thread(
-                            mcp_http.delete_hosted_storage_keys,
-                            deferred_deletes,
-                            bearer_token=bearer,
-                            deadline_seconds=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
-                            server_key=oauth_client_id is not None,
-                        ),
-                        timeout=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
-                    )
-                except Exception as exc:  # noqa: BLE001 - best-effort cleanup after DB commit
-                    log.warning(
-                        "MCP deferred photo cleanup failed (%s) for %d object(s)",
-                        type(exc).__name__,
-                        len(deferred_deletes),
-                    )
+            try:
+                # in_worker_session returns or raises after closing its session.
+                if deferred_deletes:
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.to_thread(
+                                mcp_http.delete_hosted_storage_keys,
+                                deferred_deletes,
+                                bearer_token=bearer,
+                                deadline_seconds=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
+                                server_key=oauth_client_id is not None,
+                            ),
+                            timeout=_MCP_STORAGE_CLEANUP_TIMEOUT_SECONDS,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - best-effort cleanup after DB commit
+                        log.warning(
+                            "MCP deferred photo cleanup failed (%s) for %d object(s)",
+                            type(exc).__name__,
+                            len(deferred_deletes),
+                        )
+            finally:
+                release_slot()
 
-    worker = asyncio.create_task(run_and_cleanup())
+    if not limiter.acquire_in_flight(seller_key):
+        return JSONResponse(
+            {"detail": "Too many concurrent MCP requests. Wait for one to finish and try again."},
+            status_code=429,
+            headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        )
+    slot_released = False
+
+    def release_slot() -> None:
+        nonlocal slot_released
+        if not slot_released:
+            slot_released = True
+            limiter.release_in_flight(seller_key)
+
+    try:
+        worker = asyncio.create_task(run_and_cleanup())
+    except BaseException:
+        release_slot()
+        raise
     # Keep the task alive after the request returns, and consume detached exceptions.
     _active_calls.add(worker)
     worker.add_done_callback(_finish_call)

@@ -397,6 +397,17 @@ def _fresh_category_leaves():
     agent_categories._leaves.clear()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_mcp_rate_limiter():
+    """Never bleed per-seller MCP rate-limit buckets between tests sharing the desktop app."""
+    from anteroom.main import app
+    from anteroom.services import mcp_limits
+
+    mcp_limits.reset_app_limiter(app)
+    yield
+    mcp_limits.reset_app_limiter(app)
+
+
 def _make_test_engine(url: str):
     """Create a test engine: pooled on Postgres to avoid per-query connect + RLS check churn."""
     from sqlalchemy import create_engine
