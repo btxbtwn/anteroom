@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1644 — 2026-12-24
+
+- Added Thrift Vintage Fashion (`thriftvintagefashion.com`) to the background wholesale sourcing catalog sync and MCP sourcing tools (`supplier="thriftvintage"`).
+
 ## 0.1.1643 — 2026-12-24
 
 - Show calendar dates for backup and price-drop timestamps older than a week, fix singular/plural counts across bulk and import views, and keep previous rows visible while paging imports or switching analytics periods.
