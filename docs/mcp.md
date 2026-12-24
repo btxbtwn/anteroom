@@ -63,3 +63,11 @@ If adding a capability would push the count near or above 64, **consolidate rela
    - Always paginate list endpoints (`limit`/`offset`) and cap maximum ranges.
    - Never return buyer PII (names, addresses, emails, messages) or secrets/tokens.
    - Keep descriptions concise (≤ 400 characters, enforced by `test_mcp_http.py`): what the tool does, required params per action, and which neighboring tool to use instead.
+
+## Using the Anteroom MCP Connector (Agents)
+
+- **"The Anteroom MCP" means the hosted connector (`https://myanteroom.com/api/mcp`)**, never the Mac loopback MCP (`http://127.0.0.1:4318/api/mcp`), stdio `anteroom mcp serve`, or direct production DB access unless the seller asks for them by name.
+- Reuse an existing connection before asking for a new one (connected MCP servers → client MCP config URL `https://myanteroom.com/api/mcp` → `ANTEROOM_MCP_TOKEN`). Only if none works, ask the seller to connect via **Settings → Agents** through a private secret prompt, never in chat.
+- Tokens never leave where they are stored (never print, log, copy into files, commit, or put in issues/PRs/messages).
+- Respect seller permissions: read tools are always safe; marketplace tools work only as granted (exception 4 in `AGENTS.md`); never ask to widen permissions for unrequested tasks.
+- File an issue (after searching open `mcp` issues) for every connector bug, timeout, truncation, misleading description, or confusing setup step, including tool name, sanitized args, and response.
