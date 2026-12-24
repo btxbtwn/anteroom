@@ -1,1 +1,0 @@
-- Improved public search and AI-assistant discoverability on myanteroom.com with full homepage metadata, a dedicated `/mcp` guide for Claude/ChatGPT/Gemini integrations, and `/llms-full.txt`.

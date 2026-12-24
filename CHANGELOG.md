@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1646 — 2026-12-24
+
+- Improved public search and AI-assistant discoverability on myanteroom.com with full homepage metadata, a dedicated `/mcp` guide for Claude/ChatGPT/Gemini integrations, and `/llms-full.txt`.
+
 ## 0.1.1645 — 2026-12-24
 
 - Ant (the business assistant) can now display inline metric strips, bar charts, and clickable listing tables alongside its answers for sales comparisons, brand rankings, and inventory lookups.
