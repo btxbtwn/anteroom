@@ -24,9 +24,9 @@ from anteroom.models.conversation import utcnow
 MAX_MEMORIES = 200
 MAX_FACT_CHARS = 280
 MEMORY_FENCE = "```memory"
-# The changes block lives in the same reply. Both stay out of what the seller reads.
-_FENCES = (MEMORY_FENCE, "```changes", "```automation")
-_BLOCK = re.compile(r"```(memory|changes|automation)\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+# The changes, automation, and visuals blocks live in the same reply. All stay out of what the seller reads.
+_FENCES = (MEMORY_FENCE, "```changes", "```automation", "```visuals")
+_BLOCK = re.compile(r"```(memory|changes|automation|visuals)\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
 INSTRUCTIONS = (
     "Remembering: you keep durable facts about how this seller runs the shop. They are listed in the snapshot "
@@ -72,9 +72,9 @@ def visible_text(reply: str) -> str:
     return reply[:-hold] if hold else reply
 
 
-def peel(reply: str) -> tuple[str, str | None, str | None, str | None]:
-    """A finished reply as words, the memory block, the changes block, and the automation block."""
-    found: dict[str, str | None] = {"memory": None, "changes": None, "automation": None}
+def peel(reply: str) -> tuple[str, str | None, str | None, str | None, str | None]:
+    """A finished reply as words, memory, changes, automation, and visuals blocks."""
+    found: dict[str, str | None] = {"memory": None, "changes": None, "automation": None, "visuals": None}
 
     def take(match: re.Match[str]) -> str:
         kind = match.group(1).lower()
@@ -85,7 +85,12 @@ def peel(reply: str) -> tuple[str, str | None, str | None, str | None]:
     words = _BLOCK.sub(take, reply)
     lowered = words.lower()
     cut = len(words)
-    for fence, kind in ((MEMORY_FENCE, "memory"), ("```changes", "changes"), ("```automation", "automation")):
+    for fence, kind in (
+        (MEMORY_FENCE, "memory"),
+        ("```changes", "changes"),
+        ("```automation", "automation"),
+        ("```visuals", "visuals"),
+    ):
         at = lowered.find(fence)
         if at < 0:
             continue
@@ -94,7 +99,13 @@ def peel(reply: str) -> tuple[str, str | None, str | None, str | None]:
         cut = min(cut, at)
     if cut < len(words):
         words = words[:cut]
-    return words.rstrip(), found["memory"] or None, found["changes"] or None, found["automation"] or None
+    return (
+        words.rstrip(),
+        found["memory"] or None,
+        found["changes"] or None,
+        found["automation"] or None,
+        found["visuals"] or None,
+    )
 
 
 def section(db: Session) -> str:

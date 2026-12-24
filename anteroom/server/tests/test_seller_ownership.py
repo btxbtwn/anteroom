@@ -160,6 +160,7 @@ def test_previous_release_upgrade_preserves_records_and_constraints(engine_at_re
                                    **(CONVERSATION_SETTLEMENT_DEFAULTS if name == "conversations" else {}),
                                    **(LISTING_SCHEDULE_DEFAULTS if name == "listings" else {}),
                                    **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {}),
+                                   **({"visuals": None} if name == "assistant_messages" else {}),
                                    **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {}),
                                    **(PHOTO_UPLOAD_DEFAULTS if name == "photos" else {})) for row in rows]
 
@@ -219,6 +220,7 @@ def test_pre_alembic_database_gets_ownership_without_losing_rows(engine_at_revis
                                    **(CONVERSATION_SETTLEMENT_DEFAULTS if name == "conversations" else {}),
                                    **(LISTING_SCHEDULE_DEFAULTS if name == "listings" else {}),
                                    **(MESSAGE_NOTES_DEFAULTS if name == "messages" else {}),
+                                   **({"visuals": None} if name == "assistant_messages" else {}),
                                    **(MARKETPLACE_SALE_CONNECTION_DEFAULTS if name == "marketplace_sales" else {}),
                                    **(PHOTO_UPLOAD_DEFAULTS if name == "photos" else {})) for row in rows]
     assert schema_migrations.recorded_revision(engine) == CURRENT_REVISION

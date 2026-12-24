@@ -28,7 +28,7 @@ from anteroom.database import SessionLocal, get_db, in_worker_session
 from anteroom.models.assistant import AssistantMessage, AssistantThread
 from anteroom.routes.api_contract import PreferredName, PreferredNameInput
 from anteroom.routes.attachments import AttachmentUpload, store_uploads
-from anteroom.services import assistant_changes, assistant_memory, background_tasks, business_assistant
+from anteroom.services import assistant_changes, assistant_memory, assistant_visuals, background_tasks, business_assistant
 from anteroom.services.chat_attachments import MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, attach_to_last_user_turn
 from anteroom.services.hosted_limits import bounded_route_class
 from anteroom.services.listing_provider import get_listing_provider
@@ -202,6 +202,14 @@ def _propose(block: str, question: str) -> dict | None:
         db.close()
 
 
+def _parse_visuals(block: str) -> list[dict] | None:
+    db = SessionLocal()
+    try:
+        return assistant_visuals.parse(db, block)
+    finally:
+        db.close()
+
+
 def _prepare(question: str, attachments: list[dict] | None = None, thread_id: str | None = None):
     """Read the shop and build the prompt, on a worker thread with its own session."""
     db = SessionLocal()
@@ -240,6 +248,7 @@ async def _answer(
     changes = None
     memory_block = None
     automation_block = None
+    visuals = None
     shop = None
     error = None
     preparing = True
@@ -280,6 +289,12 @@ async def _answer(
                 note = f"\n\n{note}" if answer.strip() else note
                 answer += note
                 run.publish(sse_data(note))
+            elif kind == "visuals":
+                visuals = await asyncio.to_thread(_parse_visuals, text)
+                if visuals and not answer.strip():
+                    note = assistant_visuals.fallback_markdown(visuals) or "Here is the breakdown."
+                    answer += note
+                    run.publish(sse_data(note))
             elif kind == "error":
                 error = text
                 run.publish(sse_event("error", error))
@@ -340,7 +355,7 @@ async def _answer(
                         await asyncio.to_thread(
                             _save_answer, provider, answer, changes, memory_block, automation_block, thread_id, settle,
                             error,
-                            on_committed=on_committed, question=question,
+                            on_committed=on_committed, question=question, visuals=visuals,
                         )
                     except asyncio.CancelledError:
                         outcome = "cancelled"
@@ -382,10 +397,12 @@ def _log_answer_failure(exc: Exception) -> None:
 
 def _save_answer(
     provider, answer: str, changes: dict | None, memory_block: str | None,
-    automation_block: str | None, thread_id: str | None, settle: Callable[[Session, str | None], None] | None = None,
+    automation_block: str | None, thread_id: str | None,
+    settle: Callable[[Session, str | None], None] | None = None,
     error: str | None = None,
     on_committed: Callable[[], None] | None = None,
     question: str = "",
+    visuals: list[dict] | None = None,
 ) -> None:
     save_db = SessionLocal()
     try:
@@ -414,6 +431,7 @@ def _save_answer(
             model=getattr(provider, "listing_model", None),
             changes=changes,
             automation=automation,
+            visuals=visuals,
             thread_id=thread_id,
             on_committed=on_committed,
         )

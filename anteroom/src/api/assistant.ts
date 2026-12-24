@@ -33,9 +33,62 @@ export interface AssistantMessage {
   changes?: AssistantChanges | null;
   /** An automation this answer drafted, and whether the seller confirmed it. */
   automation?: AssistantAutomation | null;
+  /** Read-only structured visual blocks (metric strips, bar charts, listing tables). */
+  visuals?: AssistantVisualBlock[] | null;
   /** Images attached to a question. */
   attachments?: ChatAttachment[];
 }
+
+export type AssistantVisualTone = "neutral" | "positive" | "negative";
+export type AssistantVisualUnit = "currency" | "count" | "percent" | "days";
+
+export interface AssistantMetricItem {
+  label: string;
+  value: string;
+  change?: string;
+  hint?: string;
+  tone?: AssistantVisualTone;
+}
+
+export interface AssistantMetricStripVisual {
+  type: "metric_strip";
+  title?: string;
+  note?: string;
+  metrics: AssistantMetricItem[];
+}
+
+export interface AssistantBarChartItem {
+  label: string;
+  value: number;
+  detail?: string;
+  listing_id?: string;
+}
+
+export interface AssistantBarChartVisual {
+  type: "bar_chart";
+  title?: string;
+  note?: string;
+  unit: AssistantVisualUnit;
+  bars: AssistantBarChartItem[];
+}
+
+export interface AssistantListingTableRow {
+  cells: string[];
+  listing_id?: string;
+}
+
+export interface AssistantListingTableVisual {
+  type: "listing_table";
+  title?: string;
+  note?: string;
+  columns: string[];
+  rows: AssistantListingTableRow[];
+}
+
+export type AssistantVisualBlock =
+  | AssistantMetricStripVisual
+  | AssistantBarChartVisual
+  | AssistantListingTableVisual;
 
 /**
  * One value that saving a proposal would change on a listing, before and after.

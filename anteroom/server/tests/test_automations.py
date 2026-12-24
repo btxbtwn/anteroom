@@ -503,7 +503,7 @@ def test_cli_catalog_exposes_automation_commands_and_pause_needs_confirm():
 
 
 def test_assistant_block_becomes_a_task_only_after_confirm(db, client):
-    words, _memory, _changes, block = assistant_memory.peel(
+    words, _memory, _changes, block, _visuals = assistant_memory.peel(
         'I drafted it.\n```automation\n{"prompt": "' + PROMPT.replace('"', "") + '", "timezone": "America/Los_Angeles"}\n```'
     )
     assert words == "I drafted it."

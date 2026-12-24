@@ -187,6 +187,8 @@ def test_populated_previous_release_upgrade_preserves_records_and_old_foreign_ke
         row.update(LISTING_SCHEDULE_DEFAULTS)
     for row in before.get("messages", []):
         row.update(MESSAGE_NOTES_DEFAULTS)
+    for row in before.get("assistant_messages", []):
+        row.update({"visuals": None})
     for row in before.get("marketplace_sales", []):
         row.update(MARKETPLACE_SALE_CONNECTION_DEFAULTS)
     for row in before.get("photos", []):
