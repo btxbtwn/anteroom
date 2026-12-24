@@ -19,6 +19,7 @@ import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from fastapi import HTTPException
@@ -39,6 +40,7 @@ from anteroom.services import (
     inventory_labels,
     inventory_search,
     listing_editor,
+    mcp_audit,
     mcp_automation_tools,
     mcp_catalog_tools,
     mcp_favorite_tools,
@@ -465,6 +467,7 @@ def handle_rpc_payload(
     agent: str | None = None,
     agent_ref: str | None = None,
     hosted: bool = False,
+    audit_tracker: mcp_audit.AuditTracker | None = None,
 ) -> tuple[Any | None, int, dict[str, str]]:
     """Process a JSON-RPC 2.0 request object or batch.
 
@@ -494,7 +497,7 @@ def handle_rpc_payload(
                 headers,
             )
         responses: list[dict[str, Any]] = []
-        for item in payload:
+        for idx, item in enumerate(payload):
             if expired is not None and expired():
                 raise TimeoutError
             resp, negotiated = _handle_single(
@@ -507,6 +510,8 @@ def handle_rpc_payload(
                 agent=agent,
                 agent_ref=agent_ref,
                 hosted=hosted,
+                audit_tracker=audit_tracker,
+                item_index=idx,
             )
             if negotiated:
                 headers["MCP-Protocol-Version"] = negotiated
@@ -531,6 +536,8 @@ def handle_rpc_payload(
         agent=agent,
         agent_ref=agent_ref,
         hosted=hosted,
+        audit_tracker=audit_tracker,
+        item_index=0,
     )
     if negotiated:
         headers["MCP-Protocol-Version"] = negotiated
@@ -550,6 +557,8 @@ def _handle_single(
     agent: str | None = None,
     agent_ref: str | None = None,
     hosted: bool = False,
+    audit_tracker: mcp_audit.AuditTracker | None = None,
+    item_index: int = 0,
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return _rpc_error(None, -32600, "Invalid Request: jsonrpc must be '2.0'"), None
@@ -604,6 +613,7 @@ def _handle_single(
         return _rpc_result(msg_id, {"prompts": []}), None
 
     if method == "tools/call":
+        started = monotonic()
         name = params.get("name")
         arguments = params.get("arguments")
         if not isinstance(name, str) or not name:
@@ -612,15 +622,34 @@ def _handle_single(
             arguments = {}
         if not isinstance(arguments, dict):
             return _rpc_error(msg_id, -32602, "Invalid params: arguments must be an object"), None
+        tracker = audit_tracker or mcp_audit.AuditTracker(
+            mcp_audit.build_context(hosted=hosted, seller_id=None, caller_label=agent)
+        )
+        target_ids = mcp_audit.extract_target_ids(arguments)
+
+        def _audit(permission: str, outcome: str, result_data: Any = None) -> None:
+            ids = mcp_audit.extract_target_ids(arguments, result_data) if result_data is not None else target_ids
+            tracker.emit_once(
+                item_index,
+                tool=name,
+                target_ids=ids,
+                permission=permission,
+                outcome=outcome,
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+
         if name not in TOOL_PERMISSIONS:
+            _audit("denied", "tool_error")
             return _rpc_error(msg_id, -32602, f"Unknown tool: {name}"), None
         if not _tool_allowed(name, permissions):
+            _audit("denied", "tool_error")
             return _rpc_result(msg_id, _tool_error_result(_refusal(name, permissions))), None
         from anteroom.services import subscriptions
 
         try:
             subscriptions.require_feature(db, "mcp_access")
         except subscriptions.PlanLimitError as exc:
+            _audit("denied", "tool_error")
             return _rpc_result(msg_id, _tool_error_result(str(exc.detail))), None
         try:
             result_data = _dispatch_tool(
@@ -632,16 +661,29 @@ def _handle_single(
                 agent=agent,
                 agent_ref=agent_ref,
             )
+        except TimeoutError:
+            db.rollback()
+            _audit("allowed", "timeout")
+            raise
         except KeyError:
             db.rollback()
+            _audit("denied", "tool_error")
             return _rpc_error(msg_id, -32602, f"Unknown tool: {name}"), None
         except (McpToolError, ValueError, RevisionConflict) as exc:
             db.rollback()
+            _audit("allowed", "tool_error")
             return _rpc_result(msg_id, _tool_error_result(str(exc))), None
         except HTTPException as exc:
             db.rollback()
+            outcome = "rate_limited" if exc.status_code == 429 else "tool_error"
+            _audit("allowed", outcome)
             detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
             return _rpc_result(msg_id, _tool_error_result(detail)), None
+        except Exception:
+            db.rollback()
+            _audit("allowed", "tool_error")
+            raise
+        _audit("allowed", "ok", result_data)
         return _rpc_result(msg_id, _tool_success_result(result_data)), None
 
     return _rpc_error(msg_id, -32601, f"Method not found: {method}"), None

@@ -25,6 +25,7 @@ from sqlalchemy import event
 from anteroom.database import in_worker_session
 from anteroom.routes import mcp_photo_uploads
 from anteroom.services import (
+    mcp_audit,
     mcp_catalog_tools,
     mcp_feedback_tools,
     mcp_generation_tools,
@@ -105,6 +106,7 @@ def _run_mcp_call(
     payload: Any,
     *,
     is_hosted: bool,
+    seller_id: str | None = None,
     hosted_token_id: str | None,
     oauth_client_id: str | None = None,
     bearer_token: str | None,
@@ -114,6 +116,7 @@ def _run_mcp_call(
     deferred_deletes: list[str],
     expired: Callable[[], bool],
     post_auth_rate_limit: Callable[[], int | None] | None = None,
+    audit_tracker: mcp_audit.AuditTracker | None = None,
 ) -> tuple[Any | None, int, dict[str, str]]:
     if expired():
         raise TimeoutError
@@ -154,6 +157,15 @@ def _run_mcp_call(
         permissions = mcp_tokens.permissions_for(db, token_id) if token_id is not None else None
     agent = mcp_marketplace_tools.agent_label(db, token_id=token_id, oauth_client_id=oauth_client_id)
     agent_ref = mcp_marketplace_tools.agent_ref(token_id=token_id, oauth_client_id=oauth_client_id)
+    audit_context = mcp_audit.build_context(
+        hosted=is_hosted,
+        seller_id=seller_id,
+        token_id=token_id,
+        oauth_client_id=oauth_client_id,
+        caller_label=agent,
+    )
+    if audit_tracker is not None:
+        audit_tracker.set_resolved(audit_context, permissions)
     return mcp_http.handle_rpc_payload(
         db,
         payload,
@@ -166,12 +178,15 @@ def _run_mcp_call(
         agent=agent,
         agent_ref=agent_ref,
         hosted=is_hosted,
+        audit_tracker=audit_tracker,
     )
 
 
 @router.post("")
 async def mcp_post(request: Request):
     is_hosted = getattr(request.state, "seller", None) is not None or hasattr(request.app.state, "session_verifier")
+    seller_obj = getattr(request.state, "seller", None) if is_hosted else None
+    seller_id = getattr(seller_obj, "user_id", None) if seller_obj is not None else None
     hosted_token_id = getattr(request.state, "mcp_token_id", None) if is_hosted else None
     oauth_client_id = getattr(request.state, "mcp_oauth_client_id", None) if is_hosted else None
     bearer = _extract_bearer(request)
@@ -238,7 +253,16 @@ async def mcp_post(request: Request):
         mcp_reading_tools.call_timeout(payload, _MCP_RPC_TIMEOUT_SECONDS),
         mcp_sourcing_tools.call_timeout(payload, _MCP_RPC_TIMEOUT_SECONDS),
     )
-    deadline = monotonic() + call_timeout
+    call_started = monotonic()
+    audit_tracker = mcp_audit.AuditTracker(
+        mcp_audit.build_context(
+            hosted=is_hosted,
+            seller_id=seller_id,
+            token_id=hosted_token_id,
+            oauth_client_id=oauth_client_id,
+        )
+    )
+    deadline = call_started + call_timeout
     stopped = Event()
 
     def expired() -> bool:
@@ -253,6 +277,7 @@ async def mcp_post(request: Request):
                     db,
                     payload,
                     is_hosted=is_hosted,
+                    seller_id=seller_id,
                     hosted_token_id=hosted_token_id,
                     oauth_client_id=oauth_client_id,
                     bearer_token=bearer,
@@ -266,6 +291,7 @@ async def mcp_post(request: Request):
                         if defer_rate_limit_until_desktop_auth
                         else None
                     ),
+                    audit_tracker=audit_tracker,
                 )
             )
             pending = mcp_http.pending_photos(outcome[0])
@@ -370,6 +396,12 @@ async def mcp_post(request: Request):
             result, timeout=call_timeout,
         )
     except TimeoutError:
+        audit_tracker.emit_timeouts(
+            payload,
+            duration_ms=int((monotonic() - call_started) * 1000),
+            tool_allowed_fn=mcp_http._tool_allowed,
+            known_tools=mcp_http.TOOL_PERMISSIONS,
+        )
         return JSONResponse(
             {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": "MCP request timed out. Anything it had not saved by then was not saved."}},
             status_code=504,

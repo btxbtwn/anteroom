@@ -2548,3 +2548,88 @@ def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, signing
     finally:
         mcp_tokens.clear_auth_failures(engine=engine)
 
+
+def test_mcp_tool_calls_emit_structured_audit_logs_without_leaking_secrets(caplog):
+    """Allowed and permission-denied MCP tool calls emit structured audit records without secrets or listing payloads."""
+    import logging
+    from anteroom.services import mcp_audit, mcp_tokens
+
+    client = TestClient(app)
+
+    # Create a read-only PAT so we can verify auth_type='pat', caller_id, caller_label, and permission='denied'.
+    with SessionLocal() as db:
+        created = mcp_tokens.create_token(
+            db,
+            name="Audit Bot",
+            permissions={"listings": "read", "analytics": "read", "marketplaces": "none"},
+        )
+    raw_token = created["token"]
+    token_id = created["id"]
+    pat_headers = {"Authorization": f"Bearer {raw_token}"}
+
+    caplog.set_level(logging.INFO, logger=mcp_audit.AUDIT_LOGGER_NAME)
+
+    # 1. Allowed loopback write call with sensitive-looking payload fields (must NOT appear in audit log).
+    secret_note = "PRIVATE_BUYER_EMAIL_alice@example.com_DO_NOT_LOG"
+    draft, err = _call_tool(
+        client,
+        "create_draft_listing",
+        {"title": "Secret Vintage Jacket", "description": "Full listing payload text", "private_notes": secret_note},
+    )
+    assert not err, draft
+    conv_id = draft["conversation_id"]
+
+    # 2. Allowed PAT read call targeting conv_id.
+    got, err = _call_tool(client, "get_listing", {"conversation_id": conv_id}, extra_headers=pat_headers)
+    assert not err, got
+
+    # 3. Permission-denied PAT write call targeting conv_id.
+    denied, err = _call_tool(
+        client,
+        "edit_listing",
+        {"conversation_id": conv_id, "fields": {"title": "Blocked edit"}},
+        extra_headers=pat_headers,
+    )
+    assert err
+
+    audit_records = [
+        json.loads(rec.getMessage())
+        for rec in caplog.records
+        if rec.name == mcp_audit.AUDIT_LOGGER_NAME
+    ]
+    assert len(audit_records) == 3
+
+    create_rec, read_rec, denied_rec = audit_records
+
+    assert create_rec["event"] == "mcp.tool_call"
+    assert create_rec["auth_type"] == "loopback"
+    assert create_rec["seller_id"] == "local"
+    assert create_rec["tool"] == "create_draft_listing"
+    assert create_rec["permission"] == "allowed"
+    assert create_rec["outcome"] == "ok"
+    assert conv_id in create_rec["target_ids"]
+    assert isinstance(create_rec["duration_ms"], int) and create_rec["duration_ms"] >= 0
+
+    assert read_rec["auth_type"] == "pat"
+    assert read_rec["caller_id"] == token_id
+    assert read_rec["caller_label"] == "mcp:Audit Bot"
+    assert read_rec["tool"] == "get_listing"
+    assert read_rec["target_ids"] == [conv_id]
+    assert read_rec["permission"] == "allowed"
+    assert read_rec["outcome"] == "ok"
+
+    assert denied_rec["auth_type"] == "pat"
+    assert denied_rec["caller_id"] == token_id
+    assert denied_rec["caller_label"] == "mcp:Audit Bot"
+    assert denied_rec["tool"] == "edit_listing"
+    assert denied_rec["target_ids"] == [conv_id]
+    assert denied_rec["permission"] == "denied"
+    assert denied_rec["outcome"] == "tool_error"
+
+    # Verify zero leakage of bearer tokens, private notes, or listing payloads across all audit logs.
+    combined = "\n".join(rec.getMessage() for rec in caplog.records if rec.name == mcp_audit.AUDIT_LOGGER_NAME)
+    assert raw_token not in combined
+    assert secret_note not in combined
+    assert "Full listing payload text" not in combined
+    assert "Secret Vintage Jacket" not in combined
+
