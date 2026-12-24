@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Scan the commits named by Git, independently of the current checkout.
+set -euo pipefail
+
+# Hooks inherit repository-local Git variables. Nested fixtures must discover
+# their own repository, especially in linked worktrees with an absolute GIT_DIR.
+local_vars="$(git rev-parse --local-env-vars)"
+while IFS= read -r variable; do
+  unset "$variable"
+done <<< "$local_vars"
+
+reject() {
+  echo "Anteroom pre-push: $*" >&2
+  exit 1
+}
+
+while read -r _ oid target old; do
+  [[ "$target" != refs/heads/main ]] || reject "Use a pull request for main."
+  [[ "$oid" =~ ^0+$ ]] && continue
+
+  command -v gitleaks >/dev/null || reject "Install gitleaks to scan outgoing commits."
+  tip=$(git rev-parse --verify "$oid^{commit}") || reject "Cannot scan $target as a commit."
+  if [[ "$old" =~ ^0+$ ]]; then
+    base=$(git merge-base "$tip" refs/remotes/origin/main) || reject "Fetch origin/main before checking."
+  else
+    base=$(git rev-parse --verify "$old^{commit}") || reject "Fetch $target before pushing."
+  fi
+  # Include merge resolutions and commits that added then removed a secret.
+  gitleaks git . --log-opts="-m $base..$tip" --redact --no-banner </dev/null ||
+    reject "Secret scan failed for $target."
+done

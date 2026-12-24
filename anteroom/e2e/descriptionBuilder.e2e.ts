@@ -8,6 +8,8 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function openListingFormulas(page: Page, phone: boolean, { expectBuilder = false } = {}) {
+  // Leave the previous document before re-opening the same URL in WebKit.
+  if (expectBuilder) await page.goto("about:blank");
   await page.goto("/");
   if (phone) await page.getByRole("button", { name: "Open navigation" }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -31,6 +33,10 @@ async function activeOrder(formulas: Locator): Promise<string[]> {
     .locator('[data-slot="description-active-block"]')
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-block-id") || ""));
 }
+
+// dnd-kit suppresses clicks for 50 ms after mouseup. Give a new button
+// press its own down/up interval so the sensor can't swallow the click.
+const afterDrop = { delay: 75 };
 
 async function mouseDrag(page: Page, from: Locator, to: Locator, targetYFraction = 0.25) {
   await from.scrollIntoViewIfNeeded();
@@ -174,7 +180,7 @@ test("description maker supports dragging, dropping, reordering, and saving attr
     expect(previewText).not.toContain("Flaws:");
 
     // Persist and verify after full reload.
-    await formulas.getByRole("button", { name: "Save description formula" }).click();
+    await formulas.getByRole("button", { name: "Save description formula" }).click(afterDrop);
     await expect(formulas.getByRole("button", { name: "Save description formula" })).toBeDisabled({
       timeout: 15_000,
     });
@@ -200,18 +206,25 @@ test("description maker supports dragging, dropping, reordering, and saving attr
     }
 
     // Reset restores the built-in default order while staying opted in.
-    await reloadedFormulas.getByRole("button", { name: "Reset to default" }).click();
-    await expect.poll(() => activeOrder(reloadedFormulas)).toEqual([
-      "vibe",
-      "flaws",
-      "measurements",
+    const reset = reloadedFormulas.getByRole("button", { name: "Reset to default" });
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) =>
+        response.url().endsWith("/api/settings/formulas") && response.request().method() === "PUT",
+      ),
+      reset.click(afterDrop),
     ]);
+    expect(saved.ok()).toBe(true);
+    await expect(reset).toBeDisabled();
+    const defaults = ["vibe", "flaws", "measurements"];
+    await expect.poll(() => activeOrder(reloadedFormulas)).toEqual(defaults);
+    const resetFormulas = await openListingFormulas(page, phone, { expectBuilder: true });
+    await expect.poll(() => activeOrder(resetFormulas)).toEqual(defaults);
 
     // Opting back out hides the custom builder and persists across reload.
-    const reloadedToggle = reloadedFormulas.getByRole("switch", { name: "Use custom description formula" });
+    const reloadedToggle = resetFormulas.getByRole("switch", { name: "Use custom description formula" });
     await reloadedToggle.click();
     await expect(reloadedToggle).toHaveAttribute("aria-checked", "false");
-    await expect(reloadedFormulas.locator('[data-slot="description-active-zone"]')).toHaveCount(0);
+    await expect(resetFormulas.locator('[data-slot="description-active-zone"]')).toHaveCount(0);
   } finally {
     await request.put("/api/settings/formulas", {
       data: {

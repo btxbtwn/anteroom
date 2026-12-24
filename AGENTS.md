@@ -1,8 +1,8 @@
 # Repository Guidelines
 
-## Repository Overview
+Run `./scripts/setup-agent-tools.sh --pre-push` first in each trusted clone. Follow [CONTRIBUTING.md](CONTRIBUTING.md) for isolated tasks, verification and independent review.
 
-Monorepo combining the `list-this` / `measure-this` skills, the Bridge Chrome extension (`anteroom-extension/`), the Cloudflare webhook relay (`webhook-relay/`), Anteroom (`anteroom/`), and the SwiftUI iPhone app (`anteroom-ios/`).
+## Repository Overview
 
 **Merging is a release.** A merge to `main` runs **Version** (one patch bump per merged PR with a `changelog.d/` note), the macOS release build, and `deploy-hosted.yml` (`alembic upgrade head` on production Postgres + Fly.io deploy). The hosted deploy skips rollout only while an open issue carries `production-hold` ([docs/ci.md](docs/ci.md)); an agent opens a hold only for a deploy it saw fail or a production incident, states why, and never closes one it did not open.
 
@@ -59,7 +59,7 @@ Before changing hosted capacity, connections, workers, storage, or deployment, f
 
 ## Verification
 
-- **Local CI mirror:** `./check.sh` (`--fast` skips Postgres & browser tests; `--all` runs every component). Keep `check.sh` and CI on the shared selector; preserve backend tests that inspect frontend, extension, and skill sources.
+- **Local CI mirror:** Run `./check.sh --fast` before handoff (skips Postgres and browser tests), `./check.sh` before a PR, or `--all` for every component. Report failures and skips. Keep the shared CI selector and backend tests that inspect frontend, extension, and skill sources.
 - **Formal edge-case checks (automatic on high-stakes logic):** When changing pure decision or state-transition logic in publishing/delisting gates, pricing/auto-relist math, scheduling/cadence, or P&L calculations, run a `code-proof` **Breeze** (`wp`) check automatically before opening the PR (skip for UI, CSS, selectors, or plain CRUD changes). Install or update the toolchain and skill on any maintainer machine with `./scripts/setup-agent-tools.sh`. Keep `.code-proof/` untracked and turn any confirmed counterexample into a normal regression test.
 - **Evals & hillclimbing AI features:** Use [docs/evals.md](docs/evals.md) and `scripts/eval_hillclimb.py` (`split` / `ingest` / `audit` / `evaluate`) for generation, skill, or model changes. Get human sign-off on inputs and grading, split train/test randomly (never by baseline score), and keep a change only when held-out test improves beyond the noise floor without regressing guardrails; revert overfitting. Keep `.hillclimb/` untracked.
 - **Changelog & versions:** Never bump `anteroom/VERSION` or edit `CHANGELOG.md` in a PR. Any PR touching `anteroom/` must add `changelog.d/<branch-slug>.md` with seller-facing `- ` bullets (`<slug>.minor.md` / `.major.md` only when asked; checked by `anteroom/scripts/check-changelog.py --base origin/main`).

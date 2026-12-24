@@ -2,17 +2,54 @@
 # Install or update repo-backed local agent tooling so every maintainer gets
 # the same verification capabilities from main.
 #
-# Usage: ./scripts/setup-agent-tools.sh [--force]
+# Usage: ./scripts/setup-agent-tools.sh [--force | --pre-push]
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Keep installation clone-local even when a global hooksPath is configured.
+if [[ "$#" == 1 && "$1" == --pre-push ]]; then
+  cd "$REPO_ROOT"
+  configured="$(git config --path --get core.hooksPath || true)"
+  if [[ -n "$configured" && "$configured" != /* ]]; then
+    echo "Relative core.hooksPath must stay worktree-specific. Leaving hooks unchanged." >&2
+    exit 1
+  fi
+  current="$(git rev-parse --path-format=absolute --git-path hooks)"
+  dest="$(git rev-parse --path-format=absolute --git-common-dir)/anteroom-hooks"
+  if [[ "$current" == "$dest" ]]; then
+    if [[ ! -f "$dest/pre-push" || -L "$dest/pre-push" || ! -f "$dest/.installed" ]] ||
+       [[ "$(git hash-object --no-filters "$dest/pre-push")" != "$(cat "$dest/.installed")" ]]; then
+      echo "Installed pre-push hook changed. Leaving hooks unchanged." >&2
+      exit 1
+    fi
+    if [[ -x "$dest/pre-push" ]] && cmp -s "$REPO_ROOT/scripts/pre-push" "$dest/pre-push"; then
+      exit 0
+    fi
+  else
+    if [[ -e "$current/pre-push" || -L "$current/pre-push" || -e "$dest" ]]; then
+      echo "Existing pre-push hook or anteroom-hooks directory. Leaving hooks unchanged." >&2
+      exit 1
+    fi
+    mkdir "$dest"
+    for hook in "$current"/*; do
+      [[ -f "$hook" && -x "$hook" && "$hook" != *.sample ]] || continue
+      ln -s "$hook" "$dest/"
+    done
+  fi
+  install -m 755 "$REPO_ROOT/scripts/pre-push" "$dest/pre-push"
+  git hash-object --no-filters "$dest/pre-push" > "$dest/.installed"
+  git config --local core.hooksPath "$dest"
+  echo "Installed Anteroom pre-push in $dest"
+  exit 0
+fi
 
 FORCE=0
 for arg in "$@"; do
   case "$arg" in
     --force) FORCE=1 ;;
     -h|--help)
-      echo "Usage: $0 [--force]"
+      echo "Usage: $0 [--force | --pre-push]"
       exit 0
       ;;
     *)
@@ -21,6 +58,8 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+"$REPO_ROOT/scripts/setup-agent-tools.sh" --pre-push
 
 CODE_PROOF_REPO="https://github.com/facebookresearch/code-proof.git"
 CODE_PROOF_REF="9cbd5975b9fc52908368241c27036e5a1c44b74c"
