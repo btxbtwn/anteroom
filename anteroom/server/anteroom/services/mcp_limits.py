@@ -209,7 +209,11 @@ def limiter_for(request: Request) -> McpRateLimiter:
 
 
 def reset_app_limiter(app: Any) -> None:
-    """Reset any ``McpRateLimiter`` attached to ``app.state`` (for test isolation)."""
-    limiter = getattr(getattr(app, "state", None), "mcp_limiter", None)
+    """Clear any ``McpRateLimiter`` attached to ``app.state`` so tests start with default limits."""
+    state = getattr(app, "state", None)
+    if state is None:
+        return
+    limiter = getattr(state, "mcp_limiter", None)
     if limiter is not None:
         limiter.reset()
+        state.mcp_limiter = None

@@ -2332,7 +2332,7 @@ def test_mcp_edit_updates_already_locked_marketplace_fields():
     assert {"ebay_specifics.description", "mercari_specifics.nativeSizeId", "ebay_specifics.style"} <= seller_fields
 
 
-def test_mcp_rate_limits_general_and_tool_sublimits_and_seller_isolation():
+def test_mcp_rate_limits_general_and_tool_sublimits_and_seller_isolation(monkeypatch):
     """Exceeding general or expensive-tool rate limits returns 429 + Retry-After + no-store per seller."""
     from fastapi import FastAPI
     from anteroom.routes import mcp as mcp_route
@@ -2410,7 +2410,12 @@ def test_mcp_rate_limits_general_and_tool_sublimits_and_seller_isolation():
 
     # Invalid desktop bearer tokens fail with 401 BEFORE charging the local seller's rate-limit bucket.
     desktop_client = TestClient(app)
-    app.state.mcp_limiter = McpRateLimiter(rpc_burst=2, rpc_per_second=0.1, max_in_flight=2, clock=lambda: now[0])
+    monkeypatch.setattr(
+        app.state,
+        "mcp_limiter",
+        McpRateLimiter(rpc_burst=2, rpc_per_second=0.1, max_in_flight=2, clock=lambda: now[0]),
+        raising=False,
+    )
     bad_auth = {"Authorization": "Bearer arm_" + "z" * 40}
     for _ in range(3):
         assert _rpc(desktop_client, "ping", extra_headers=bad_auth).status_code == 401
