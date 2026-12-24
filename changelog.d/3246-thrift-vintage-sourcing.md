@@ -1,0 +1,1 @@
+- Added Thrift Vintage Fashion (`thriftvintagefashion.com`) to the background wholesale sourcing catalog sync and MCP sourcing tools (`supplier="thriftvintage"`).

@@ -1,4 +1,4 @@
-"""Background wholesale sourcing catalog sync (PaperCrane Wholesale & Raghouse).
+"""Background wholesale sourcing catalog sync (PaperCrane Wholesale, Raghouse & Thrift Vintage Fashion).
 
 Fetches public active lot metadata over plain ``httpx`` in the background worker
 (never on web request paths and never using a headless browser), computes
@@ -27,22 +27,31 @@ logger = logging.getLogger(__name__)
 
 SUPPLIER_PAPERCRANE = "papercrane"
 SUPPLIER_RAGHOUSE = "raghouse"
-KNOWN_SUPPLIERS = (SUPPLIER_PAPERCRANE, SUPPLIER_RAGHOUSE)
-FIXED_PRICE_SUPPLIERS = frozenset({SUPPLIER_RAGHOUSE})
+SUPPLIER_THRIFT_VINTAGE = "thriftvintage"
+KNOWN_SUPPLIERS = (SUPPLIER_PAPERCRANE, SUPPLIER_RAGHOUSE, SUPPLIER_THRIFT_VINTAGE)
+FIXED_PRICE_SUPPLIERS = frozenset({SUPPLIER_RAGHOUSE, SUPPLIER_THRIFT_VINTAGE})
 PAPERCRANE_URL = "https://papercranewholesale.com/"
 RAGHOUSE_BASE_URL = "https://raghouse.com"
 RAGHOUSE_COLLECTION_URL = (
     "https://raghouse.com/collections/all?filter.v.availability=1&sort_by=created-descending&page={page}"
 )
+THRIFT_VINTAGE_BASE_URL = "https://thriftvintagefashion.com"
+THRIFT_VINTAGE_PRODUCTS_URL = "https://thriftvintagefashion.com/products.json?limit=250&page={page}"
+THRIFT_VINTAGE_PAGE_SIZE = 250
 SYNC_INTERVAL_SECONDS = 20 * 60
 STARTUP_DELAY_SECONDS = 45
 FETCH_TIMEOUT_SECONDS = 25.0
 CARD_FEE_RATE = 0.03
 RAGHOUSE_CARD_FEE_RATE = 0.0
+THRIFT_VINTAGE_CARD_FEE_RATE = 0.0
 RAGHOUSE_PAGE_DELAY_SECONDS = 1.5
 RAGHOUSE_MAX_PAGES = 100
 RAGHOUSE_RETRY_ATTEMPTS = 2
 RAGHOUSE_SWEEP_TIMEOUT_SECONDS = 300.0
+THRIFT_VINTAGE_PAGE_DELAY_SECONDS = 0.5
+THRIFT_VINTAGE_MAX_PAGES = 10
+THRIFT_VINTAGE_RETRY_ATTEMPTS = 2
+THRIFT_VINTAGE_SWEEP_TIMEOUT_SECONDS = 90.0
 _USER_AGENT = "AnteroomSourcingBot/1.0 (+https://myanteroom.com)"
 _LISTING_START_RE = re.compile(
     r'\{\s*"id"\s*:\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"\s*,\s*"title"\s*:'
@@ -55,11 +64,21 @@ _RAGHOUSE_META_RE = re.compile(r"var\s+meta\s*=\s*(\{.*?\});", re.DOTALL)
 _RAGHOUSE_PAGE_RE = re.compile(r"[?&]page=(\d+)")
 _RAGHOUSE_QTY_RE = re.compile(r"\b(\d{1,4})\s*(?:pcs?|pieces?|pairs?)\b", re.IGNORECASE)
 _RAGHOUSE_SKU_RE = re.compile(r"^(\d{1,3})-(\d{6})-\d+$")
+_LBS_RE = re.compile(r"\b(\d{1,3})\s*(?:lbs?|pounds?)\b", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+_GRADE_A_RE = re.compile(r"\b(?:grade\s*a|a\s*grade)\b", re.IGNORECASE)
+_GRADE_B_RE = re.compile(r"\b(?:b\s*/\s*c\s*grade|grade\s*b|b\s*grade)\b", re.IGNORECASE)
+_GRADE_C_RE = re.compile(r"\b(?:grade\s*c|c\s*grade|recycle)\b", re.IGNORECASE)
+_QTY_RANGE_RE = re.compile(r"\b(\d{1,4})\s*([-–/])\s*(\d{1,4})\s*(?:pcs?|pieces?|pairs?)\b", re.IGNORECASE)
+_QTY_OPTION_NAME_RE = re.compile(r"\b(?:qty|quantity|pieces?|pcs?|count|pack)\b", re.IGNORECASE)
+_PURE_INT_RE = re.compile(r"^\d{1,4}$")
+_GRAMS_PER_OZ = 28.349523125
 
 
 def supplier_card_fee_rate(supplier: str) -> float:
     """Return the buyer payment card surcharge rate for ``supplier``."""
-    return RAGHOUSE_CARD_FEE_RATE if supplier == SUPPLIER_RAGHOUSE else CARD_FEE_RATE
+    return 0.0 if supplier in FIXED_PRICE_SUPPLIERS else CARD_FEE_RATE
 
 
 def estimate_shipping_cents(
@@ -371,6 +390,208 @@ def parse_raghouse_page_html(html: str) -> tuple[list[dict[str, Any]], int, int,
     return lots, max_page, raw_count, False
 
 
+def _strip_html(raw: str | None, *, max_len: int = 2000) -> str:
+    text = html_lib.unescape(_HTML_TAG_RE.sub(" ", raw or ""))
+    return _WHITESPACE_RE.sub(" ", text).strip()[:max_len]
+
+
+def _infer_grade_from_text(text: str) -> str:
+    if _GRADE_B_RE.search(text):
+        return "b"
+    if _GRADE_C_RE.search(text):
+        return "c"
+    if _GRADE_A_RE.search(text):
+        return "a"
+    return ""
+
+
+def _infer_thriftvintage_grade(variant_title: str, title: str, tags: list[str]) -> str:
+    if variant_title and variant_title.lower() != "default title":
+        variant_grade = _infer_grade_from_text(variant_title)
+        if variant_grade:
+            return variant_grade
+    return _infer_grade_from_text(" ".join([title, *tags]))
+
+
+def _parse_thriftvintage_text_qty(text: str) -> int | None:
+    range_match = _QTY_RANGE_RE.search(text or "")
+    if range_match:
+        low, sep, high = int(range_match.group(1)), range_match.group(2), int(range_match.group(3))
+        if sep == "/":
+            return None
+        qty = min(low, high)
+        return qty if qty > 0 else None
+    return _parse_raghouse_qty(text)
+
+
+def _parse_thriftvintage_qty(product: dict[str, Any], variant: dict[str, Any], title: str, description: str) -> int | None:
+    variant_title = str(variant.get("title") or "").strip()
+    if variant_title and variant_title.lower() != "default title":
+        direct = _parse_thriftvintage_text_qty(variant_title)
+        if direct:
+            return direct
+        if _PURE_INT_RE.match(variant_title) and _RAGHOUSE_QTY_RE.search(title):
+            qty = int(variant_title)
+            if qty > 0:
+                return qty
+    raw_options = product.get("options")
+    if isinstance(raw_options, list):
+        for idx, opt in enumerate(raw_options[:3], start=1):
+            if not isinstance(opt, dict):
+                continue
+            opt_name = str(opt.get("name") or "")
+            if not _QTY_OPTION_NAME_RE.search(opt_name):
+                continue
+            opt_val = str(variant.get(f"option{idx}") or "").strip()
+            if _PURE_INT_RE.match(opt_val):
+                qty = int(opt_val)
+                if qty > 0:
+                    return qty
+            parsed_opt = _parse_thriftvintage_text_qty(opt_val)
+            if parsed_opt:
+                return parsed_opt
+    return _parse_thriftvintage_text_qty(title) or _parse_thriftvintage_text_qty(description)
+
+
+def _infer_thriftvintage_department(title: str, product_type: str, tags: list[str]) -> str:
+    haystack = " ".join([title, product_type, *tags]).lower()
+    if re.search(r"\bunisex\b", haystack):
+        return "Unisex"
+    has_women = bool(re.search(r"\b(?:women|womens|women's|ladies)\b", haystack))
+    has_men = bool(re.search(r"\b(?:men|mens|men's)\b", haystack))
+    if has_women and has_men:
+        return "Unisex"
+    if has_women:
+        return "Women"
+    if has_men:
+        return "Men"
+    if re.search(r"\b(?:kids?|youth|children)\b", haystack):
+        return "Kids"
+    return ""
+
+
+def _select_thriftvintage_variant(variants: list[Any]) -> tuple[dict[str, Any], int] | None:
+    best: tuple[int, dict[str, Any]] | None = None
+    for variant in variants:
+        if not isinstance(variant, dict) or variant.get("available") is not True:
+            continue
+        try:
+            price_cents = round(float(variant.get("price") or 0) * 100)
+        except (TypeError, ValueError):
+            continue
+        if price_cents <= 0:
+            continue
+        if best is None or price_cents < best[0]:
+            best = (price_cents, variant)
+    if best is None:
+        return None
+    return best[1], best[0]
+
+
+def _parse_thriftvintage_weight_oz(variant: dict[str, Any], title: str) -> int | None:
+    raw_grams = variant.get("grams")
+    if isinstance(raw_grams, (int, float)) and raw_grams > 0:
+        oz = round(float(raw_grams) / _GRAMS_PER_OZ)
+        if 1 <= oz <= 200 * 16:
+            return oz
+    variant_title = str(variant.get("title") or "").strip()
+    candidates = [variant_title, title] if variant_title and variant_title.lower() != "default title" else [title]
+    for candidate in candidates:
+        match = _LBS_RE.search(candidate)
+        if match:
+            lbs = int(match.group(1))
+            if 1 <= lbs <= 200:
+                return lbs * 16
+    return None
+
+
+def parse_thriftvintage_products(products: list[Any]) -> list[dict[str, Any]]:
+    """Extract active in-stock Thrift Vintage Fashion lots from Shopify ``products.json``."""
+    lots: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for product in products:
+        if not isinstance(product, dict):
+            continue
+        external_id = str(product.get("id") or "").strip()
+        if not external_id or external_id in seen_ids:
+            continue
+        seen_ids.add(external_id)
+
+        raw_variants = product.get("variants")
+        if not isinstance(raw_variants, list):
+            continue
+        selected = _select_thriftvintage_variant(raw_variants)
+        if selected is None:
+            continue
+        variant, price_cents = selected
+
+        title = str(product.get("title") or "").strip()
+        variant_title = str(variant.get("title") or "").strip()
+        description = _strip_html(str(product.get("body_html") or ""))
+
+        qty = _parse_thriftvintage_qty(product, variant, title, description)
+        if qty is None or qty <= 0:
+            continue
+
+        weight_oz = _parse_thriftvintage_weight_oz(variant, title)
+        box_count = max(1, (weight_oz // (30 * 16)) + 1) if weight_oz and weight_oz > 30 * 16 else 1
+        est_landed, est_ship = estimate_landed_cents(
+            price_cents,
+            weight_oz,
+            box_count,
+            None,
+            card_fee_rate=THRIFT_VINTAGE_CARD_FEE_RATE,
+        )
+        est_landed_per_pc = round(est_landed / qty)
+
+        raw_tags = product.get("tags")
+        tags = [str(t).strip() for t in raw_tags if isinstance(t, str) and t.strip()] if isinstance(raw_tags, list) else []
+        product_type = str(product.get("product_type") or "").strip()
+        slug = str(product.get("handle") or external_id).strip().lstrip("/")[:255]
+        raw_images = product.get("images")
+        images: list[str] = []
+        if isinstance(raw_images, list):
+            for img in raw_images:
+                if not isinstance(img, dict):
+                    continue
+                normalized = _normalize_raghouse_image(img.get("src"))
+                if normalized and normalized not in images:
+                    images.append(normalized)
+                if len(images) >= 20:
+                    break
+
+        posted_at = str(product.get("published_at") or product.get("created_at") or "").strip()[:64] or None
+        lots.append({
+            "supplier": SUPPLIER_THRIFT_VINTAGE,
+            "external_id": external_id[:80],
+            "slug": slug,
+            "url": f"{THRIFT_VINTAGE_BASE_URL}/products/{slug}"[:500],
+            "title": title[:300],
+            "status": "active",
+            "category": product_type[:80],
+            "department": _infer_thriftvintage_department(title, product_type, tags)[:80],
+            "grade": _infer_thriftvintage_grade(variant_title, title, tags)[:16],
+            "seller_handle": str(product.get("vendor") or "Thrift Vintage Fashion").strip()[:120],
+            "seller_state": "",
+            "size_range": "",
+            "price_cents": price_cents,
+            "qty": qty,
+            "weight_oz": weight_oz,
+            "box_count": box_count,
+            "est_shipping_cents": est_ship,
+            "est_landed_cents": est_landed,
+            "est_landed_per_pc_cents": est_landed_per_pc,
+            "saves_count": 0,
+            "posted_at": posted_at,
+            "description": description,
+            "images_json": images,
+            "videos_json": [],
+        })
+
+    return lots
+
+
 def upsert_catalog_lots(
     db: Session,
     supplier: str,
@@ -563,12 +784,109 @@ async def sync_raghouse(
     )
 
 
+async def _fetch_thriftvintage_page(
+    client: httpx.AsyncClient,
+    page: int,
+    *,
+    timeout: float = FETCH_TIMEOUT_SECONDS,
+) -> list[Any]:
+    """Fetch one Thrift Vintage Fashion Shopify products.json page with bounded 429 retry."""
+    url = THRIFT_VINTAGE_PRODUCTS_URL.format(page=page)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    for attempt in range(THRIFT_VINTAGE_RETRY_ATTEMPTS + 1):
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError(f"Thrift Vintage Fashion page {page} exceeded {timeout:.1f}s deadline")
+        response = await asyncio.wait_for(client.get(url), timeout=remaining)
+        if response.status_code == 429 and attempt < THRIFT_VINTAGE_RETRY_ATTEMPTS:
+            raw_retry = response.headers.get("Retry-After", "")
+            try:
+                delay = float(raw_retry)
+            except ValueError:
+                delay = 4.0 * (attempt + 1)
+            delay = min(max(delay, 2.0), 15.0)
+            if deadline - loop.time() <= delay:
+                raise TimeoutError(f"Thrift Vintage Fashion page {page} exceeded {timeout:.1f}s deadline on 429 retry")
+            await asyncio.sleep(delay)
+            continue
+        response.raise_for_status()
+        payload = response.json()
+        products = payload.get("products") if isinstance(payload, dict) else None
+        if not isinstance(products, list):
+            raise ValueError(f"Thrift Vintage Fashion page {page} returned unexpected JSON shape")
+        return products
+    raise httpx.HTTPError(f"Thrift Vintage Fashion page {page} exceeded retry budget")
+
+
+async def sync_thriftvintage(
+    engine: Engine,
+    *,
+    page_delay: float = THRIFT_VINTAGE_PAGE_DELAY_SECONDS,
+    max_pages: int = THRIFT_VINTAGE_MAX_PAGES,
+    sweep_timeout: float = THRIFT_VINTAGE_SWEEP_TIMEOUT_SECONDS,
+) -> dict[str, int]:
+    """Sweep Thrift Vintage Fashion's public Shopify catalog outside any DB session, then upsert."""
+    deduped: dict[str, dict[str, Any]] = {}
+    complete = True
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + sweep_timeout
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(FETCH_TIMEOUT_SECONDS),
+        follow_redirects=True,
+        headers={"User-Agent": _USER_AGENT},
+    ) as client:
+        for page in range(1, max_pages + 1):
+            remaining = deadline - loop.time()
+            if remaining <= 1.0:
+                logger.warning("Thrift Vintage sweep reached %.0fs deadline at page %d", sweep_timeout, page)
+                complete = False
+                break
+            try:
+                products = await _fetch_thriftvintage_page(
+                    client, page, timeout=min(FETCH_TIMEOUT_SECONDS, remaining)
+                )
+            except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+                logger.warning("Thrift Vintage sweep stopped at page %d: %s", page, exc)
+                if page == 1:
+                    return {"active": 0, "new": 0, "updated": 0, "marked_inactive": 0}
+                complete = False
+                break
+
+            if not products:
+                break
+
+            for lot in parse_thriftvintage_products(products):
+                deduped[lot["external_id"]] = lot
+
+            if page == max_pages:
+                complete = False
+                break
+
+            if page_delay > 0:
+                await asyncio.sleep(page_delay)
+
+    lots = list(deduped.values())
+    if not lots:
+        logger.warning("Thrift Vintage sync parsed 0 active lots; keeping existing catalog")
+        return {"active": 0, "new": 0, "updated": 0, "marked_inactive": 0}
+    return await asyncio.to_thread(
+        _save_lots,
+        engine,
+        SUPPLIER_THRIFT_VINTAGE,
+        lots,
+        mark_missing_inactive=complete,
+    )
+
+
 async def serve(engine: Engine) -> None:
     """Periodic worker loop that refreshes the shared wholesale sourcing catalog."""
     await asyncio.sleep(STARTUP_DELAY_SECONDS)
     sync_jobs = (
         ("PaperCrane", sync_papercrane),
         ("Raghouse", sync_raghouse),
+        ("Thrift Vintage Fashion", sync_thriftvintage),
     )
     while True:
         for label, sync_fn in sync_jobs:
