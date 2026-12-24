@@ -1,1 +1,0 @@
-- Add per-seller token-bucket rate limits (general RPC + tighter sub-limits for photo, draft-creation, vision, and marketplace tools) and per-seller in-flight concurrency caps on `POST /api/mcp`.

@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1647 — 2026-12-24
+
+- Add per-seller token-bucket rate limits (general RPC + tighter sub-limits for photo, draft-creation, vision, and marketplace tools) and per-seller in-flight concurrency caps on `POST /api/mcp`.
+
 ## 0.1.1646 — 2026-12-24
 
 - Improved public search and AI-assistant discoverability on myanteroom.com with full homepage metadata, a dedicated `/mcp` guide for Claude/ChatGPT/Gemini integrations, and `/llms-full.txt`.
