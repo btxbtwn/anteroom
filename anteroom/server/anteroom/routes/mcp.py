@@ -106,7 +106,6 @@ def _run_mcp_call(
     *,
     is_hosted: bool,
     hosted_token_id: str | None,
-    desktop_token_id: str | None = None,
     oauth_client_id: str | None = None,
     bearer_token: str | None,
     client_key: str,
@@ -114,6 +113,7 @@ def _run_mcp_call(
     protocol_version: str | None,
     deferred_deletes: list[str],
     expired: Callable[[], bool],
+    post_auth_rate_limit: Callable[[], int | None] | None = None,
 ) -> tuple[Any | None, int, dict[str, str]]:
     if expired():
         raise TimeoutError
@@ -128,9 +128,17 @@ def _run_mcp_call(
     # A commit flushes after before_commit, and a flush can wait on a locked
     # database. Check again once the writes are flushed, just before COMMIT.
     event.listen(db, "after_flush", lambda session, _context: refuse_late_commit(session))
-    token_id = hosted_token_id if is_hosted else desktop_token_id
-    if not is_hosted and bearer_token is not None and token_id is None:
+    token_id = hosted_token_id
+    if not is_hosted and bearer_token is not None:
         token_id = _authenticate_desktop_bearer(db, bearer_token, client_key)
+        if post_auth_rate_limit is not None:
+            retry_after = post_auth_rate_limit()
+            if retry_after is not None:
+                raise HTTPException(
+                    429,
+                    "Too many MCP requests in a short time. Try again shortly.",
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+                )
     # Read fresh on every request, so a change in Settings applies to the next call.
     # A seller session, or loopback on the Mac without a token, reaches every tool.
     if oauth_client_id is not None:
@@ -183,14 +191,6 @@ async def mcp_post(request: Request):
             headers={"Retry-After": "60", "Cache-Control": "no-store"},
         )
 
-    desktop_token_id: str | None = None
-    if not is_hosted and bearer is not None:
-        # Authenticate supplied desktop tokens before charging the seller rate-limit bucket
-        # so unauthenticated/invalid tokens cannot drain the local seller's allowance.
-        desktop_token_id = await in_worker_session(
-            lambda db: _authenticate_desktop_bearer(db, bearer, client_key)
-        )
-
     if not _is_json_content_type(request.headers.get("content-type")):
         return JSONResponse(
             {"detail": "Content-Type must be application/json."},
@@ -214,13 +214,15 @@ async def mcp_post(request: Request):
 
     limiter = mcp_limits.limiter_for(request)
     seller_key = mcp_limits.seller_key_for(request, is_hosted=is_hosted)
-    retry_after = limiter.check_rate_limits(seller_key, payload)
-    if retry_after is not None:
-        return JSONResponse(
-            {"detail": "Too many MCP requests in a short time. Try again shortly."},
-            status_code=429,
-            headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
-        )
+    defer_rate_limit_until_desktop_auth = not is_hosted and bearer is not None
+    if not defer_rate_limit_until_desktop_auth:
+        retry_after = limiter.check_rate_limits(seller_key, payload)
+        if retry_after is not None:
+            return JSONResponse(
+                {"detail": "Too many MCP requests in a short time. Try again shortly."},
+                status_code=429,
+                headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
+            )
 
     session_id = request.headers.get("mcp-session-id")
     protocol_version = request.headers.get("mcp-protocol-version")
@@ -252,7 +254,6 @@ async def mcp_post(request: Request):
                     payload,
                     is_hosted=is_hosted,
                     hosted_token_id=hosted_token_id,
-                    desktop_token_id=desktop_token_id,
                     oauth_client_id=oauth_client_id,
                     bearer_token=bearer,
                     client_key=client_key,
@@ -260,6 +261,11 @@ async def mcp_post(request: Request):
                     protocol_version=protocol_version,
                     deferred_deletes=deferred_deletes,
                     expired=expired,
+                    post_auth_rate_limit=(
+                        (lambda: limiter.check_rate_limits(seller_key, payload))
+                        if defer_rate_limit_until_desktop_auth
+                        else None
+                    ),
                 )
             )
             pending = mcp_http.pending_photos(outcome[0])
