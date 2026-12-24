@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1648 — 2026-12-24
+
+- Back hosted MCP and photo-upload failed-auth rate limiting with a shared PostgreSQL table (`anteroom_private.mcp_auth_failures`) and bounded cleanup so brute-force limits hold consistently across multiple Fly.io replicas without blocking the async event loop.
+
 ## 0.1.1647 — 2026-12-24
 
 - Add per-seller token-bucket rate limits (general RPC + tighter sub-limits for photo, draft-creation, vision, and marketplace tools) and per-seller in-flight concurrency caps on `POST /api/mcp`.
