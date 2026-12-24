@@ -1,0 +1,1 @@
+- Back hosted MCP and photo-upload failed-auth rate limiting with a shared PostgreSQL table (`anteroom_private.mcp_auth_failures`) and bounded cleanup so brute-force limits hold consistently across multiple Fly.io replicas without blocking the async event loop.

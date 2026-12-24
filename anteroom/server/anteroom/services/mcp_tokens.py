@@ -6,6 +6,7 @@ JWTs. Only SHA-256 hashes are persisted; raw tokens are returned once on create.
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 import threading
 import time
@@ -15,9 +16,12 @@ from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from anteroom.models.mcp_token import McpAccessToken
+
+log = logging.getLogger(__name__)
 
 TOKEN_PREFIX = "arm_"  # noqa: S105 - public format prefix, not a secret
 MAX_ACTIVE_TOKENS = 25
@@ -36,10 +40,32 @@ def _prune_failures_locked(cutoff: float) -> None:
         del _AUTH_FAILURES[key]
 
 
-def is_auth_rate_limited(client_key: str, *, now: float | None = None) -> bool:
-    """Return True when ``client_key`` exceeded failed MCP token attempts in the rolling window."""
+def is_auth_rate_limited(
+    client_key: str,
+    *,
+    now: float | None = None,
+    engine: Engine | None = None,
+) -> bool:
+    """Return True when ``client_key`` exceeded failed MCP token attempts in the rolling window.
+
+    When ``engine`` is a PostgreSQL engine (hosted multi-replica API), checks the shared
+    ``anteroom_private.mcp_auth_failures`` store first and falls back to the in-process
+    tracker if the database check fails so rate limiting never fails open.
+    """
     if not client_key:
         return False
+    if engine is not None and engine.dialect.name == "postgresql":
+        try:
+            with engine.connect() as connection:
+                limited = connection.execute(
+                    text("SELECT anteroom_private.is_mcp_auth_rate_limited(:key, :win, :max_fail)"),
+                    {"key": client_key[:256], "win": int(AUTH_FAIL_WINDOW_S), "max_fail": AUTH_FAIL_MAX},
+                ).scalar()
+                if limited:
+                    return True
+                return False
+        except SQLAlchemyError as exc:
+            log.warning("Shared MCP auth rate-limit check failed (%s); falling back to local tracker", type(exc).__name__)
     clock = time.monotonic() if now is None else now
     cutoff = clock - AUTH_FAIL_WINDOW_S
     with _AUTH_FAIL_LOCK:
@@ -54,10 +80,26 @@ def is_auth_rate_limited(client_key: str, *, now: float | None = None) -> bool:
         return len(recent) >= AUTH_FAIL_MAX
 
 
-def record_auth_failure(client_key: str, *, now: float | None = None) -> None:
+def record_auth_failure(
+    client_key: str,
+    *,
+    now: float | None = None,
+    engine: Engine | None = None,
+    max_keys: int = _AUTH_FAIL_MAX_KEYS,
+) -> None:
     """Record a failed MCP token verification attempt for ``client_key``."""
     if not client_key:
         return
+    if engine is not None and engine.dialect.name == "postgresql":
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("SELECT anteroom_private.record_mcp_auth_failure(:key, :win, :max_keys)"),
+                    {"key": client_key[:256], "win": int(AUTH_FAIL_WINDOW_S), "max_keys": max(1, int(max_keys))},
+                )
+            return
+        except SQLAlchemyError as exc:
+            log.warning("Shared MCP auth failure write failed (%s); falling back to local tracker", type(exc).__name__)
     clock = time.monotonic() if now is None else now
     cutoff = clock - AUTH_FAIL_WINDOW_S
     with _AUTH_FAIL_LOCK:
@@ -71,13 +113,22 @@ def record_auth_failure(client_key: str, *, now: float | None = None) -> None:
         _AUTH_FAILURES[client_key] = recent
 
 
-def clear_auth_failures(client_key: str | None = None) -> None:
+def clear_auth_failures(client_key: str | None = None, *, engine: Engine | None = None) -> None:
     """Clear recorded MCP auth failures (all keys when ``client_key`` is None)."""
     with _AUTH_FAIL_LOCK:
         if client_key is None:
             _AUTH_FAILURES.clear()
         else:
             _AUTH_FAILURES.pop(client_key, None)
+    if engine is not None and engine.dialect.name == "postgresql":
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    text("SELECT anteroom_private.clear_mcp_auth_failures(:key)"),
+                    {"key": client_key[:256] if client_key is not None else None},
+                )
+        except SQLAlchemyError:
+            pass
 
 # What a token may reach, per area. Each area lists its levels from least to
 # most access; a higher level includes the ones before it.

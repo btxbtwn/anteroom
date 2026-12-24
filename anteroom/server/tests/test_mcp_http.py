@@ -2496,3 +2496,55 @@ def test_mcp_in_flight_concurrency_cap_is_per_seller_and_releases(monkeypatch):
 
     asyncio.run(exercise())
 
+
+def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """Failed auth attempts on /api/mcp and /api/mcp/photo-uploads share state across hosted replicas on Postgres."""
+    from anteroom.hosted import create_app
+    from anteroom.services import mcp_tokens
+    from test_hosted_drafts import PROJECT_URL
+
+    replica_a, engine = cloud
+    monkeypatch.setattr(mcp_tokens, "AUTH_FAIL_MAX", 4)
+    mcp_tokens.clear_auth_failures(engine=engine)
+    try:
+        with TestClient(create_app(PROJECT_URL, session_verifier=replica_a.app.state.session_verifier)) as replica_b:
+            bad_pat = {"Authorization": "Bearer arm_" + "x" * 40, "Fly-Client-IP": "198.51.100.42"}
+
+            # Split 4 failed MCP auth attempts across two separate hosted app instances, clearing
+            # in-process memory after each call to prove state is backed by PostgreSQL.
+            for idx in range(4):
+                target = replica_a if idx % 2 == 0 else replica_b
+                resp = target.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=bad_pat)
+                assert resp.status_code == 401
+                mcp_tokens.clear_auth_failures()  # clears only local in-memory dict
+
+            # 5th attempt on replica B trips 429 even with an empty local in-memory dict.
+            limited = replica_b.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=bad_pat)
+            assert limited.status_code == 429
+            assert limited.headers.get("retry-after") == "60"
+            assert limited.headers.get("cache-control") == "no-store"
+
+            # Same cross-replica enforcement for /api/mcp/photo-uploads/{upload_id}.
+            bad_upload_headers = {"X-Upload-Token": "aru_" + "y" * 40, "Fly-Client-IP": "198.51.100.99"}
+            upload_path = "/api/mcp/photo-uploads/" + "a" * 32
+            for idx in range(4):
+                target = replica_a if idx % 2 == 0 else replica_b
+                resp = target.post(upload_path, content=b"not-a-photo", headers=bad_upload_headers)
+                assert resp.status_code == 401
+                mcp_tokens.clear_auth_failures()
+
+            limited_upload = replica_a.post(upload_path, content=b"not-a-photo", headers=bad_upload_headers)
+            assert limited_upload.status_code == 429
+            assert limited_upload.headers.get("retry-after") == "60"
+            assert limited_upload.headers.get("cache-control") == "no-store"
+
+            # Bounded storage cleanup: max_keys caps stored rows under distributed credential stuffing.
+            mcp_tokens.clear_auth_failures(engine=engine)
+            for i in range(6):
+                mcp_tokens.record_auth_failure(f"198.51.100.{i}", engine=engine, max_keys=3)
+            with engine.connect() as conn:
+                total = conn.execute(sa.text("SELECT count(*) FROM anteroom_private.mcp_auth_failures")).scalar_one()
+            assert total == 3
+    finally:
+        mcp_tokens.clear_auth_failures(engine=engine)
+

@@ -409,7 +409,15 @@ class SellerSessionMiddleware:
                     or (str(client_info[0]) if client_info else "")
                     or "unknown"
                 )
-                if mcp_tokens.is_auth_rate_limited(client_ip):
+                from functools import partial
+                from anteroom import database
+
+                loop = asyncio.get_running_loop()
+                rate_limited = await loop.run_in_executor(
+                    state.mcp_auth_threads,
+                    partial(mcp_tokens.is_auth_rate_limited, client_ip, engine=database.engine),
+                )
+                if rate_limited:
                     response = JSONResponse(
                         {"detail": "Too many failed authentication attempts. Try again shortly."},
                         status_code=429,
@@ -417,15 +425,16 @@ class SellerSessionMiddleware:
                     )
                     await response(scope, receive, send)
                     return
-                from functools import partial
-                from anteroom import database
 
-                verified = await asyncio.get_running_loop().run_in_executor(
+                verified = await loop.run_in_executor(
                     state.mcp_auth_threads,
                     partial(mcp_tokens.authenticate_token, database.engine, token, hosted=True),
                 )
                 if verified is None:
-                    mcp_tokens.record_auth_failure(client_ip)
+                    await loop.run_in_executor(
+                        state.mcp_auth_threads,
+                        partial(mcp_tokens.record_auth_failure, client_ip, engine=database.engine),
+                    )
                     raise InvalidSession
                 identity = SellerIdentity(user_id=verified.owner_id)
                 context_token: str | None = None
