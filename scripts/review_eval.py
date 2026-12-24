@@ -3,7 +3,7 @@
 
 Mines historical bug-introducing PRs (via reverts and ``git blame`` on bug-fix
 commits) alongside clean control PRs from git history, renders zero-leakage
-review prompts from ``AGENTS.md``, and scores reviewer recall vs. false-positive
+review prompts from ``docs/review-guidelines.md``, and scores reviewer recall vs. false-positive
 noise across any agent or model.
 
 Strictly read-only on git history: never modifies branches, commits, or files
@@ -857,7 +857,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_prompt = sub.add_parser("prompt", help="Render zero-leakage review prompt(s) from a mined dataset.")
     p_prompt.add_argument("--dataset", default=DEFAULT_DATASET_PATH)
-    p_prompt.add_argument("--guidelines", default="AGENTS.md")
+    p_prompt.add_argument("--guidelines", default="docs/review-guidelines.md")
     group = p_prompt.add_mutually_exclusive_group(required=True)
     group.add_argument("--case", help="Single case ID to render to stdout.")
     group.add_argument("--all-dir", help="Write one prompt markdown file per case into this directory.")
