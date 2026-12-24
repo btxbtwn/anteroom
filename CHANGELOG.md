@@ -6,6 +6,11 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1640 — 2026-12-24
+
+- Bounded Depop publish `shop_before` snapshots to a single head page with short-TTL per-seller caching and 24-hour TTL pruning of unsettled `shop_before` journal payloads.
+- Cached Depop shop pages per seller during import so listing price lookups resume from the last cursor instead of rescanning from page 1 for every listing.
+
 ## 0.1.1639 — 2026-12-24
 
 - Listing forms now warn when another draft, active, or sold item uses the same inventory SKU. Open the match, clear the SKU, or keep it and save as usual.
