@@ -32,7 +32,12 @@ def _client_key(request: Request, *, hosted: bool) -> str:
 async def upload_photo(upload_id: str, request: Request):
     hosted = hasattr(request.app.state, "session_verifier")
     client_key = _client_key(request, hosted=hosted)
-    if mcp_tokens.is_auth_rate_limited(client_key):
+    rate_limited = (
+        await asyncio.to_thread(mcp_tokens.is_auth_rate_limited, client_key, engine=database.engine)
+        if hosted
+        else mcp_tokens.is_auth_rate_limited(client_key)
+    )
+    if rate_limited:
         return JSONResponse(
             {"detail": "Too many failed upload attempts. Try again shortly."},
             status_code=429, headers={"Retry-After": "60", "Cache-Control": "no-store"},
@@ -42,7 +47,10 @@ async def upload_photo(upload_id: str, request: Request):
         request.headers.get(mcp_photo_tools.UPLOAD_HEADER) or "", hosted=hosted,
     )
     if claim is None:
-        mcp_tokens.record_auth_failure(client_key)
+        if hosted:
+            await asyncio.to_thread(mcp_tokens.record_auth_failure, client_key, engine=database.engine)
+        else:
+            mcp_tokens.record_auth_failure(client_key)
         raise HTTPException(
             401, "This upload link expired, was already used, or its token is wrong. "
                  "Ask for a new one with create_photo_upload_url.",
