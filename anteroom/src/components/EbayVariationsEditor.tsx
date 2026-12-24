@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -170,7 +171,9 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
                 value={row.price ?? ""} disabled={disabled} onChange={event => updateRow(index, { price: event.target.value })} onBlur={() => commit(draft)} /></div>
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-sku`}>SKU (optional)</label>
               <Input nativeInput id={`${prefix}-sku`} aria-label={`Variation SKU ${index + 1}`} maxLength={50} placeholder="Made from the item SKU"
-                value={row.sku ?? ""} disabled={disabled} onChange={event => updateRow(index, { sku: event.target.value })} onBlur={() => commit(draft)} /></div>
+                value={row.sku ?? ""} disabled={disabled} onChange={event => updateRow(index, { sku: event.target.value })} onBlur={() => commit(draft)} />
+              {!disabled && <DuplicateSkuWarning sku={row.sku} currentId={convId} onClear={() => updateRow(index, { sku: "" }, true)} />}
+            </div>
           </div>
           <Button type="button" variant="ghost" size="sm" disabled={disabled} aria-label={`Remove variation ${index + 1}`}
             onClick={() => commit({ ...draft, rows: draft.rows.filter((_, at) => at !== index) })}>Remove</Button>

@@ -1,0 +1,1 @@
+- Listing forms now warn when another draft, active, or sold item uses the same inventory SKU. Open the match, clear the SKU, or keep it and save as usual.

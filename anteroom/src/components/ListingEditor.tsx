@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import { useWorkspaceRuntime } from "../app/runtime";
 import { editorTabs } from "./editorTabs";
 import { GENERAL_LISTING_FIELDS } from "../generalListingFields";
@@ -1374,6 +1375,12 @@ export function StructuredEditor({
           {f.suffix && <InputGroupAddon align="inline-end">{f.suffix}</InputGroupAddon>}
         </InputGroup>
       );
+    }
+    if (!locked && ["sku", "poshmarksku", "ebaysku", "etsysku", "depopsku", "mercarisku"].includes(fieldLeaf(f.key))) {
+      return <>
+        <Input {...inputProps} />
+        <DuplicateSkuWarning sku={text} currentId={convId} onClear={() => commitField(f.key, "")} />
+      </>;
     }
     return <Input {...inputProps} />;
   };

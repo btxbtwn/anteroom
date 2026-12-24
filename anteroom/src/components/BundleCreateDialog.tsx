@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -165,15 +166,18 @@ export function BundleCreateDialog({
                 onChange={(event) => setPrice(event.target.value)}
               />
             </label>
-            <label className="space-y-1 text-xs">
-              Bundle SKU (optional)
-              <Input
-                aria-label="Bundle SKU"
-                value={sku}
-                maxLength={120}
-                onChange={(event) => setSku(event.target.value)}
-              />
-            </label>
+            <div>
+              <label className="block space-y-1 text-xs">
+                Bundle SKU (optional)
+                <Input
+                  aria-label="Bundle SKU"
+                  value={sku}
+                  maxLength={120}
+                  onChange={(event) => setSku(event.target.value)}
+                />
+              </label>
+              <DuplicateSkuWarning sku={sku} onClear={() => setSku("")} />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">

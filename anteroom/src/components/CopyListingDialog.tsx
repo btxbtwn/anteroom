@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -44,6 +45,7 @@ function CopyListingForm({ preview, onReload, reloading, reloadError, onClose, o
     {!preview.has_listing ? <PageNote>This item has no saved listing fields yet. Its saved Item Details and selected photos can still be copied.</PageNote> : null}
     <label className="block space-y-1">Inventory name<Input aria-label="Inventory name" required maxLength={200} value={title} disabled={busy} onChange={(event) => setTitle(event.target.value)} /></label>
     <label className="block space-y-1">New SKU (optional)<Input aria-label="New SKU" maxLength={120} value={sku} disabled={busy} onChange={(event) => setSku(event.target.value)} /></label>
+    {!busy && <DuplicateSkuWarning sku={sku} onClear={() => setSku("")} />}
     <label className="block space-y-1">Quantity for the new item<Input aria-label="Quantity for the new item" inputMode="numeric" value={quantity} disabled={busy} onChange={(event) => setQuantity(event.target.value)} /></label>
     <label className="flex items-center gap-2"><Checkbox checked={includePhotos} disabled={busy || preview.photo_count === 0} onCheckedChange={(checked) => setIncludePhotos(checked === true)} />Copy {preview.photo_count} saved photos</label>
     {!preview.photo_count ? <PageNote>No local photos are saved. Add photos to the new draft after copying.</PageNote> : null}

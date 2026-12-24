@@ -393,6 +393,7 @@ function ReviewRow({
         title={title}
         size={details.size}
         sku={details.sku}
+        currentId={listing.id}
         garment={details.garment}
         sizeSuggested={sizeSuggested}
         sizeReview={sizeReview}

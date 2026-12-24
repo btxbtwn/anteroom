@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "../DuplicateSkuWarning";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
@@ -66,6 +67,7 @@ export function TemplateDraftDialog({template:initialTemplate,onClose,onCreated}
     footer={<>{save.error?<Button variant="ghost" disabled={busy} onClick={()=>reload.mutate()}>Reload template</Button>:null}{save.error?<Button variant="ghost" disabled={busy} onClick={()=>check.mutate()}>Check draft result</Button>:null}<Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button><Button disabled={busy||!valid} onClick={()=>save.mutate()}>{save.isPending?"Creating…":"Create draft"}</Button></>}>
     <label className="block space-y-1">Inventory name<Input aria-label="Inventory name" value={title} maxLength={200} disabled={busy} onChange={event=>setTitle(event.target.value)}/></label>
     <label className="block space-y-1">New SKU (optional)<Input aria-label="New SKU" value={sku} maxLength={120} disabled={busy} onChange={event=>setSku(event.target.value)}/></label>
+    {!busy && <DuplicateSkuWarning sku={sku} onClear={() => setSku("")} />}
     <label className="block space-y-1">Quantity<Input aria-label="Quantity" inputMode="numeric" value={quantity} disabled={busy} onChange={event=>setQuantity(event.target.value)}/></label>
     <PageNote>The draft has no photos, marketplace links, sales history or sourcing-box assignment. Saved cost and labels are used only when they are part of this template.</PageNote>
     <TemplateFields fields={template.fields}/>

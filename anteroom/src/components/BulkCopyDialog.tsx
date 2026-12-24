@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
@@ -50,7 +51,9 @@ export function BulkCopyDialog({ conversationIds, onClose, onOpenListing }: { co
           <label className="flex items-center gap-2 font-medium"><Checkbox checked={!draft.skip} disabled={Boolean(row.skip_reason) || busy} onCheckedChange={(checked) => update({ skip: checked !== true })} />{row.source_title}</label>
           {row.skip_reason ? <PageNote>{row.skip_reason}</PageNote> : <fieldset disabled={draft.skip || busy} className="space-y-3 disabled:opacity-50">
             <label className="block space-y-1 text-xs">Inventory name<Input aria-label={`Inventory name for ${row.source_title}`} value={draft.title} maxLength={200} onChange={(event) => update({ title: event.target.value })} /></label>
-            <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-1 text-xs">New SKU (optional)<Input aria-label={`New SKU for ${row.source_title}`} value={draft.sku} maxLength={120} onChange={(event) => update({ sku: event.target.value })} /></label><label className="space-y-1 text-xs">Quantity<Input aria-label={`Quantity for ${row.source_title}`} inputMode="numeric" value={draft.quantity} onChange={(event) => update({ quantity: event.target.value })} /></label></div>
+            <div className="grid gap-3 sm:grid-cols-2"><div><label className="block space-y-1 text-xs">New SKU (optional)<Input aria-label={`New SKU for ${row.source_title}`} value={draft.sku} maxLength={120} onChange={(event) => update({ sku: event.target.value })} /></label>
+              <DuplicateSkuWarning sku={draft.sku} onClear={() => update({ sku: "" })} />
+            </div><label className="space-y-1 text-xs">Quantity<Input aria-label={`Quantity for ${row.source_title}`} inputMode="numeric" value={draft.quantity} onChange={(event) => update({ quantity: event.target.value })} /></label></div>
             <label className="flex items-center gap-2 text-xs"><Checkbox checked={draft.includePhotos} disabled={draft.skip || busy || !row.photo_count} onCheckedChange={(checked) => update({ includePhotos: checked === true })} />Copy {row.photo_count || 0} saved photos for {row.source_title}</label>
             <label className="flex items-center gap-2 text-xs"><Checkbox checked={draft.includeCost} disabled={draft.skip || busy} onCheckedChange={(checked) => update({ includeCost: checked === true })} />Copy recorded cost for {row.source_title}</label>
             {error ? <PageError message={error} /> : null}
