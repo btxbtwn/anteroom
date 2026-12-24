@@ -308,8 +308,10 @@ _PUBLIC_WEB_PATHS = frozenset({
     "/og-image.png",
     "/cross-listing",
     "/compare",
+    "/mcp",
     "/faq",
     "/llms.txt",
+    "/llms-full.txt",
     "/privacy",
     "/terms",
     "/robots.txt",
@@ -954,6 +956,10 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         def web_compare():
             return FileResponse(web_dir / "compare.html", media_type="text/html")
 
+        @app.get("/mcp", include_in_schema=False)
+        def web_mcp():
+            return FileResponse(web_dir / "mcp.html", media_type="text/html")
+
         @app.get("/faq", include_in_schema=False)
         def web_faq():
             return FileResponse(web_dir / "faq.html", media_type="text/html")
@@ -961,6 +967,10 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         @app.get("/llms.txt", include_in_schema=False)
         def web_llms_txt():
             return FileResponse(web_dir / "llms.txt", media_type="text/plain; charset=utf-8", headers={"Cache-Control": "public, max-age=3600"})
+
+        @app.get("/llms-full.txt", include_in_schema=False)
+        def web_llms_full_txt():
+            return FileResponse(web_dir / "llms-full.txt", media_type="text/plain; charset=utf-8", headers={"Cache-Control": "public, max-age=3600"})
 
         @app.get("/privacy", include_in_schema=False)
         def web_privacy():
