@@ -2183,6 +2183,92 @@ test('compactDepopShopBefore stores compact slugs and depopPublishEvidence match
   assert.equal(status.listing_url, 'https://www.depop.com/products/seller-brand-new/');
 });
 
+test('Depop publish caps shop_before to 1 page, reuses short-TTL cache across publishes, and still confirms 404 fallback (#3179)', async () => {
+  const { c, payload } = page();
+  c.chrome.storage.local.get = async () => ({});
+  c.marketplaceSleep = async () => {};
+  const sent = { ...FULL, tags: [] };
+  const draft = {};
+  let shopReads = 0;
+  let publishCount = 0;
+  let statusCode = 200;
+  const shopPages = {
+    '': {
+      meta: { end: false, last_offset_id: 'page-2' },
+      products: Array.from({ length: 200 }, (_, i) => ({
+        id: 1000 - i, slug: `existing-slug-${i}`, description: 'Other item', price_amount: '25.00', user_id: 42,
+      })),
+    },
+    'page-2': {
+      meta: { end: true },
+      products: [{ id: 1, slug: 'old-page-2-slug', description: 'Old item', price_amount: '10.00', user_id: 42 }],
+    },
+  };
+  c.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    const { pathname } = parsed;
+    if (pathname.endsWith('/status/')) {
+      return statusCode === 404
+        ? reply(404, '')
+        : reply(200, { count_by_status: { COMPLETE: 1, PENDING: 0 }, products: [{ slug: `posted-${publishCount}`, draft_id: '123456' }] });
+    }
+    if (options.method === 'POST' && pathname === '/presentation/api/v1/drafts/products/') {
+      publishCount += 1;
+      return reply(200, { id: `job-${publishCount}` });
+    }
+    if (pathname === '/presentation/api/v1/drafts/123456/' && statusCode === 404 && publishCount === 2) {
+      return reply(404, { detail: 'Not found' });
+    }
+    if (pathname === '/presentation/api/v1/users/me/') return reply(200, { id: 42 });
+    if (pathname === '/api/v1/shop/42/products/') {
+      shopReads += 1;
+      const offset = parsed.searchParams.get('offset_id') || '';
+      if (offset === 'page-2') throw new Error('Publish must not scan past page 1 on a multi-page shop');
+      const base = shopPages[''];
+      const extra = publishCount === 2 && statusCode === 404
+        ? [{ id: 2000, slug: 'seller-404-new', description: c.depopDescription(sent), price_amount: String(sent.price), user_id: 42 }]
+        : [];
+      return reply(200, { meta: base.meta, products: [...extra, ...base.products] });
+    }
+    return reply(200, draft);
+  };
+  withCatalog(c);
+  const fields = await c.depopResolvedFields({ listing: sent, deadline: Date.now() + 30000 });
+  Object.assign(draft, call(c, 'depopDraftWriteBody', sent, fields, [789]), { pictures: [{ id: 789 }], missing_fields: [] });
+
+  // First happy-path publish scans at most 1 page (never page 2).
+  const first = await c.runDepopNative({ payload: { ...payload, listing: sent, action: 'publish', confirm: true, operation_id: 'op-1' } });
+  assert.equal(first.ok, true, first.error);
+  assert.equal(shopReads, 1);
+
+  // Second publish within TTL reuses cached shop_before (0 pre-publish shop reads),
+  // then when /status/ returns 404, 404 fallback scans only page 1 (shopReads: 1 -> 2) and confirms the new listing.
+  statusCode = 404;
+  const second = await c.runDepopNative({ payload: { ...payload, listing: sent, action: 'publish', confirm: true, operation_id: 'op-2' } });
+  assert.equal(second.ok, true, second.error);
+  assert.equal(second.listing_url, 'https://www.depop.com/products/seller-404-new/');
+  assert.equal(shopReads, 2);
+
+  // compactDepopShopBefore bounds seen slugs to 200 and marks head_only.
+  const huge = call(c, 'compactDepopShopBefore', {
+    seller_id: '42',
+    seen: Array.from({ length: 500 }, (_, i) => `https://www.depop.com/products/slug-${i}/`),
+  });
+  assert.equal(huge.seen.length, 200);
+  assert.equal(huge.head_only, true);
+
+  // Head-only recovery must NOT confirm an older listing (id <= max_id) that slid from page 2 onto page 1.
+  const slidOld = await c.depopApiAction('publish_status', {
+    ...payload,
+    listing: sent,
+    publish_job_id: 'job-slid',
+    shop_before: { seller_id: '42', seen: ['existing-slug-0'], head_only: true, max_id: 2500 },
+  });
+  assert.equal(slidOld.complete, false);
+  assert.equal(slidOld.draft_posted, true);
+  assert.equal(slidOld.listing_url, undefined);
+});
+
 test('Depop refuses Save Draft, Publish, and Update when expected_account_id mismatches signed-in seller', async () => {
   for (const [action, extra] of [
     ['save_draft', { confirm: false }],

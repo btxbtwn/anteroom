@@ -336,6 +336,36 @@ test('settled native operations strip shop_before while unsettled publishes keep
   assert.equal(Object.hasOwn(store.native_operation_d10002, 'shop_before'), false);
 });
 
+test('unsettled shop_before is bounded to 200 slugs and TTL-pruned after 24 hours without dropping the unsettled entry (#3179)', async () => {
+  const s = setup('depop');
+  const now = Date.now();
+  const expiredAt = now - 25 * 60 * 60 * 1000;
+  const store = fullStorage(s.context, {
+    native_operation_old_unsettled: {
+      finished: false,
+      at: expiredAt,
+      publish_job_id: 'job-old',
+      context: { marketplace: 'depop', action: 'publish', draft_url: 'https://www.depop.com/sellinghub/drafts/edit/111111/' },
+      shop_before: { seller_id: '42', seen: ['old-slug'], captured_at: expiredAt },
+    },
+    anteroom_journal_index_shop_before_native_operation_: {
+      native_operation_old_unsettled: expiredAt,
+    },
+  });
+  const hugeSeen = Array.from({ length: 400 }, (_, i) => `slug-${i}`);
+  await s.context.saveNativeOperationJournal('native_operation_fresh_unsettled', {
+    finished: false,
+    publish_job_id: 'job-fresh',
+    shop_before: { seller_id: '42', seen: hugeSeen, captured_at: now },
+  });
+  // Fresh unsettled entry is kept but bounded to 200 slugs.
+  assert.equal(store.native_operation_fresh_unsettled.shop_before.seen.length, 200);
+  // Expired unsettled entry keeps its journal record, but its stale shop_before payload is pruned.
+  assert.equal(store.native_operation_old_unsettled.finished, false);
+  assert.equal(store.native_operation_old_unsettled.publish_job_id, 'job-old');
+  assert.equal(Object.hasOwn(store.native_operation_old_unsettled, 'shop_before'), false);
+});
+
 for (const failure of ['quota', 'persistent quota', 'unrelated']) {
   test(`native journal handles ${failure} write failure before marketplace execution`, async () => {
     const s = setup('poshmark');

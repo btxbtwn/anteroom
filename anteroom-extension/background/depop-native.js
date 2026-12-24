@@ -1363,7 +1363,10 @@ async function depopApiAction(action, payload) {
       if (!/^[A-Za-z0-9_-]{1,80}$/.test(String(draft.id))) throw marketplaceError('Depop did not confirm its new draft ID. Check drafts before trying again.', { code: 'schema_drift', rejected: false });
       return { draft_url: `https://www.depop.com/sellinghub/drafts/edit/${draft.id}/` };
     }
-    if (action === 'shop_matches') return { matches: await depopShopMatches(request, payload) };
+    if (action === 'shop_matches') {
+      const options = payload.head_only === true ? { maxPages: 1, allowHeadOnly: true } : {};
+      return { matches: await depopShopMatches(request, payload, options) };
+    }
     if (!id && !['publish_status', 'update', 'check_update'].includes(action)) throw marketplaceError('A saved Depop draft link is required.');
     if (action === 'read') {
       const draft = await readDraft();
@@ -1618,13 +1621,29 @@ async function depopPublishEvidence(request, payload, draftPath, spent = () => f
   // Only a product that was not in the shop before this publish can be the one it made:
   // the seller may already have an identical listing live. Without that earlier
   // reading, nothing in the shop is evidence.
-  const before = Array.isArray(payload.shop_before?.seen) && payload.shop_before.seller_id ? payload.shop_before : null;
-  const after = before ? await depopShopMatches(request, payload) : null;
+  const rawBefore = Array.isArray(payload.shop_before?.seen) && payload.shop_before.seller_id ? payload.shop_before : null;
+  const beforeCapturedAt = Number(rawBefore?.captured_at);
+  const beforeExpired = rawBefore && Number.isFinite(beforeCapturedAt) && beforeCapturedAt > 0
+    && Date.now() - beforeCapturedAt > DEPOP_SHOP_BEFORE_TTL_MS;
+  const before = beforeExpired ? null : rawBefore;
+  const after = before
+    ? await depopShopMatches(request, payload, before.head_only === true ? { maxPages: 1, allowHeadOnly: true } : {})
+    : null;
   // Only the account that published: Chrome may be signed in to another Depop shop by now.
   // New means absent from the whole shop before posting, not only from its matches: a
   // listing repriced or reworded since then is not this publish's product.
   const existed = new Set((before?.seen || []).map(entry => depopListingUrl(entry) || entry));
-  const made = after && after.seller_id === before.seller_id ? after.urls.filter(url => !existed.has(url)) : [];
+  const beforeMaxId = Number(before?.max_id);
+  const requireNewerId = before?.head_only === true;
+  const made = after && after.seller_id === before.seller_id
+    ? after.urls.filter(url => {
+      if (existed.has(url)) return false;
+      if (!requireNewerId) return true;
+      const productId = Number(after.ids?.[url]);
+      return Number.isSafeInteger(beforeMaxId) && beforeMaxId > 0
+        && Number.isSafeInteger(productId) && productId > beforeMaxId;
+    })
+    : [];
   if (made.length > 1) return { ...unavailable, draft_posted: true,
     candidates: made.map(url => ({ url, photo: after.photos?.[url] || null })) };
   return made.length === 1 ? { ...unavailable, complete: true, listing_url: made[0] } : { ...unavailable, draft_posted: true };
@@ -1773,10 +1792,38 @@ async function depopShopUrl(request, payload) {
   return '';
 }
 
+const DEPOP_SHOP_BEFORE_MAX_SLUGS = 200;
+const DEPOP_SHOP_BEFORE_CACHE_TTL_MS = 60 * 1000;
+const DEPOP_SHOP_BEFORE_TTL_MS = 24 * 60 * 60 * 1000;
+let depopShopBeforeCache = null;
+
+function depopShopSlug(entry) {
+  const prefix = 'https://www.depop.com/products/';
+  return typeof entry === 'string' && entry.startsWith(prefix) && entry.endsWith('/')
+    ? entry.slice(prefix.length, -1) : entry;
+}
+
+function recordDepopPublishedSlug(sellerId, listingUrl) {
+  const slug = depopShopSlug(listingUrl);
+  if (!sellerId || !slug || !depopShopBeforeCache || depopShopBeforeCache.seller_id !== String(sellerId)) return;
+  const combined = [slug, ...depopShopBeforeCache.seen.filter(item => item !== slug)];
+  const truncated = combined.length > DEPOP_SHOP_BEFORE_MAX_SLUGS;
+  depopShopBeforeCache = {
+    ...depopShopBeforeCache,
+    seen: truncated ? combined.slice(0, DEPOP_SHOP_BEFORE_MAX_SLUGS) : combined,
+    head_only: depopShopBeforeCache.head_only || truncated,
+  };
+}
+
+function invalidateDepopShopBeforeCache(sellerId) {
+  if (!depopShopBeforeCache) return;
+  if (!sellerId || depopShopBeforeCache.seller_id === String(sellerId)) depopShopBeforeCache = null;
+}
+
 // Every product link in the signed-in seller's shop that this listing's text and price
 // match, across every page read, with every link seen and that seller's id. Null when
-// the shop could not be read in full.
-async function depopShopMatches(request, payload) {
+// the shop could not be read in full (unless allowHeadOnly is set for bounded head snapshots).
+async function depopShopMatches(request, payload, { maxPages = 8, allowHeadOnly = false } = {}) {
   // The price the publish sent: a locked Depop price, else General's.
   const listing = { ...payload.listing, price: depopPrice(payload.listing || {}) };
   if (!depopBaseDescription(listing) || !Number.isFinite(Number(listing.price))) return null;
@@ -1788,10 +1835,12 @@ async function depopShopMatches(request, payload) {
   const matches = new Set();
   const seen = new Set();
   const photos = {};
+  const ids = {};
+  let maxId = 0;
   const inventory = `/api/v1/shop/${userId}/products/?limit=200`;
   let offset = '';
   let previousId;
-  for (let pageNumber = 0; pageNumber < 8; pageNumber += 1) {
+  for (let pageNumber = 0; pageNumber < maxPages; pageNumber += 1) {
     const path = offset ? `${inventory}&offset_id=${offset}` : inventory;
     if (!depopShopRead(path)) return null;
     let page;
@@ -1801,22 +1850,34 @@ async function depopShopMatches(request, payload) {
     for (const product of depopProductRows(page)) {
       const url = depopListingUrl(product?.slug || product?.url);
       if (url) seen.add(url);
+      const numericId = Number(product?.id);
+      if (Number.isSafeInteger(numericId) && numericId > maxId) maxId = numericId;
       if (depopShopProduct(product, scoped)) {
         matches.add(url);
+        if (Number.isSafeInteger(numericId) && numericId > 0) ids[url] = numericId;
         const first = depopPictureRows(product.pictures ?? product.pictures_data ?? product)[0];
         const photo = first?.formats?.P0?.url || first?.url;
         if (photo) photos[url] = photo.split('?')[0];
       }
     }
-    const snapshot = () => ({ seller_id: userId, urls: [...matches], seen: [...seen], ...(Object.keys(photos).length ? { photos } : {}) });
-    if (page?.meta?.end === true) return snapshot();
+    const snapshot = (headOnly = false) => ({
+      seller_id: userId,
+      urls: [...matches],
+      seen: headOnly ? [...seen].slice(0, DEPOP_SHOP_BEFORE_MAX_SLUGS) : [...seen],
+      ...(headOnly ? { head_only: true } : {}),
+      ...(allowHeadOnly && maxId > 0 ? { max_id: maxId } : {}),
+      ...(allowHeadOnly && Object.keys(ids).length ? { ids } : {}),
+      ...(Object.keys(photos).length ? { photos } : {}),
+    });
+    if (page?.meta?.end === true) return snapshot(false);
+    if (allowHeadOnly && pageNumber + 1 >= maxPages) return snapshot(true);
     // A page or cursor that repeats means the scan stopped advancing: not read in full.
     const firstId = depopProductRows(page)[0]?.id;
     if (pageNumber && firstId != null && firstId === previousId) return null;
     previousId = firstId;
     const next = depopCursorToken(page?.meta?.last_offset_id);
     // More pages, but no cursor that reaches them: not read in full.
-    if (!next) return page?.meta?.end === false ? null : snapshot();
+    if (!next) return page?.meta?.end === false ? null : snapshot(false);
     if (next === offset) return null;
     offset = next;
   }
@@ -1838,11 +1899,15 @@ async function depopAction(action, payload) {
 
 function compactDepopShopBefore(before) {
   if (!before?.seller_id || !Array.isArray(before.seen)) return null;
-  const prefix = 'https://www.depop.com/products/';
+  const capturedAt = Number(before.captured_at);
+  const maxId = Number(before.max_id);
+  const truncated = before.seen.length > DEPOP_SHOP_BEFORE_MAX_SLUGS;
   return {
-    seller_id: before.seller_id,
-    seen: before.seen.map(entry => (typeof entry === 'string' && entry.startsWith(prefix) && entry.endsWith('/')
-      ? entry.slice(prefix.length, -1) : entry)),
+    seller_id: String(before.seller_id),
+    seen: before.seen.slice(0, DEPOP_SHOP_BEFORE_MAX_SLUGS).map(depopShopSlug),
+    ...(before.head_only === true || truncated ? { head_only: true } : {}),
+    ...(Number.isSafeInteger(maxId) && maxId > 0 ? { max_id: maxId } : {}),
+    ...(Number.isFinite(capturedAt) && capturedAt > 0 ? { captured_at: capturedAt } : {}),
   };
 }
 
@@ -1868,6 +1933,10 @@ async function runDepopNative(msg, recovery = false) {
   let observedAccountId;
   const withAccount = result => (observedAccountId && result?.ok === true ? { ...result, observedAccountId } : result);
   const storeReceipt = async receipt => {
+    if (typeof updateNativeOperationReceipt === 'function') {
+      await updateNativeOperationReceipt(key, receipt);
+      return;
+    }
     const journal = (await chrome.storage.local.get(key))[key] || {};
     await chrome.storage.local.set({ [key]: { ...journal, ...receipt } });
   };
@@ -1975,9 +2044,36 @@ async function runDepopNative(msg, recovery = false) {
       // whose category, size or attributes are no longer the ones sent.
       payload.depop_fields = await depopResolvedFields(payload);
       await depopAction('prepare_publish', payload);
-      // The shop's matching products before posting, so a publish whose status read is
-      // unavailable can tell its new product from an identical one already live. Read only.
-      payload.shop_before = (await depopAction('shop_matches', payload).catch(() => null))?.matches ?? null;
+      // Bounded head snapshot (1 page max, short-TTL cached per seller) so a publish
+      // whose status read returns 404 can distinguish its new product without scanning
+      // the full shop on every happy-path publish. Read only.
+      const now = Date.now();
+      const cachedBefore = observedAccountId
+        && depopShopBeforeCache
+        && depopShopBeforeCache.seller_id === String(observedAccountId)
+        && now - depopShopBeforeCache.at <= DEPOP_SHOP_BEFORE_CACHE_TTL_MS
+        ? depopShopBeforeCache : null;
+      if (cachedBefore) {
+        payload.shop_before = {
+          seller_id: cachedBefore.seller_id,
+          seen: [...cachedBefore.seen],
+          ...(cachedBefore.head_only ? { head_only: true } : {}),
+          ...(cachedBefore.max_id ? { max_id: cachedBefore.max_id } : {}),
+          captured_at: cachedBefore.at,
+        };
+      } else {
+        const snap = (await depopAction('shop_matches', { ...payload, head_only: true }).catch(() => null))?.matches ?? null;
+        payload.shop_before = snap ? compactDepopShopBefore({ ...snap, captured_at: now }) : null;
+        if (payload.shop_before) {
+          depopShopBeforeCache = {
+            seller_id: payload.shop_before.seller_id,
+            seen: [...payload.shop_before.seen],
+            head_only: payload.shop_before.head_only === true,
+            max_id: payload.shop_before.max_id || 0,
+            at: payload.shop_before.captured_at || now,
+          };
+        }
+      }
       await storeReceipt({ shop_before: compactDepopShopBefore(payload.shop_before) });
       try {
         const receipt = await depopAction('publish', payload);
@@ -2000,7 +2096,12 @@ async function runDepopNative(msg, recovery = false) {
       status = await depopAction('publish_status', { ...payload, evidence_until: evidenceUntil });
       if (status.candidates?.length > 1) return marketplaceFailure(
         marketplaceError('More than one new Depop listing matches this item.'), false, { candidates: status.candidates });
-      if (status.complete) return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
+      if (status.complete) {
+        const sellerId = observedAccountId || payload.shop_before?.seller_id;
+        if (status.listing_url) recordDepopPublishedSlug(sellerId, status.listing_url);
+        else invalidateDepopShopBeforeCache(sellerId);
+        return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
+      }
       if (status.status_unavailable && (Date.now() >= evidenceUntil
         || (status.draft_posted ? (postedPolls += 1) >= 2 : (queuedPolls += 1) >= DEPOP_UNAVAILABLE_STATUS_POLLS))) break;
       if (status.failed) {
@@ -2016,6 +2117,9 @@ async function runDepopNative(msg, recovery = false) {
       // Depop publishes in a queue of its own. Until it reports the job complete,
       // whether the item is live is unknown, so keep asking rather than guess.
       await marketplaceSleep(2000);
+    }
+    if (payload.action === 'publish' && committed) {
+      invalidateDepopShopBeforeCache(observedAccountId || payload.shop_before?.seller_id);
     }
     if (status.draft_posted) {
       // The draft left Depop's drafts, but no one new product in the shop is this listing.
@@ -2039,6 +2143,9 @@ async function runDepopNative(msg, recovery = false) {
     throw Object.assign(marketplaceError(message, { code: 'uncertain', rejected: false, marketplace_message: detail }),
       { publish_read: true });
   } catch (error) {
+    if (payload.action === 'publish' && committed) {
+      invalidateDepopShopBeforeCache(observedAccountId || payload.shop_before?.seller_id);
+    }
     if (depopDraftGone(error) && !replacedDraft) payload.draft_url = '';
     // A write may have landed and the reply was lost. Read Depop before answering
     // so a finished action is a draft, a listing, or a refusal — never a guess.
@@ -2047,7 +2154,12 @@ async function runDepopNative(msg, recovery = false) {
       try {
         if (payload.publish_job_id) {
           const status = await depopAction('publish_status', { ...payload, evidence_until: Date.now() + 10000 });
-          if (status.complete) return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
+          if (status.complete) {
+        const sellerId = observedAccountId || payload.shop_before?.seller_id;
+        if (status.listing_url) recordDepopPublishedSlug(sellerId, status.listing_url);
+        else invalidateDepopShopBeforeCache(sellerId);
+        return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
+      }
         } else if (payload.action === 'save_draft') {
           return await verify();
         }
