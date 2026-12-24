@@ -49,13 +49,12 @@ Before changing hosted capacity, connections, workers, storage, or deployment, f
 
 ## How to Work on a Change
 
-1. **Find or file the issue.** Search open issues first; otherwise file one with seller-facing symptom/outcome and testable **Done when** criteria. One issue per problem; name branches `<n>-<short-slug>`.
-2. **Start clean.** Work in an isolated worktree off fresh `origin/main`. Never point tests, scripts, or sandboxes at real seller data (`anteroom/data/` or `~/Library/Application Support/Anteroom`), and never mutate the seller's live app/listings when diagnosing.
-3. **Diagnose before editing.** Read logs/job events/fill logs and state the root cause in one sentence before coding.
-4. **Reproduce as a failing test** (pytest, Vitest, `node --test`, or Playwright in `anteroom/e2e/`). For refactors, pin existing behavior with tests first, make small behavior-preserving commits, and never mix refactors with fixes/features.
-5. **Fix the root cause** with the smallest change; shrink baselines (`basedpyright --writebaseline`, `scripts/check-design.py --write-baseline`, `ignore_imports`) when fixing recorded debt, never add entries to silence checks. Keep extension log prefixes (`[EBAY]`, `[POSHMARK]`, ...) and stop at draft if testing on a live marketplace form.
-6. **Verify like CI** with `./check.sh` (`--fast` while iterating) and `./sandbox.sh` / `./sandbox.sh --hosted` for offline testing.
-7. **Open a linked PR** starting with `Closes #<n>` (see **Verification** below).
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) for branch/PR basics and component check commands. In addition:
+
+1. **Find or file an issue** with seller-facing outcome and testable **Done when** criteria; name branches `<n>-<short-slug>`.
+2. **Isolate & diagnose:** Work in a clean worktree off `origin/main`. Never point tests/scripts/sandboxes at real seller data (`anteroom/data/` or `~/Library/Application Support/Anteroom`) or mutate live listings. Read logs/events and state the root cause in one sentence before editing.
+3. **Test first, fix cleanly:** Reproduce as a failing test (pytest, Vitest, `node --test`, or `anteroom/e2e/`). For refactors, pin behavior with tests first and keep refactors separate from fixes/features. Shrink baselines (`basedpyright --writebaseline`, `scripts/check-design.py --write-baseline`, `ignore_imports`) when fixing debt—never add entries to silence checks. Keep extension log prefixes (`[EBAY]`, `[POSHMARK]`, ...) and stop at draft on live marketplace forms.
+4. **Verify & open a linked PR:** Run `./check.sh` (`--fast` while iterating) and `./sandbox.sh` / `./sandbox.sh --hosted` as needed, then open a PR starting with `Closes #<n>`.
 
 ## Verification
 
