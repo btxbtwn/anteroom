@@ -44,6 +44,7 @@ class VerifyChangePlanTests(unittest.TestCase):
         self.assertEqual(plan.sandbox_mode, "hosted")
         sandbox_step = next(s for s in plan.steps if s.id == "sandbox-evidence")
         self.assertIn("./sandbox.sh --hosted", sandbox_step.command)
+        self.assertIn("http://127.0.0.1:5175/cloud.html", sandbox_step.command)
 
     def test_high_stakes_service_triggers_code_proof_but_tests_and_migrations_do_not(self) -> None:
         high_stakes = verify_change.plan_verification([
@@ -72,6 +73,9 @@ class VerifyChangePlanTests(unittest.TestCase):
         self.assertIn("extension-forms", step_ids)
         self.assertIn("ios-sandbox", step_ids)
         self.assertIsNone(plan.sandbox_mode)
+        ext_step = next(s for s in plan.steps if s.id == "extension-forms")
+        self.assertIn("anteroom-extension/tools/form-sweep/ebay/sweep.js", ext_step.command)
+        self.assertIn("anteroom-extension/tools/form-sweep/ebay/compare.js", ext_step.command)
 
     def test_scripts_only_change_does_not_require_changelog_or_sandbox(self) -> None:
         plan = verify_change.plan_verification([

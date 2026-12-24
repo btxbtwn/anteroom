@@ -80,6 +80,8 @@ EXTENSION_FORM_HINTS: tuple[str, ...] = (
     "marketplaces/",
 )
 
+MARKETPLACES: tuple[str, ...] = ("ebay", "poshmark", "mercari", "depop", "etsy")
+
 IGNORED_TEST_SEGMENTS: tuple[str, ...] = (
     "/tests/",
     "/test/",
@@ -187,6 +189,16 @@ def _infer_ui_flows(web_ui_files: list[str]) -> tuple[str, ...]:
     return tuple(matched)
 
 
+def _infer_extension_marketplaces(extension_files: list[str]) -> tuple[str, ...]:
+    matched: list[str] = []
+    for path in extension_files:
+        lowered = path.lower()
+        for mp in MARKETPLACES:
+            if mp not in matched and (f"/{mp}/" in lowered or f"/{mp}." in lowered or f"{mp}-" in lowered or f"{mp}_" in lowered):
+                matched.append(mp)
+    return tuple(matched)
+
+
 def plan_verification(raw_files: list[str] | tuple[str, ...]) -> VerificationPlan:
     files = tuple(sorted({_normalize_path(f) for f in raw_files if _normalize_path(f)}))
     steps: list[VerificationStep] = []
@@ -203,12 +215,14 @@ def plan_verification(raw_files: list[str] | tuple[str, ...]) -> VerificationPla
         or f.startswith("anteroom/server/anteroom/models/")
         for f in files
     )
-    touches_extension_forms = any(
-        f.startswith("anteroom-extension/")
+    extension_form_files = [
+        f
+        for f in files
+        if f.startswith("anteroom-extension/")
         and not _is_test_path(f)
         and any(hint in f.lower() for hint in EXTENSION_FORM_HINTS)
-        for f in files
-    )
+    ]
+    touches_extension_forms = bool(extension_form_files)
     touches_ios = any(f.startswith("anteroom-ios/") or f.startswith("contracts/") for f in files)
     high_stakes_files = [f for f in files if _is_high_stakes_logic_path(f)]
 
@@ -221,6 +235,11 @@ def plan_verification(raw_files: list[str] | tuple[str, ...]) -> VerificationPla
         ui_flows = _infer_ui_flows(web_ui_files)
         needs_reduced_motion = True
         sandbox_cmd = "./sandbox.sh --hosted" if sandbox_mode == "hosted" else "./sandbox.sh"
+        sandbox_url = (
+            "http://127.0.0.1:5175/cloud.html"
+            if sandbox_mode == "hosted"
+            else "http://127.0.0.1:5174"
+        )
         flows_csv = ",".join(ui_flows)
         steps.append(
             VerificationStep(
@@ -229,7 +248,7 @@ def plan_verification(raw_files: list[str] | tuple[str, ...]) -> VerificationPla
                 command=(
                     f"{sandbox_cmd}  # in background, then:\n"
                     f"node anteroom/scripts/capture-evidence.mjs "
-                    f"--url http://127.0.0.1:5174 --flows {flows_csv} --out /tmp/anteroom-evidence"
+                    f"--url {sandbox_url} --flows {flows_csv} --out /tmp/anteroom-evidence"
                 ),
                 reason=(
                     f"Web UI changed ({len(web_ui_files)} file(s)); verify rendered desktop + phone "
@@ -272,15 +291,22 @@ def plan_verification(raw_files: list[str] | tuple[str, ...]) -> VerificationPla
         )
 
     if touches_extension_forms:
+        marketplaces = _infer_extension_marketplaces(extension_form_files) or ("<marketplace>",)
+        sweep_cmds = "\n".join(
+            f"node anteroom-extension/tools/form-sweep/{mp}/sweep.js "
+            f"&& node anteroom-extension/tools/form-sweep/{mp}/compare.js"
+            for mp in marketplaces
+        )
         steps.append(
             VerificationStep(
                 id="extension-forms",
                 title="Verify marketplace form matrix & sweep",
                 command=(
+                    f"{sweep_cmds}\n"
                     "cd anteroom && .venv/bin/python -m pytest -q server/tests/test_marketplace_value_matrix.py "
                     "&& node --test ../anteroom-extension/tests/marketplace-value-matrix.test.js"
                 ),
-                reason="Extension marketplace form-builder files changed; verify form matrix parity.",
+                reason="Extension marketplace form-builder files changed; run native sweep/compare and verify form matrix parity.",
             )
         )
 

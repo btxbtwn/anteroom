@@ -25,14 +25,16 @@ marking the PR ready.
 ## 2. Run runtime & visual verification (when Web UI or hosted flows changed)
 
 1. Boot the isolated sandbox indicated by the planner (`./sandbox.sh` for local,
-   `./sandbox.sh --hosted` for hosted auth/storage/Fly changes). Wait until the
-   sandbox UI responds on `http://127.0.0.1:5174`.
+   serving `http://127.0.0.1:5174`; `./sandbox.sh --hosted` for hosted
+   auth/storage/Fly changes, serving `http://127.0.0.1:5175/cloud.html`). Wait
+   until the sandbox UI responds on that URL.
 2. Capture desktop (`1440x900`) + phone (`390x844`) screenshots and machine-readable
-   console/pageerror/HTTP `>= 400` checks for the touched flows:
+   console/pageerror/HTTP `>= 400` checks for the touched flows using the URL
+   printed by the planner:
 
 ```bash
 node anteroom/scripts/capture-evidence.mjs \
-  --url http://127.0.0.1:5174 \
+  --url <url-from-planner> \
   --flows <flows-from-planner> \
   --out /tmp/anteroom-evidence
 ```
