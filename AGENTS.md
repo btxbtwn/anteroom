@@ -43,7 +43,7 @@ No other automatic publish or delist is allowed.
 
 ## Workflow & Verification
 
-- **Issue & branch:** Find or file an issue with testable **Done when** criteria; work in an isolated worktree off fresh `origin/main` named `<n>-<short-slug>`. Never point tests/sandboxes at real seller data (`anteroom/data/` or `~/Library/Application Support/Anteroom`) or mutate live seller listings.
+- **Issue & branch:** Find or file an issue with testable **Done when** criteria; work in an isolated worktree off fresh `origin/main` named `<n>-<short-slug>`. For multi-step or unattended builds, run [preflight](scripts/agent-skills/preflight/SKILL.md) then [autopilot](scripts/agent-skills/autopilot/SKILL.md). Never point tests/sandboxes at real seller data (`anteroom/data/` or `~/Library/Application Support/Anteroom`) or mutate live seller listings.
 - **Diagnose → test → fix:** State root cause in one sentence, reproduce as a failing test first, fix with the smallest change, and shrink baselines (`basedpyright --writebaseline`, `scripts/check-design.py --write-baseline`, `ignore_imports`) when fixing debt—never silence checks. Never mix refactors with fixes/features.
 - **Verify & Local CI mirror:** Follow [verify](scripts/agent-skills/verify/SKILL.md) (`python3 scripts/verify_change.py`, `./sandbox.sh` / `--hosted`, `./check.sh --fast` while iterating, `./check.sh` before a PR, or `--all`). Report failures and skips.
 - **Formal edge-case checks:** On pure decision/state-transition changes in publishing/delisting gates, pricing/auto-relist math, scheduling/cadence, or P&L, run a `code-proof` **Breeze** (`wp`) check before opening the PR (keep `.code-proof/` untracked; turn counterexamples into regression tests).

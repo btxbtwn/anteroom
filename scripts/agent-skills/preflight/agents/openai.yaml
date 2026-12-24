@@ -1,0 +1,4 @@
+interface:
+  display_name: "Preflight"
+  short_description: "Front-load one-way doors, technical choices, credentials, and design before autonomous work"
+  default_prompt: "Use $preflight to pull forward decisions, technical choices, credentials, and design questions before starting an autonomous build."
