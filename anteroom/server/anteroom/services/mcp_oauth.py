@@ -14,9 +14,11 @@ import os
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
+from anteroom import config
 from anteroom.models.mcp_token import McpOAuthConnection
 from anteroom.services import mcp_tokens
 
@@ -38,13 +40,67 @@ class McpConnectionError(ValueError):
     """Invalid connected-app operation."""
 
 
-def public_origin(host: str | None) -> str | None:
-    """The origin an app used to reach this server, from its ``Host`` header."""
+def _parse_host_header(host: str | None) -> tuple[str, int | None] | None:
+    """Parse a ``Host`` header into ``(lowercase_hostname, port)`` or None if invalid."""
     if not host or not _HOST.match(host):
         return None
-    name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-    scheme = "http" if name in _LOOPBACK else "https"
-    return f"{scheme}://{host}"
+    if ":" in host:
+        name, port_str = host.rsplit(":", 1)
+        port = int(port_str)
+        if not 1 <= port <= 65535:
+            return None
+        return name.lower(), port
+    return host.lower(), None
+
+
+def canonical_hosted_origin() -> str | None:
+    """Canonical ``scheme://host[:port]`` derived from ``config.HOSTED_URL``."""
+    raw = (config.HOSTED_URL or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname or port == 0:
+        return None
+    hostname = parsed.hostname.lower()
+    default_port = 443 if scheme == "https" else 80
+    if port is None or port == default_port:
+        return f"{scheme}://{hostname}"
+    return f"{scheme}://{hostname}:{port}"
+
+
+def public_origin(host: str | None) -> str | None:
+    """Validated public origin for OAuth metadata, WWW-Authenticate, and photo upload links.
+
+    Loopback hosts (127.0.0.1, localhost, testserver) continue working without production
+    config for local development and hosted sandboxes. All other hosts must match the
+    canonical origin configured by ``config.HOSTED_URL`` (default ``https://myanteroom.com``);
+    untrusted ``Host`` headers are refused.
+    """
+    parsed = _parse_host_header(host)
+    if parsed is None:
+        return None
+    hostname, port = parsed
+    if hostname in _LOOPBACK:
+        if port is None or port == 80:
+            return f"http://{hostname}"
+        return f"http://{hostname}:{port}"
+    canonical = canonical_hosted_origin()
+    if canonical is None:
+        return None
+    canon_parsed = urlsplit(canonical)
+    canon_scheme = canon_parsed.scheme.lower()
+    canon_host = (canon_parsed.hostname or "").lower()
+    canon_default = 443 if canon_scheme == "https" else 80
+    canon_port = canon_parsed.port or canon_default
+    effective_port = port if port is not None else canon_default
+    if hostname == canon_host and effective_port == canon_port:
+        return canonical
+    return None
 
 
 def metadata_url(origin: str) -> str:

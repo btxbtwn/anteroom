@@ -901,3 +901,31 @@ def test_crop_listing_photos_records_http_storage_error_per_photo_without_losing
     by_id = {p.id: p for p in _listing_photos(conv_id)}
     assert (by_id[first_id].width, by_id[first_id].height) == (600, 600)
     assert (by_id[second_id].width, by_id[second_id].height) == (600, 800)
+
+
+def test_create_photo_upload_url_ignores_forged_host_on_hosted(monkeypatch):
+    """A forged Host header on hosted cannot inject an arbitrary domain into upload_url or curl."""
+    from types import SimpleNamespace
+    from starlette.datastructures import Headers
+    from anteroom import config
+    from anteroom.services import local_requests, mcp_photo_tools
+
+    def fake_request(host: str, *, tailnet: bool = False):
+        hdrs = {"host": host}
+        if tailnet:
+            hdrs["tailscale-user-login"] = "owner@example.com"
+        return SimpleNamespace(headers=Headers(hdrs), base_url=f"http://{host}/")
+
+    assert mcp_photo_tools.origin_for(fake_request("evil.example"), hosted=True) == "https://myanteroom.com"
+    assert mcp_photo_tools.origin_for(fake_request("myanteroom.com"), hosted=True) == "https://myanteroom.com"
+    assert mcp_photo_tools.origin_for(fake_request("127.0.0.1:4320"), hosted=True) == "http://127.0.0.1:4320"
+    assert mcp_photo_tools.origin_for(fake_request("testserver"), hosted=True) == "http://testserver"
+
+    monkeypatch.setattr(config, "HOSTED_URL", "https://staging.myanteroom.com")
+    assert mcp_photo_tools.origin_for(fake_request("evil.example"), hosted=True) == "https://staging.myanteroom.com"
+    assert mcp_photo_tools.origin_for(fake_request("staging.myanteroom.com"), hosted=True) == "https://staging.myanteroom.com"
+
+    # Tailnet desktop uses configured private_origin rather than arbitrary Host header.
+    monkeypatch.setattr(local_requests, "_private_origin", "https://mac.tailnet.ts.net")
+    assert mcp_photo_tools.origin_for(fake_request("evil.example", tailnet=True), hosted=False) == "https://mac.tailnet.ts.net"
+

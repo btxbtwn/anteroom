@@ -341,14 +341,19 @@ def _hash(secret: str) -> str:
 
 
 def origin_for(request: Request, *, hosted: bool) -> str:
-    """The origin the assistant reached, for an upload link back to the same server."""
-    from anteroom.services.local_requests import came_through_tailnet
-    from anteroom.services.mcp_oauth import public_origin
+    """The validated origin for an upload link back to this server."""
+    from anteroom.services.local_requests import came_through_tailnet, private_origin
+    from anteroom.services.mcp_oauth import canonical_hosted_origin, public_origin
 
-    if hosted or came_through_tailnet(request.headers):
+    if hosted:
         origin = public_origin(request.headers.get("host"))
         if origin:
             return origin
+        return canonical_hosted_origin() or "https://myanteroom.com"
+    if came_through_tailnet(request.headers):
+        tailnet_origin = private_origin()
+        if tailnet_origin:
+            return tailnet_origin.rstrip("/")
     return str(request.base_url).rstrip("/")
 
 

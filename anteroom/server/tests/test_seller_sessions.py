@@ -461,3 +461,36 @@ def test_app_approval_page_opens_without_a_session(jwks, tmp_path):
     assert response.status_code == 200
     assert "<title>Anteroom</title>" in response.text
     assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+def test_mcp_oauth_refuses_forged_host_headers_and_pins_canonical_origin(client, monkeypatch):
+    from anteroom import config
+    from anteroom.services import mcp_oauth
+
+    # Forged Host cannot poison WWW-Authenticate or /.well-known/oauth-protected-resource.
+    for bad_host in ("evil.example", "myanteroom.com.evil.example", "sub.myanteroom.com", "myanteroom.com:8443", "127.0.0.1:0"):
+        assert mcp_oauth.public_origin(bad_host) is None
+        challenge = client.post("/api/mcp", json={}, headers={"Host": bad_host})
+        assert challenge.status_code == 401
+        assert challenge.headers["www-authenticate"] == "Bearer"
+        assert "evil" not in challenge.headers["www-authenticate"]
+        meta = client.get("/.well-known/oauth-protected-resource/api/mcp", headers={"Host": bad_host})
+        assert meta.status_code == 404
+
+    # Loopback / sandbox hosts continue working cleanly without production config.
+    for local_host, expected in (
+        ("127.0.0.1:4320", "http://127.0.0.1:4320"),
+        ("localhost:4320", "http://localhost:4320"),
+        ("testserver", "http://testserver"),
+    ):
+        assert mcp_oauth.public_origin(local_host) == expected
+        meta = client.get("/.well-known/oauth-protected-resource/api/mcp", headers={"Host": local_host})
+        assert meta.status_code == 200
+        assert meta.json()["resource"] == f"{expected}/api/mcp"
+
+    # Configured canonical HOSTED_URL is accepted (case-insensitive, default port normalized) and other hosts refused.
+    monkeypatch.setattr(config, "HOSTED_URL", "https://staging.myanteroom.com")
+    assert mcp_oauth.public_origin("staging.myanteroom.com") == "https://staging.myanteroom.com"
+    assert mcp_oauth.public_origin("STAGING.MYANTEROOM.COM:443") == "https://staging.myanteroom.com"
+    assert mcp_oauth.public_origin("myanteroom.com") is None
+
