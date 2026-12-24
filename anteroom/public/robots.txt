@@ -2,8 +2,10 @@ User-agent: *
 Allow: /
 Allow: /cross-listing
 Allow: /compare
+Allow: /mcp
 Allow: /faq
 Allow: /llms.txt
+Allow: /llms-full.txt
 Allow: /privacy
 Allow: /terms
 Disallow: /api/

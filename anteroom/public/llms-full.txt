@@ -1,0 +1,51 @@
+# Anteroom — Complete Product Reference for AI Assistants
+
+> Anteroom (`https://myanteroom.com`) is a cross-listing, inventory, analytics, and AI-agent workspace for online resellers selling on eBay, Poshmark, Mercari, Depop, and Etsy.
+
+## Supported Marketplaces & Integrations
+
+- **eBay** (official API): full category specifics, shipping/return policies, promoted listings confirmation, auto-offers, GTC auto-recreate, and sale detection.
+- **Poshmark** (Chrome Bridge + optional seller-approved cloud sessions): 1:1 native form fields, closet sharing schedules, offers to likers, bundle offers, sale detection, and auto-relist.
+- **Mercari** (Chrome Bridge + optional seller-approved cloud sessions): native categories, brands, shipping weights, prepaid label quotes, offers to likers, sale detection, and auto-relist.
+- **Depop** (Chrome Bridge + optional seller-approved cloud sessions): native categories, attributes, sizes, pricing, sale detection, and auto-relist.
+- **Etsy** (official API): taxonomy specifics, draft publishing, and a read-only Etsy Creativity Standards eligibility audit to flag non-compliant unsold listings.
+
+## Key Differentiators vs. Vendoo, List Perfectly, Flyp & Crosslist
+
+1. **1:1 Native Marketplace Forms:** Each marketplace tab mirrors the platform's exact native form fields, categories, and required attributes instead of a generic lowest-common-denominator form.
+2. **AI Photo Reading (Size Tags & Yardstick Measurements):** Runs independent photo reads on garment size tags and yardstick photos to populate blank size and measurement fields in inches before drafting listing copy.
+3. **Review-Before-Publish Safety Invariant:** Listing generation, category mapping, and draft creation always stop at a saved draft. Nothing publishes or delists automatically without explicit seller confirmation or an explicitly enabled, off-by-default opt-in automation.
+4. **Native Web, iOS & macOS Apps:** Capture photos at the rack on iPhone, batch-list on macOS (hosted sync or local-first mode), or work from any browser at `https://myanteroom.com`.
+5. **Hosted MCP Connector (`https://myanteroom.com/api/mcp`):** Connect Claude, ChatGPT, or Gemini to inspect inventory, verify listing claims against photos, query P&L/COGS, audit wholesale sourcing lots, stage draft edits, or run explicitly confirmed marketplace actions with granular permissions.
+6. **Wholesale Sourcing ROI Analysis:** Evaluates active PaperCrane and Raghouse wholesale bundles against the seller's actual sourced-inventory (COG > 0) performance baseline (average sale price, net before COG, fee rate, median days to sell, max landed cost per piece).
+7. **Built-In Reseller Bookkeeping:** Accrual and cash-basis Profit & Loss reporting, label-based Cost of Goods (COGS), inventory aging, offer analytics, CSV exports, and optional Plaid bank/card expense sync.
+
+## Opt-In Automations (All Off by Default)
+
+- **Post-Sale Auto-Delist & Auto-Adjust Quantity:** Ends sold items on other live marketplaces (with widening retries pinned to the original listing IDs), or decrements remaining stock on multi-quantity listings.
+- **Scheduled Draft Publishing:** Queue validated drafts on a daily cadence window or specific date/time for named marketplaces. Editing a scheduled draft unschedules it first.
+- **Unattended Auto-Relist & eBay Auto-Recreate:** Delist and relist stale listings within per-marketplace daily caps and filters while atomically updating tracked listing IDs.
+- **Poshmark & eBay Promotions:** Opt-in closet sharing, offers to likers, bundle offers, and eBay auto-offer rules.
+
+## Security & Privacy
+
+- Hosted seller data is isolated with per-seller row-level security (RLS) in Supabase Postgres.
+- Stored API keys and optional cloud session cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode) and never returned to clients.
+- MCP tools never return buyer PII (names, addresses, emails, messages) or secrets.
+- Anteroom does not sell seller data or run third-party tracking analytics inside signed-in workspaces.
+
+## Public Pages
+
+- Home: https://myanteroom.com/
+- Cross-Listing Guide: https://myanteroom.com/cross-listing
+- Compare Cross-Listers: https://myanteroom.com/compare
+- AI Agents & MCP: https://myanteroom.com/mcp
+- FAQ: https://myanteroom.com/faq
+- Concise LLM Index: https://myanteroom.com/llms.txt
+- Privacy Policy: https://myanteroom.com/privacy
+- Terms of Service: https://myanteroom.com/terms
+
+## Contact
+
+- Support: support@myanteroom.com
+- Privacy: privacy@myanteroom.com

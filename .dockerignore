@@ -35,8 +35,10 @@ anteroom/public/*
 !anteroom/public/robots.txt
 !anteroom/public/sitemap.xml
 !anteroom/public/llms.txt
+!anteroom/public/llms-full.txt
 !anteroom/public/cross-listing.html
 !anteroom/public/compare.html
+!anteroom/public/mcp.html
 !anteroom/public/faq.html
 !anteroom/public/assets/
 anteroom/public/assets/*

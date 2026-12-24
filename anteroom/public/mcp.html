@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anteroom MCP — Connect Claude, ChatGPT &amp; Gemini to Your Reselling Store</title>
+<meta name="description" content="Connect Claude, ChatGPT, or Gemini to your eBay, Poshmark, Mercari, Depop, and Etsy inventory via Anteroom's hosted MCP server with granular read, draft, and confirmed marketplace permissions.">
+<link rel="canonical" href="https://myanteroom.com/mcp">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Anteroom">
+<meta property="og:url" content="https://myanteroom.com/mcp">
+<meta property="og:title" content="Anteroom MCP — Connect Claude, ChatGPT &amp; Gemini to Your Reselling Store">
+<meta property="og:description" content="Hosted MCP connector for online resellers: inspect inventory, check P&amp;L and COGS, audit wholesale lots, verify listing photos, and stage edits with granular permissions.">
+<meta property="og:image" content="https://myanteroom.com/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Anteroom MCP",
+  "applicationCategory": "BusinessApplication",
+  "operatingSystem": "Web, iOS, macOS",
+  "url": "https://myanteroom.com/mcp",
+  "description": "Hosted Model Context Protocol (MCP) server for resellers selling on eBay, Poshmark, Mercari, Depop, and Etsy. Connect Claude, ChatGPT, or Gemini with explicit per-app permissions."
+}
+</script>
+<style>
+  :root { --bg: #fafaf9; --surface: #f5f5f4; --text: #1c1917; --muted: #57534e; --rule: #e7e5e4; --accent: #1c1917; --accent-fg: #fafaf9; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1917; --surface: #262220; --text: #f5f5f4; --muted: #a8a29e; --rule: #44403c; --accent: #f5f5f4; --accent-fg: #1c1917; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 740px; margin: 0 auto; padding: 48px 16px 72px; }
+  h1 { font-size: 32px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 20px; margin: 36px 0 10px; padding-top: 24px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 16px; margin: 20px 0 6px; }
+  p, li { margin: 0 0 12px; }
+  ul, ol { padding-left: 20px; }
+  code { background: var(--surface); border: 1px solid var(--rule); border-radius: 4px; padding: 1px 5px; font-size: 14px; }
+  .muted { color: var(--muted); }
+  .nav { margin-bottom: 28px; font-size: 14px; display: flex; flex-wrap: wrap; gap: 14px; }
+  .nav a { text-decoration: none; }
+  .nav a:hover { text-decoration: underline; }
+  a { color: inherit; }
+  .cta { display: inline-block; margin-top: 8px; padding: 10px 18px; border-radius: 8px;
+         background: var(--accent); color: var(--accent-fg); text-decoration: none; font-weight: 600; font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 16px 0 24px; }
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .card h3 { margin: 0 0 6px; }
+  .card p { margin: 0; font-size: 14px; color: var(--muted); }
+  footer { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <nav class="nav muted" aria-label="Primary">
+    <a href="/">Anteroom</a>
+    <a href="/cross-listing">Cross-Listing</a>
+    <a href="/compare">Compare</a>
+    <a href="/mcp">AI Agents &amp; MCP</a>
+    <a href="/faq">FAQ</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+  </nav>
+
+  <h1>Connect Claude, ChatGPT &amp; Gemini to your Anteroom store</h1>
+  <p class="muted">Anteroom includes a hosted Model Context Protocol (MCP) server at <code>https://myanteroom.com/api/mcp</code> so your AI assistant can inspect inventory, audit listings against photos, analyze P&amp;L and wholesale lots, and stage edits under strict seller-controlled permissions.</p>
+  <p><a class="cta" href="/?create-account">Create your free account</a></p>
+
+  <h2>What your AI assistant can do</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>Inventory &amp; Draft Auditing</h3>
+      <p>Search drafts and active listings across eBay, Poshmark, Mercari, Depop, and Etsy, inspect photos directly, read size tags and yardstick measurements, and verify listing fields against photos.</p>
+    </div>
+    <div class="card">
+      <h3>P&amp;L, Sales &amp; COGS Analytics</h3>
+      <p>Ask for profit-and-loss breakdowns, marketplace sell-through, aging/stale stock, offer activity, label-based Cost of Goods (COGS), and business expense summaries—with zero buyer PII exposed.</p>
+    </div>
+    <div class="card">
+      <h3>Wholesale Sourcing ROI</h3>
+      <p>Compare active PaperCrane and Raghouse wholesale bundles against your own sourced-inventory sales baseline (COG &gt; 0) and visually audit bundle photos before buying.</p>
+    </div>
+    <div class="card">
+      <h3>Compliance &amp; Store Hygiene</h3>
+      <p>Run read-only Etsy Creativity Standards audits, triage Needs Attention alerts (duplicates, unsent edits, failed jobs), manage labels/notes, and review import matches.</p>
+    </div>
+  </div>
+
+  <h2>Granular, fail-closed permissions</h2>
+  <p>Connected apps start with no access until you explicitly approve them in <em>Settings &rarr; Agents</em> or during OAuth consent. You control each capability independently and can revoke or lower permissions immediately:</p>
+  <ul>
+    <li><strong>Read-only access:</strong> Safe inspection of inventory, analytics, P&amp;L, expenses, and Needs Attention alerts without changing listings.</li>
+    <li><strong>Draft editing:</strong> Create drafts, upload/crop/reorder photos, stage field edits, and run AI draft generation—always stopping at a saved draft.</li>
+    <li><strong>Marketplace actions (off by default):</strong> Optional <code>draft</code> (save private marketplace drafts only) or <code>publish</code> permissions. Every publish, update, or delist requires explicit named marketplaces (never <code>"all"</code>), explicit confirmation, and runs the same validation checks as the UI.</li>
+  </ul>
+
+  <h2>How to connect</h2>
+  <ol>
+    <li>Sign in to <a href="/">myanteroom.com</a> and open <strong>Settings &rarr; Agents</strong>.</li>
+    <li>Connect via OAuth from Claude, ChatGPT, or Gemini using <code>https://myanteroom.com/api/mcp</code>, or create a scoped personal MCP token.</li>
+    <li>Select the exact permission levels you want that assistant to have.</li>
+  </ol>
+
+  <p><a class="cta" href="/?create-account">Get started with Anteroom</a></p>
+
+  <footer>
+    <a href="/">Home</a> &middot; <a href="/cross-listing">Cross-Listing</a> &middot; <a href="/compare">Compare Cross-Listers</a> &middot; <a href="/faq">FAQ</a> &middot; <a href="/privacy">Privacy</a> &middot; <a href="/terms">Terms</a> &middot; <a href="mailto:support@myanteroom.com">support@myanteroom.com</a>
+  </footer>
+</main>
+</body>
+</html>

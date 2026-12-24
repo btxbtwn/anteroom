@@ -10,7 +10,7 @@
 - **AI listing drafts & photo reading:** Draft titles, descriptions, item specifics, and pricing comps from photos, plus optional yardstick measurement reading and clothing size-tag reading.
 - **Post-sale auto-delist & quantity sync (opt-in):** Automatically delist sold items across other live marketplaces, or decrement remaining quantity on multi-quantity listings.
 - **Growth automations (opt-in):** Scheduled draft publishing, Poshmark closet sharing, offers to likers, bundle offers, eBay auto-offers, and auto-relist / eBay auto-recreate.
-- **Analytics & bookkeeping:** Sales ledger, P&L reporting, inventory aging, offer analytics, label-based Cost of Goods (COGS), and optional Plaid bank/card expense sync.
+- **Analytics, sourcing & bookkeeping:** Sales ledger, P&L reporting, inventory aging, offer analytics, label-based Cost of Goods (COGS), optional Plaid bank/card expense sync, wholesale lot ROI scoring (PaperCrane & Raghouse), and read-only Etsy Creativity Standards audits.
 - **Platforms:** Web (`https://myanteroom.com`), iOS app, macOS desktop app (including local-first mode), and the Anteroom Bridge Chrome extension.
 - **AI Agent / MCP support:** Connect Claude, ChatGPT, or Gemini to your Anteroom account via the hosted MCP endpoint (`https://myanteroom.com/api/mcp`) with granular read, draft, and opt-in marketplace permissions.
 
@@ -19,7 +19,9 @@
 - [Home](https://myanteroom.com/): Overview and sign-up for Anteroom.
 - [Cross-Listing Guide](https://myanteroom.com/cross-listing): How Anteroom cross-lists to eBay, Poshmark, Mercari, Depop, and Etsy.
 - [Compare Cross-Listers](https://myanteroom.com/compare): Side-by-side comparison of Anteroom vs. Vendoo, List Perfectly, Flyp, and Crosslist.
+- [AI Agents & MCP](https://myanteroom.com/mcp): How to connect Claude, ChatGPT, or Gemini to your Anteroom store via MCP.
 - [FAQ](https://myanteroom.com/faq): Answers to common questions about supported marketplaces, auto-delist, mobile/desktop apps, AI features, and security.
+- [Complete LLM Reference](https://myanteroom.com/llms-full.txt): Detailed plain-text reference of capabilities, automations, MCP tools, and security.
 - [Privacy Policy](https://myanteroom.com/privacy): How Anteroom handles seller data, cookies, and connected AI apps.
 - [Terms of Service](https://myanteroom.com/terms): Terms governing use of Anteroom.
 
