@@ -147,7 +147,10 @@ class LocalRequestMiddleware:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             else:
-                await JSONResponse({"detail": "Request must come from Anteroom's trusted address."},
-                                   status_code=403)(scope, receive, send)
+                await JSONResponse(
+                    {"detail": "Request must come from Anteroom's trusted address."},
+                    status_code=403,
+                    headers={"Cache-Control": "no-store"},
+                )(scope, receive, send)
             return
         await self.app(scope, receive, send)

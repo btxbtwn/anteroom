@@ -17,11 +17,13 @@ from collections.abc import Callable
 from threading import Event
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import event
 
+from anteroom import config
 from anteroom.database import in_worker_session
 from anteroom.routes import mcp_photo_uploads
 from anteroom.services import (
@@ -40,7 +42,7 @@ from anteroom.services import (
     mcp_tokens,
 )
 from anteroom.services.hosted_limits import limit_seller_submissions, read_bounded_body
-from anteroom.services.local_requests import came_through_tailnet
+from anteroom.services.local_requests import came_through_tailnet, origin_allowed
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
@@ -182,9 +184,95 @@ def _run_mcp_call(
     )
 
 
+def _is_hosted_request(request: Request) -> bool:
+    return getattr(request.state, "seller", None) is not None or hasattr(request.app.state, "session_verifier")
+
+
+def _canonical_origin(url: str) -> str | None:
+    """Return canonical ``scheme://host[:port]`` for an http(s) URL, or None if invalid."""
+    value = (url or "").strip()
+    if not value or value.lower() == "null":
+        return None
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return None
+    if not parsed.hostname or parsed.username or parsed.password or port == 0:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    if port is None or port == default_port:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def _allowed_hosted_origins() -> frozenset[str]:
+    canonical = _canonical_origin(config.HOSTED_URL)
+    return frozenset({canonical}) if canonical else frozenset()
+
+
+def _origin_is_allowed(raw_origin: str, *, is_hosted: bool) -> bool:
+    """Validate a single incoming HTTP Origin header against the active allowlist."""
+    if not raw_origin or raw_origin != raw_origin.strip() or raw_origin.lower() == "null":
+        return False
+    try:
+        parsed = urlsplit(raw_origin)
+        port = parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path != ""
+        or parsed.query != ""
+        or parsed.fragment != ""
+        or port == 0
+    ):
+        return False
+    canonical = _canonical_origin(raw_origin)
+    if canonical is None:
+        return False
+    if is_hosted:
+        return canonical in _allowed_hosted_origins()
+    # On desktop, allow local Anteroom UI origins (and active Tailscale Serve private origin),
+    # never Chrome extensions or external websites.
+    return origin_allowed(canonical, extension=False)
+
+
+def _origin_headers(request: Request) -> list[str]:
+    headers = request.headers
+    if hasattr(headers, "getlist"):
+        return headers.getlist("origin")
+    return [value for key, value in headers.items() if key.lower() == "origin"]
+
+
+def _reject_disallowed_origin(request: Request, *, is_hosted: bool) -> JSONResponse | None:
+    """Enforce MCP Streamable HTTP Origin validation when an Origin header is present."""
+    origins = _origin_headers(request)
+    if not origins:
+        return None
+    if len(origins) != 1 or not _origin_is_allowed(origins[0], is_hosted=is_hosted):
+        return JSONResponse(
+            {"detail": "Origin is not allowed for /api/mcp."},
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    return None
+
+
 @router.post("")
 async def mcp_post(request: Request):
-    is_hosted = getattr(request.state, "seller", None) is not None or hasattr(request.app.state, "session_verifier")
+    is_hosted = _is_hosted_request(request)
+    if rejected := _reject_disallowed_origin(request, is_hosted=is_hosted):
+        return rejected
     seller_obj = getattr(request.state, "seller", None) if is_hosted else None
     seller_id = getattr(seller_obj, "user_id", None) if seller_obj is not None else None
     hosted_token_id = getattr(request.state, "mcp_token_id", None) if is_hosted else None
@@ -495,12 +583,16 @@ async def _read_then_generate(conv_id: str, reads: dict) -> None:
 
 
 @router.get("")
-def mcp_get():
+def mcp_get(request: Request):
     """Streamable HTTP servers without unsolicited SSE streams return 405."""
+    if rejected := _reject_disallowed_origin(request, is_hosted=_is_hosted_request(request)):
+        return rejected
     return Response(status_code=405, headers={"Allow": "POST, DELETE", "Cache-Control": "no-store"})
 
 
 @router.delete("")
-def mcp_delete():
+def mcp_delete(request: Request):
     """Acknowledge MCP session termination."""
+    if rejected := _reject_disallowed_origin(request, is_hosted=_is_hosted_request(request)):
+        return rejected
     return Response(status_code=204, headers={"Cache-Control": "no-store"})

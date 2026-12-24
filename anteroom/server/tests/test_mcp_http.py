@@ -2679,3 +2679,143 @@ def test_hosted_logging_installs_mcp_audit_info_handler():
     assert '"seller_id":"11111111-2222-3333-4444-555555555555"' in emitted
     assert '"tool":"get_listing"' in emitted
 
+
+def test_mcp_origin_validation_desktop(monkeypatch):
+    """Desktop /api/mcp validates Origin on POST, GET, and DELETE (allowing missing or local UI origins only)."""
+    from fastapi import FastAPI
+    from anteroom.routes import mcp as mcp_route
+    from anteroom.services import local_requests
+
+    # Test both the full desktop app (with LocalRequestMiddleware) and a bare mount
+    # of mcp_route.router (proving routes/mcp.py itself enforces Origin).
+    bare_app = FastAPI()
+    bare_app.include_router(mcp_route.router)
+
+    for test_app in (app, bare_app):
+        client = TestClient(test_app)
+
+        # Missing Origin (non-browser MCP clients) is allowed.
+        assert _rpc(client, "ping").status_code == 200
+        assert client.get("/api/mcp").status_code == 405
+        assert client.delete("/api/mcp").status_code == 204
+
+        # Allowlisted local UI origins are allowed.
+        for allowed in ("http://127.0.0.1:4318", "http://localhost:5173"):
+            assert _rpc(client, "ping", extra_headers={"Origin": allowed}).status_code == 200
+            assert client.get("/api/mcp", headers={"Origin": allowed}).status_code == 405
+            assert client.delete("/api/mcp", headers={"Origin": allowed}).status_code == 204
+
+        # Untrusted origins (including null, empty, prefix/path tricks, hosted origin, and extensions) are 403 + no-store.
+        disallowed = (
+            "https://evil.example",
+            "http://127.0.0.1.evil.example:4318",
+            "http://localhost:9999",
+            "https://myanteroom.com",
+            "null",
+            "",
+            "http://127.0.0.1:4318/",
+            "http://127.0.0.1:4318/api/mcp",
+            "http://user@127.0.0.1:4318",
+            f"chrome-extension://{local_requests.STORE_BRIDGE_ID}",
+        )
+        for bad in disallowed:
+            for resp in (
+                _rpc(client, "ping", extra_headers={"Origin": bad}),
+                client.get("/api/mcp", headers={"Origin": bad}),
+                client.delete("/api/mcp", headers={"Origin": bad}),
+            ):
+                assert resp.status_code == 403, f"expected 403 for Origin={bad!r}, got {resp.status_code}"
+                assert resp.headers.get("cache-control") == "no-store"
+
+    # Duplicate Origin headers are rejected even if one is allowlisted.
+    bare_client = TestClient(bare_app)
+    dup = bare_client.post(
+        "/api/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        headers=[("Origin", "http://127.0.0.1:4318"), ("Origin", "https://evil.example")],
+    )
+    assert dup.status_code == 403
+    assert dup.headers.get("cache-control") == "no-store"
+
+    # Private Tailscale origin (when configured) is allowed on desktop.
+    monkeypatch.setattr(local_requests, "_private_origin", "https://mac.tailnet.ts.net")
+    assert _rpc(bare_client, "ping", extra_headers={"Origin": "https://mac.tailnet.ts.net"}).status_code == 200
+
+
+def test_mcp_origin_validation_hosted_unit(monkeypatch):
+    """Hosted /api/mcp allows missing Origin and canonical HOSTED_URL origin, rejecting all others with 403 + no-store."""
+    from fastapi import FastAPI
+    from anteroom import config
+    from anteroom.routes import mcp as mcp_route
+
+    hosted_app = FastAPI()
+    hosted_app.state.session_verifier = object()
+    hosted_app.include_router(mcp_route.router)
+    client = TestClient(hosted_app)
+
+    # Missing Origin is allowed.
+    assert _rpc(client, "ping").status_code == 200
+    assert client.get("/api/mcp").status_code == 405
+    assert client.delete("/api/mcp").status_code == 204
+
+    # Canonical hosted origin is allowed (case-insensitive scheme/host).
+    for allowed in ("https://myanteroom.com", "HTTPS://MYANTEROOM.COM"):
+        assert _rpc(client, "ping", extra_headers={"Origin": allowed}).status_code == 200
+        assert client.get("/api/mcp", headers={"Origin": allowed}).status_code == 405
+        assert client.delete("/api/mcp", headers={"Origin": allowed}).status_code == 204
+
+    # Untrusted origins (including desktop loopback, wrong scheme, subdomain spoofing, null, path) are 403 + no-store.
+    for bad in (
+        "https://evil.example",
+        "https://myanteroom.com.evil.example",
+        "http://myanteroom.com",
+        "https://sub.myanteroom.com",
+        "http://127.0.0.1:4318",
+        "null",
+        "",
+        "https://myanteroom.com/",
+        "https://myanteroom.com/api/mcp",
+        "https://user@myanteroom.com",
+    ):
+        for resp in (
+            _rpc(client, "ping", extra_headers={"Origin": bad}),
+            client.get("/api/mcp", headers={"Origin": bad}),
+            client.delete("/api/mcp", headers={"Origin": bad}),
+        ):
+            assert resp.status_code == 403, f"expected 403 for Origin={bad!r}, got {resp.status_code}"
+            assert resp.headers.get("cache-control") == "no-store"
+
+    # Custom HOSTED_URL is respected dynamically.
+    monkeypatch.setattr(config, "HOSTED_URL", "https://staging.myanteroom.com")
+    assert _rpc(client, "ping", extra_headers={"Origin": "https://staging.myanteroom.com"}).status_code == 200
+    refused = _rpc(client, "ping", extra_headers={"Origin": "https://myanteroom.com"})
+    assert refused.status_code == 403
+    assert refused.headers.get("cache-control") == "no-store"
+
+
+def test_hosted_mcp_origin_validation_end_to_end(cloud, signing_keys):  # noqa: F811
+    """End-to-end hosted app enforces Origin on /api/mcp alongside seller auth."""
+    client, _ = cloud
+    auth = headers(signing_keys, USER_ID)
+
+    # Missing Origin is allowed.
+    assert _rpc(client, "ping", extra_headers=auth).status_code == 200
+    assert client.get("/api/mcp", headers=auth).status_code == 405
+    assert client.delete("/api/mcp", headers=auth).status_code == 204
+
+    # Canonical hosted origin is allowed.
+    ok_headers = {**auth, "Origin": "https://myanteroom.com"}
+    assert _rpc(client, "ping", extra_headers=ok_headers).status_code == 200
+    assert client.get("/api/mcp", headers=ok_headers).status_code == 405
+    assert client.delete("/api/mcp", headers=ok_headers).status_code == 204
+
+    # Untrusted Origin is rejected with 403 + Cache-Control: no-store.
+    bad_headers = {**auth, "Origin": "https://evil.example"}
+    for resp in (
+        _rpc(client, "ping", extra_headers=bad_headers),
+        client.get("/api/mcp", headers=bad_headers),
+        client.delete("/api/mcp", headers=bad_headers),
+    ):
+        assert resp.status_code == 403
+        assert resp.headers.get("cache-control") == "no-store"
+
