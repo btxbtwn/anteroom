@@ -44,3 +44,6 @@ deploy/fly/staging.generated.toml
 
 # Local eval hillclimb state, reports, and round outputs (scripts/eval_hillclimb.py).
 .hillclimb/
+
+# Local per-task agent handoff ledgers (scripts/agent-skills/checker/SKILL.md).
+.agent-ledger/

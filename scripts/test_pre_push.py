@@ -1,6 +1,7 @@
 """Exercise the installed Git hook locally without contacting a remote."""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -188,6 +189,29 @@ class PrePush(unittest.TestCase):
         hook.write_text("existing")
         self.install(ok=False)
         self.assertEqual(hook.read_text(), "existing")
+
+
+class RepoAgentSkills(unittest.TestCase):
+    def test_all_repo_skills_wired_and_valid(self):
+        skills_dir = SETUP.with_name("agent-skills")
+        skill_dirs = sorted(p.name for p in skills_dir.iterdir() if p.is_dir())
+        self.assertIn("checker", skill_dirs)
+
+        setup_text = SETUP.read_text(encoding="utf-8")
+        match = re.search(r"for skill in ([^;]+); do", setup_text)
+        self.assertIsNotNone(match, "Missing repo skill loop in setup-agent-tools.sh")
+        wired_skills = sorted(match.group(1).split())
+        self.assertEqual(wired_skills, skill_dirs)
+
+        for name in skill_dirs:
+            skill_md = skills_dir / name / "SKILL.md"
+            self.assertTrue(skill_md.is_file(), f"Missing {skill_md}")
+            text = skill_md.read_text(encoding="utf-8")
+            fm = re.match(r"\A---\n(.*?)\n---\n", text, re.DOTALL)
+            self.assertIsNotNone(fm, f"Missing YAML frontmatter in {skill_md}")
+            header = fm.group(1)
+            self.assertRegex(header, rf"(?m)^name:\s*{re.escape(name)}\s*$")
+            self.assertRegex(header, r"(?m)^description:\s*\S+")
 
 
 if __name__ == "__main__":
