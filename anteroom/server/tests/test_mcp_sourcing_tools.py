@@ -1607,3 +1607,234 @@ def test_get_sourcing_lot_photos_enforces_real_safe_fetch_ssrf_guards():
     assert "not allowed" in reasons[2]
 
 
+def test_parse_thriftvintage_products_filters_and_normalizes():
+    products = [
+        {
+            "id": 1001,
+            "title": "Wholesale 80s/90s Women's High Waisted Jeans (10 Pieces)",
+            "handle": "wholesale-high-waisted-jeans",
+            "body_html": "<p>Vintage denim lot &amp; curated washes.</p>",
+            "published_at": "2026-12-20T12:00:00-05:00",
+            "vendor": "Thrift Vintage Fashion",
+            "product_type": "Bottoms",
+            "tags": ["W1 Bottoms", "Grade A"],
+            "variants": [
+                {"id": 11, "title": "Sold Out Cheap", "price": "50.00", "available": False, "grams": 4536},
+                {"id": 12, "title": "Grade A Mix", "price": "170.00", "available": True, "grams": 4990},
+                {"id": 13, "title": "Premium Mix", "price": "220.00", "available": True, "grams": 4990},
+            ],
+            "images": [
+                {"src": "https://cdn.shopify.com/s/files/1/jeans-1.jpg"},
+                {"src": "//cdn.shopify.com/s/files/1/jeans-2.jpg"},
+                {"src": "http://insecure.example.com/skip.jpg"},
+            ],
+        },
+        {
+            "id": 1002,
+            "title": "200lbs Mens Levis Jeans B/C Grade Mix",
+            "handle": "200lbs-levis",
+            "body_html": "<p>Bulk denim by weight only, no piece count.</p>",
+            "vendor": "Sale Page",
+            "product_type": "",
+            "tags": ["W1 B Grade"],
+            "variants": [{"id": 21, "title": "Default Title", "price": "350.00", "available": True, "grams": 90718}],
+            "images": [],
+        },
+        {
+            "id": 1003,
+            "title": "Out of Stock Sweaters (15 Pieces)",
+            "handle": "oos-sweaters",
+            "body_html": "<p>Gone.</p>",
+            "vendor": "Thrift Vintage Fashion",
+            "product_type": "Sweaters",
+            "tags": [],
+            "variants": [{"id": 31, "title": "Default Title", "price": "120.00", "available": False, "grams": 4536}],
+            "images": [],
+        },
+        {
+            "id": 1004,
+            "title": "Men's & Women's Curated Mystery Box (25 / 50 Pieces)",
+            "handle": "unisex-mystery-box",
+            "body_html": "<p>Includes curated vintage outerwear.</p>",
+            "vendor": "Wholesale Vintage Fashion",
+            "product_type": "Outerwear",
+            "tags": ["W1 B Grade"],
+            "variants": [
+                {"id": 41, "title": "25 Pieces (20 LBS)", "price": "250.00", "available": True, "grams": 0},
+                {"id": 42, "title": "50 Pieces (40 LBS)", "price": "450.00", "available": True, "grams": 0},
+            ],
+            "images": [{"src": "https://cdn.shopify.com/s/files/1/box.jpg"}],
+        },
+    ]
+
+    lots = sourcing_catalog.parse_thriftvintage_products(products)
+    assert [lot["external_id"] for lot in lots] == ["1001", "1004"]
+
+    jeans = lots[0]
+    assert jeans["supplier"] == sourcing_catalog.SUPPLIER_THRIFT_VINTAGE
+    assert jeans["price_cents"] == 17000
+    assert jeans["qty"] == 10
+    assert jeans["weight_oz"] == round(4990 / 28.349523125)
+    assert jeans["grade"] == "a"
+    assert jeans["department"] == "Women"
+    assert jeans["description"] == "Vintage denim lot & curated washes."
+    assert jeans["images_json"] == [
+        "https://cdn.shopify.com/s/files/1/jeans-1.jpg",
+        "https://cdn.shopify.com/s/files/1/jeans-2.jpg",
+    ]
+    assert jeans["url"] == "https://thriftvintagefashion.com/products/wholesale-high-waisted-jeans"
+    assert sourcing_catalog.supplier_card_fee_rate(sourcing_catalog.SUPPLIER_THRIFT_VINTAGE) == 0.0
+    assert jeans["est_landed_cents"] == jeans["price_cents"] + jeans["est_shipping_cents"]
+
+    box = lots[1]
+    assert box["qty"] == 25
+    assert box["weight_oz"] == 20 * 16
+    assert box["grade"] == "b"
+    assert box["department"] == "Unisex"
+
+    # Numeric variant qty ("25" vs "50"), range lower-bound ("10-15 Pieces"), and variant-level grade ("Grade C").
+    variant_edge_cases = [
+        {
+            "id": 1005,
+            "title": "Mystery Box (25 / 50 Pieces)",
+            "handle": "numeric-variant-box",
+            "body_html": "<p>Assorted mix.</p>",
+            "vendor": "Thrift Vintage Fashion",
+            "product_type": "Bundles",
+            "tags": [],
+            "options": [{"name": "Piece Count", "position": 1}],
+            "variants": [
+                {"id": 51, "title": "25", "option1": "25", "price": "250.00", "available": True, "grams": 4536},
+                {"id": 52, "title": "50", "option1": "50", "price": "450.00", "available": True, "grams": 9072},
+            ],
+            "images": [],
+        },
+        {
+            "id": 1006,
+            "title": "Wholesale Sweaters (10-15 Pieces)",
+            "handle": "variant-grade-sweaters",
+            "body_html": "<p>Assorted sweaters.</p>",
+            "vendor": "Thrift Vintage Fashion",
+            "product_type": "Sweaters",
+            "tags": [],
+            "variants": [
+                {"id": 61, "title": "Grade C", "price": "50.00", "available": True, "grams": 4536},
+                {"id": 62, "title": "Grade A", "price": "100.00", "available": True, "grams": 4536},
+            ],
+            "images": [],
+        },
+        {
+            "id": 1007,
+            "title": "Ambiguous Slash Box (25 / 50 Pieces)",
+            "handle": "ambiguous-slash-box",
+            "body_html": "<p>No variant piece count.</p>",
+            "vendor": "Thrift Vintage Fashion",
+            "product_type": "Bundles",
+            "tags": [],
+            "variants": [
+                {"id": 71, "title": "Default Title", "price": "250.00", "available": True, "grams": 4536},
+            ],
+            "images": [],
+        },
+    ]
+    edge_lots = sourcing_catalog.parse_thriftvintage_products(variant_edge_cases)
+    assert [lot["external_id"] for lot in edge_lots] == ["1005", "1006"]
+    assert edge_lots[0]["qty"] == 25
+    assert edge_lots[1]["qty"] == 10
+    assert edge_lots[1]["grade"] == "c"
+
+
+def test_sync_thriftvintage_paginates_and_preserves_catalog_on_incomplete_sweep(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from anteroom.database import engine
+
+    _seed_lot(
+        supplier=sourcing_catalog.SUPPLIER_THRIFT_VINTAGE,
+        external_id="old-lot",
+        title="Old Thrift Vintage Lot (10 Pieces)",
+    )
+
+    page1_products = [
+        {
+            "id": "new-lot-1",
+            "title": "Wholesale Vintage Flannels (12 Pieces)",
+            "handle": "vintage-flannels",
+            "body_html": "<p>Assorted flannels.</p>",
+            "vendor": "Thrift Vintage Fashion",
+            "product_type": "Shirts",
+            "tags": [],
+            "variants": [{"id": 1, "title": "Default Title", "price": "120.00", "available": True, "grams": 4536}],
+            "images": [{"src": "https://cdn.shopify.com/s/files/1/flannel.jpg"}],
+        }
+    ]
+
+    async def fake_partial(_client, page: int, *, timeout: float = 25.0):
+        if page == 1:
+            return page1_products
+        raise httpx.HTTPError("page 2 transient failure")
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_thriftvintage_page", fake_partial)
+    partial_stats = asyncio.run(sourcing_catalog.sync_thriftvintage(engine, page_delay=0))
+    assert partial_stats["active"] == 1
+    assert partial_stats["marked_inactive"] == 0
+
+    with SessionLocal() as db:
+        old_row = db.get(SourcingLot, f"{sourcing_catalog.SUPPLIER_THRIFT_VINTAGE}:old-lot")
+        assert old_row is not None and old_row.status == "active"
+
+    async def fake_complete(_client, page: int, *, timeout: float = 25.0):
+        return page1_products if page == 1 else []
+
+    monkeypatch.setattr(sourcing_catalog, "_fetch_thriftvintage_page", fake_complete)
+    complete_stats = asyncio.run(sourcing_catalog.sync_thriftvintage(engine, page_delay=0))
+    assert complete_stats["active"] == 1
+    assert complete_stats["marked_inactive"] == 1
+
+    with SessionLocal() as db:
+        old_row = db.get(SourcingLot, f"{sourcing_catalog.SUPPLIER_THRIFT_VINTAGE}:old-lot")
+        new_row = db.get(SourcingLot, f"{sourcing_catalog.SUPPLIER_THRIFT_VINTAGE}:new-lot-1")
+        assert old_row is not None and old_row.status == "inactive"
+        assert new_row is not None and new_row.status == "active"
+
+
+def test_mcp_search_sourcing_lots_supports_thriftvintage_supplier():
+    with SessionLocal() as db:
+        for i in range(6):
+            _seed_sold_item(
+                db,
+                conv_id=f"tvf-sold-{i}",
+                title=f"Vintage Denim Jacket {i}",
+                brand="Levi's",
+                category="Women > Jackets",
+                cost=10.0,
+                sale_price=48.0,
+                fees=6.0,
+            )
+        db.commit()
+
+    lot_id = _seed_lot(
+        supplier=sourcing_catalog.SUPPLIER_THRIFT_VINTAGE,
+        external_id="tvf-9001",
+        title="Wholesale Vintage Denim Jackets (10 Pieces)",
+    )
+    _seed_lot(
+        supplier=sourcing_catalog.SUPPLIER_RAGHOUSE,
+        external_id="rh-9002",
+        title="Raghouse Denim Jackets (10 pcs)",
+    )
+
+    client = TestClient(app)
+    data, is_err = _call(client, "search_sourcing_lots", {"supplier": "thriftvintage"})
+    assert is_err is False
+    assert [lot["id"] for lot in data["lots"]] == [lot_id]
+    assert data["lots"][0]["projection"]["offer_guidance"]["suggested_offer_usd"] is None
+
+    detail, is_err = _call(client, "get_sourcing_lot", {"lot_id": lot_id})
+    assert is_err is False
+    assert detail["supplier"] == "thriftvintage"
+
+
+

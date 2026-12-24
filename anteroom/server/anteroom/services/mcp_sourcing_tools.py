@@ -5,8 +5,8 @@ All tools here are read-only and never contact marketplaces:
   baseline from Anteroom's analytics rows, excluding ``$0`` personal-closet or
   friend sales that would otherwise inflate wholesale profit projections.
 - ``search_sourcing_lots`` and ``get_sourcing_lot`` read the shared, background-
-  synced supplier catalog (PaperCrane Wholesale, Raghouse) and score each lot
-  against the seller's sourcing profile.
+  synced supplier catalog (PaperCrane Wholesale, Raghouse, Thrift Vintage Fashion)
+  and score each lot against the seller's sourcing profile.
 - ``get_sourcing_lot_photos`` fetches a synced lot's stored photos (and
   optionally sampled video keyframes) after the DB session closes and returns
   them as resized MCP image content blocks.
@@ -50,15 +50,15 @@ TOOLS: list[dict[str, Any]] = [
     tool_def(
         "search_sourcing_lots",
         "Search wholesale sourcing lots",
-        "Search active wholesale bundles (PaperCrane, Raghouse) ranked by projected ROI "
+        "Search active wholesale bundles (PaperCrane, Raghouse, Thrift Vintage) ranked by ROI "
         "against the seller's sourced-sales profile, with offer guidance. Filter by supplier, "
         "landed $/pc, total cost, grade, category, keyword, or new drops. Use get_sourcing_lot "
-        "for details and get_sourcing_lot_photos to visually audit condition and brand mix. "
-        "See projection.comp_warning for store-wide comps. Read-only.",
+        "for details and get_sourcing_lot_photos to audit photos. See projection.comp_warning "
+        "for store-wide comps. Read-only.",
         {
             "supplier": prop(
                 "string",
-                "Wholesale supplier catalog to search ('all', 'papercrane', or 'raghouse').",
+                "Wholesale supplier catalog to search ('all', 'papercrane', 'raghouse', or 'thriftvintage').",
                 enum=[sourcing.SUPPLIER_ALL, *KNOWN_SUPPLIERS],
                 default=sourcing.SUPPLIER_ALL,
             ),
@@ -104,7 +104,8 @@ TOOLS: list[dict[str, Any]] = [
         {
             "lot_id": prop(
                 "string",
-                "Lot ID (e.g. 'papercrane:<uuid>' or 'raghouse:<id>') or supplier external ID from search_sourcing_lots.",
+                "Lot ID (e.g. 'papercrane:<uuid>', 'raghouse:<id>', or 'thriftvintage:<id>') "
+                "or supplier external ID from search_sourcing_lots.",
                 max_length=128,
             ),
             "range_days": prop(
@@ -127,7 +128,8 @@ TOOLS: list[dict[str, Any]] = [
         {
             "lot_id": prop(
                 "string",
-                "Lot ID (e.g. 'papercrane:<uuid>' or 'raghouse:<id>') or supplier external ID from search_sourcing_lots.",
+                "Lot ID (e.g. 'papercrane:<uuid>', 'raghouse:<id>', or 'thriftvintage:<id>') "
+                "or supplier external ID from search_sourcing_lots.",
                 max_length=128,
             ),
             "photo_indices": prop(
