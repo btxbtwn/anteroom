@@ -1,6 +1,6 @@
 import { expect, test as base, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
-import { isIgnoredPageError } from "./pageErrors";
+import { runPageWithTeardown } from "./pageErrors";
 
 // A 1x1 white PNG, enough for an upload; the sandbox provider never reads photos.
 const PIXEL = Buffer.from(
@@ -29,14 +29,7 @@ export const test = base.extend<{ phone: boolean; createConversation: (data: { t
   },
   // Any uncaught error in the page fails the test, so a broken screen cannot pass quietly.
   page: async ({ page, baseURL }, use) => {
-    const errors: string[] = [];
-    // Ignore WebKit's cancelled same-origin reads and benign ResizeObserver
-    // notices, which the app itself also treats as non-errors.
-    page.on("pageerror", (error) => {
-      if (isIgnoredPageError(error.message, baseURL)) return;
-      errors.push(error.message);
-    });
-    await use(page);
+    const errors = await runPageWithTeardown(page, baseURL, use);
     expect(errors, "uncaught errors in the page").toEqual([]);
   },
 });

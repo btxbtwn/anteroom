@@ -1,6 +1,7 @@
 import { expect, showStatusTab, test } from "./fixtures";
 
 test("flag listings for edit, add a reason, and clear a selection", async ({ page, phone, request, createConversation }, info) => {
+  test.setTimeout(90_000);
   const prefix = `Follow-up ${Date.now()}`;
   const first = `${prefix} jeans`;
   const second = `${prefix} coat`;

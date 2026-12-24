@@ -20,3 +20,36 @@ export function isIgnoredPageError(message: string, baseURL: string | undefined)
   );
   return cancelledRead.test(message);
 }
+
+export interface PageLifecycleTarget {
+  on(event: "pageerror", listener: (error: Error) => void): unknown;
+  off(event: "pageerror", listener: (error: Error) => void): unknown;
+  unrouteAll(options?: { behavior?: "wait" | "ignoreErrors" | "default" }): Promise<void>;
+}
+
+/**
+ * Run a Playwright test against a page, collect uncaught page errors while the
+ * test body is active, and detach all route handlers before context teardown so
+ * background polling cannot reject mid-fetch with "Response has been disposed".
+ */
+export async function runPageWithTeardown<T extends PageLifecycleTarget>(
+  page: T,
+  baseURL: string | undefined,
+  use: (page: T) => Promise<void>,
+): Promise<string[]> {
+  const errors: string[] = [];
+  let finished = false;
+  const onPageError = (error: Error) => {
+    if (finished || isIgnoredPageError(error.message, baseURL)) return;
+    errors.push(error.message);
+  };
+  page.on("pageerror", onPageError);
+  try {
+    await use(page);
+  } finally {
+    finished = true;
+    page.off("pageerror", onPageError);
+    await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+  }
+  return errors;
+}
