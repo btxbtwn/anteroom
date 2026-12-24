@@ -6,7 +6,7 @@ import { clearImportAll, startImportAll, type Importer } from "../../importAll";
 import { MarketplaceImportScreen, MarketplaceImportStatus } from "./MarketplaceImport";
 
 const { useQuery, useMutation } = vi.hoisted(() => ({ useQuery: vi.fn(), useMutation: vi.fn() }));
-vi.mock("@tanstack/react-query", () => ({ useQuery, useMutation, useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
+vi.mock("@tanstack/react-query", () => ({ keepPreviousData: (prev: unknown) => prev, useQuery, useMutation, useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
 
 let accounts: Record<string, unknown> = {};
 beforeEach(() => {
