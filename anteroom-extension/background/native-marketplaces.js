@@ -172,9 +172,36 @@ async function runNativeMarketplace(msg) {
 const NATIVE_OPERATION_JOURNAL_PREFIX = 'native_operation_';
 const NATIVE_OPERATION_JOURNAL_LIMIT = 200;
 const NATIVE_OPERATION_JOURNAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const NATIVE_SHOP_BEFORE_TTL_MS = 24 * 60 * 60 * 1000;
+const NATIVE_SHOP_BEFORE_MAX_SLUGS = 200;
 
 function isStorageJournalSettled(entry) {
   return Boolean(entry?.finished && (entry.result?.ok === true || entry.result?.safe_to_retry === true));
+}
+
+function shopBeforeTimestamp(entry) {
+  const captured = Number(entry?.shop_before?.captured_at);
+  if (Number.isFinite(captured) && captured > 0) return captured;
+  const at = Number(entry?.at);
+  return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
+function isShopBeforeExpired(entry, now = Date.now()) {
+  if (!entry || !Object.hasOwn(entry, 'shop_before') || entry.shop_before == null) return false;
+  const at = shopBeforeTimestamp(entry);
+  return at > 0 && now - at > NATIVE_SHOP_BEFORE_TTL_MS;
+}
+
+function sanitizeJournalShopBefore(entry, now = Date.now()) {
+  if (!entry || !Object.hasOwn(entry, 'shop_before')) return entry;
+  if (isStorageJournalSettled(entry) || entry.shop_before == null || isShopBeforeExpired(entry, now)) {
+    const { shop_before: _dropped, ...compact } = entry;
+    return compact;
+  }
+  const raw = entry.shop_before;
+  if (typeof raw !== 'object' || !Array.isArray(raw.seen)) return entry;
+  if (raw.seen.length <= NATIVE_SHOP_BEFORE_MAX_SLUGS) return entry;
+  return { ...entry, shop_before: { ...raw, seen: raw.seen.slice(0, NATIVE_SHOP_BEFORE_MAX_SLUGS), head_only: true } };
 }
 
 // Bound persisted journal entries by TTL and count so chrome.storage.local never
@@ -342,17 +369,128 @@ async function saveStorageJournal(prefix, key, entry, options) {
   return queueJournalSave(prefix, () => writeStorageJournal(prefix, key, entry, options));
 }
 
-async function saveNativeOperationJournal(key, entry) {
-  let next = { ...entry, at: Date.now() };
-  if (isStorageJournalSettled(next) && Object.hasOwn(next, 'shop_before')) {
-    const { shop_before: _dropped, ...compact } = next;
-    next = compact;
+const shopBeforeScannedPrefixes = new Set();
+
+async function scanExpiredShopBeforeInStorage(prefix, now = Date.now(), { keepKey = '' } = {}) {
+  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.set !== 'function') return;
+  let all;
+  try {
+    all = await chrome.storage.local.get(null);
+  } catch {
+    return;
   }
-  await saveStorageJournal(NATIVE_OPERATION_JOURNAL_PREFIX, key, next, {
-    maxSettled: NATIVE_OPERATION_JOURNAL_LIMIT,
-    ttlMs: NATIVE_OPERATION_JOURNAL_TTL_MS,
+  shopBeforeScannedPrefixes.add(prefix);
+  if (!all || typeof all !== 'object') return;
+  const trackKey = `${JOURNAL_INDEX_PREFIX}shop_before_${prefix}`;
+  const tracked = {};
+  const updates = {};
+  for (const [k, item] of Object.entries(all)) {
+    if (!k.startsWith(prefix) || !item || typeof item !== 'object') continue;
+    if (!Object.hasOwn(item, 'shop_before') || item.shop_before == null) continue;
+    if (k !== keepKey && (isStorageJournalSettled(item) || isShopBeforeExpired(item, now))) {
+      const { shop_before: _dropped, ...compact } = item;
+      updates[k] = compact;
+    } else {
+      const at = shopBeforeTimestamp(item) || now;
+      tracked[k] = at;
+    }
+  }
+  if (!Object.keys(updates).length && !Object.keys(tracked).length) return;
+  updates[trackKey] = tracked;
+  try {
+    await chrome.storage.local.set(updates);
+  } catch { /* Best-effort cleanup. */ }
+}
+
+async function pruneExpiredShopBefore(prefix, now = Date.now(), { keepKey = '' } = {}) {
+  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.set !== 'function') return;
+  const trackKey = `${JOURNAL_INDEX_PREFIX}shop_before_${prefix}`;
+  let tracked;
+  try {
+    tracked = (await chrome.storage.local.get(trackKey))?.[trackKey];
+  } catch {
+    return;
+  }
+  if (!tracked || typeof tracked !== 'object') {
+    if (!shopBeforeScannedPrefixes.has(prefix)) {
+      await scanExpiredShopBeforeInStorage(prefix, now, { keepKey });
+    }
+    return;
+  }
+  const expiredKeys = [];
+  const nextTracked = {};
+  for (const [k, rawAt] of Object.entries(tracked)) {
+    const at = Number(rawAt);
+    if (k !== keepKey && Number.isFinite(at) && at > 0 && now - at > NATIVE_SHOP_BEFORE_TTL_MS) {
+      expiredKeys.push(k);
+    } else if (Number.isFinite(at) && at > 0) {
+      nextTracked[k] = at;
+    }
+  }
+  if (!expiredKeys.length) return;
+  try {
+    const stored = await chrome.storage.local.get(expiredKeys);
+    const updates = { [trackKey]: nextTracked };
+    for (const k of expiredKeys) {
+      const item = stored?.[k];
+      if (item && Object.hasOwn(item, 'shop_before')) {
+        const { shop_before: _dropped, ...compact } = item;
+        updates[k] = compact;
+      }
+    }
+    await chrome.storage.local.set(updates);
+  } catch { /* Best-effort cleanup; next write retries. */ }
+}
+
+async function trackShopBeforeEntry(prefix, key, entry, now = Date.now()) {
+  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.set !== 'function') return;
+  const trackKey = `${JOURNAL_INDEX_PREFIX}shop_before_${prefix}`;
+  let tracked = {};
+  try {
+    const raw = (await chrome.storage.local.get(trackKey))?.[trackKey];
+    if (raw && typeof raw === 'object') tracked = { ...raw };
+  } catch {
+    return;
+  }
+  const hasShopBefore = Boolean(entry && Object.hasOwn(entry, 'shop_before') && entry.shop_before != null);
+  const hadKey = Object.hasOwn(tracked, key);
+  if (hasShopBefore) {
+    tracked[key] = shopBeforeTimestamp(entry) || now;
+  } else if (hadKey) {
+    delete tracked[key];
+  } else {
+    return;
+  }
+  try {
+    await chrome.storage.local.set({ [trackKey]: tracked });
+  } catch { /* Best-effort index maintenance. */ }
+}
+
+async function updateNativeOperationReceipt(key, receipt) {
+  return queueJournalSave(NATIVE_OPERATION_JOURNAL_PREFIX, async () => {
+    const now = Date.now();
+    const journal = (await chrome.storage.local.get(key))?.[key] || {};
+    const merged = sanitizeJournalShopBefore({ ...journal, ...receipt }, now);
+    await chrome.storage.local.set({ [key]: merged });
+    await trackShopBeforeEntry(NATIVE_OPERATION_JOURNAL_PREFIX, key, merged, now);
+    return merged;
   });
-  return next;
+}
+
+async function saveNativeOperationJournal(key, entry) {
+  return queueJournalSave(NATIVE_OPERATION_JOURNAL_PREFIX, async () => {
+    const now = Date.now();
+    const sanitized = sanitizeJournalShopBefore(entry, now);
+    const next = { ...sanitized, at: now };
+    // Prune expired shop_before payloads first so QuotaExceededError writes have room.
+    await pruneExpiredShopBefore(NATIVE_OPERATION_JOURNAL_PREFIX, now, { keepKey: key });
+    await writeStorageJournal(NATIVE_OPERATION_JOURNAL_PREFIX, key, next, {
+      maxSettled: NATIVE_OPERATION_JOURNAL_LIMIT,
+      ttlMs: NATIVE_OPERATION_JOURNAL_TTL_MS,
+    });
+    await trackShopBeforeEntry(NATIVE_OPERATION_JOURNAL_PREFIX, key, next, now);
+    return next;
+  });
 }
 
 async function handleNativeMarketplaceMessage(msg, reply = result => sendBrowserResult(msg, result)) {
@@ -378,7 +516,8 @@ async function handleNativeMarketplaceMessage(msg, reply = result => sendBrowser
           draft_url: msg.payload.context?.draft_url || stored.receipt_url || stored.context.draft_url,
           expected_photo_count: stored.expected_photo_count ?? msg.payload.context?.expected_photo_count,
           expected_photo_ids: stored.expected_photo_ids,
-          publish_job_id: stored.publish_job_id, shop_before: stored.shop_before });
+          publish_job_id: stored.publish_job_id,
+          shop_before: isShopBeforeExpired(stored) ? null : stored.shop_before });
         if (recovered) {
           const latest = (await chrome.storage.local.get(key))[key];
           await saveNativeOperationJournal(key, { ...stored, ...latest, finished: true, result: recovered });

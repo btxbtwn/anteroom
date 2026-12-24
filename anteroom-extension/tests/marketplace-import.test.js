@@ -334,6 +334,57 @@ test('Depop takes the price from the shop list when its product document has non
   assert.equal((await listing(missing.c, 'depop', DEPOP_PRODUCT.slug)).listing.price, null);
 });
 
+test('Depop import caches shop pages across listings and does not rescan page 1 for older items (#3180)', async () => {
+  const bare = slug => ({ ...DEPOP_PRODUCT, slug, price_amount: undefined, price_currency: undefined });
+  const pages = {
+    '': {
+      products: [{ slug: 'item-p1', status: 'STATUS_ONSALE', description: 'Page 1 item', price: { price_amount: '20.00', currency_name: 'USD' } }],
+      meta: { end: false, last_offset_id: 'tok-2' },
+    },
+    'tok-2': {
+      products: [{ slug: 'item-p2', status: 'STATUS_ONSALE', description: 'Page 2 item', price: { price_amount: '30.00', currency_name: 'USD' } }],
+      meta: { end: false, last_offset_id: 'tok-3' },
+    },
+    'tok-3': {
+      products: [{ slug: 'item-p3', status: 'STATUS_ONSALE', description: 'Page 3 item', price: { price_amount: '40.00', currency_name: 'USD' } }],
+      meta: { end: true },
+    },
+  };
+  const shopRequests = [];
+  const { c } = worker({
+    '/presentation/api/v1/users/me/': [200, { id: 5 }],
+    '/presentation/api/v1/products/by-slug/item-p1/': [200, bare('item-p1')],
+    '/presentation/api/v1/products/by-slug/item-p2/': [200, bare('item-p2')],
+    '/presentation/api/v1/products/by-slug/item-p3/': [200, bare('item-p3')],
+    '/presentation/api/v1/attributes/': [200, DEPOP_ATTRIBUTES],
+    '/presentation/api/v1/attributes/categories/size-mapping/': [200, DEPOP_SIZES],
+    '/presentation/api/v1/shipping/providers/depop/': [200, DEPOP_PROVIDERS],
+  }, { cookies: { access_token: 'secret-depop-token' } });
+  const origFetch = c.fetch;
+  c.fetch = async (url, opts) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/v1/shop/5/products/') {
+      const offset = parsed.searchParams.get('offset_id') || '';
+      shopRequests.push(offset);
+      const body = pages[offset] || { products: [], meta: { end: true } };
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () => JSON.stringify(body), json: async () => body };
+    }
+    return origFetch(url, opts);
+  };
+
+  // Import page 1, then page 2, then page 3 via listing lookups without repeating any page.
+  const r1 = await listing(c, 'depop', 'item-p1');
+  const r2 = await listing(c, 'depop', 'item-p2');
+  const r3 = await listing(c, 'depop', 'item-p3');
+  const r1Again = await listing(c, 'depop', 'item-p1');
+  assert.equal(r1.listing.price, 20);
+  assert.equal(r2.listing.price, 30);
+  assert.equal(r3.listing.price, 40);
+  assert.equal(r1Again.listing.price, 20);
+  assert.deepEqual(shopRequests, ['', 'tok-2', 'tok-3']);
+});
+
 test('Depop refuses another shop, several sizes and other currencies', async () => {
   assert.match((await listing(depop({ ...DEPOP_PRODUCT, user_id: 6 }).c, 'depop', DEPOP_PRODUCT.slug)).error, /does not belong/);
   assert.match((await listing(depop({ ...DEPOP_PRODUCT, variants: { 4: 1, 5: 1 } }).c, 'depop', DEPOP_PRODUCT.slug)).error, /several sizes/);

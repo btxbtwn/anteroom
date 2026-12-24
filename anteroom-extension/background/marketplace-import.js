@@ -318,6 +318,55 @@ async function mercariImportListing(id, deadline) {
 
 // ---- Depop ----
 
+const DEPOP_SHOP_ROW_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEPOP_SHOP_ROW_CACHE_MAX_SHOPS = 8;
+const depopShopRowCache = new Map();
+
+function depopShopCacheEntry(shop, now = Date.now(), { reset = false } = {}) {
+  const key = String(shop || '');
+  const existing = depopShopRowCache.get(key);
+  if (!reset && existing && now - existing.at <= DEPOP_SHOP_ROW_CACHE_TTL_MS) return existing;
+  for (const [k, v] of depopShopRowCache.entries()) {
+    if (now - v.at > DEPOP_SHOP_ROW_CACHE_TTL_MS) depopShopRowCache.delete(k);
+  }
+  while (depopShopRowCache.size >= DEPOP_SHOP_ROW_CACHE_MAX_SHOPS) {
+    const oldest = depopShopRowCache.keys().next().value;
+    if (oldest == null) break;
+    depopShopRowCache.delete(oldest);
+  }
+  const fresh = { at: now, rows: new Map(), nextToken: '', exhausted: false, pagesRead: 0 };
+  depopShopRowCache.set(key, fresh);
+  return fresh;
+}
+
+function depopShopCacheRecordPage(shop, token, products, next) {
+  const now = Date.now();
+  const isFirst = !token;
+  const entry = isFirst
+    ? depopShopCacheEntry(shop, now, { reset: true })
+    : depopShopCacheEntry(shop, now);
+  if (!isFirst && entry.nextToken !== token) {
+    // Still index any rows we just read so direct slug lookups benefit, without corrupting cursor state.
+    for (const product of products) {
+      const slug = String(product?.slug ?? '');
+      if (slug) entry.rows.set(slug, product);
+    }
+    return entry;
+  }
+  for (const product of products) {
+    const slug = String(product?.slug ?? '');
+    if (slug) entry.rows.set(slug, product);
+  }
+  entry.pagesRead += 1;
+  if (!products.length || !next || next === token) {
+    entry.nextToken = '';
+    entry.exhausted = true;
+  } else {
+    entry.nextToken = next;
+  }
+  return entry;
+}
+
 async function depopImportAccount(deadline) {
   const me = await importGet('depop', `${DEPOP_WEBAPI}/presentation/api/v1/users/me/`, deadline, { Authorization: await depopBearer() });
   const id = String(me?.id ?? '');
@@ -340,6 +389,7 @@ async function depopImportPage(cursor, deadline) {
       title: importTitleFromText(product.description) || String(product.slug), price: importMoney(depopProductPrice(product)),
       quantity: importCount(product.quantity) }));
   const next = body?.meta?.end === true ? '' : depopCursorToken(body?.meta?.last_offset_id);
+  depopShopCacheRecordPage(shop, token, products, next);
   return { rows, next_cursor: products.length && next && next !== token ? decodeURIComponent(next) : null, account: shop };
 }
 
@@ -355,18 +405,19 @@ function depopImportVariants(product) {
 }
 
 // Depop's product document (2026-10-30) no longer carries a price; its shop
-// list still does. Page through the shop until this listing turns up.
+// list still does. Reuse a short-TTL per-shop page cache across listing imports
+// and resume from the last cursor so each shop page is fetched at most once.
 async function depopShopRow(shop, slug, deadline) {
-  let token = '';
-  for (let page = 0; page < 50; page += 1) {
+  let entry = depopShopCacheEntry(shop);
+  if (entry.rows.has(slug)) return entry.rows.get(slug);
+  while (!entry.exhausted && entry.pagesRead < 50) {
+    const token = entry.nextToken;
     const body = await importGet('depop', `${DEPOP_WEBAPI}/api/v1/shop/${shop}/products/?limit=${IMPORT_PAGE_SIZE}${token ? `&offset_id=${token}` : ''}`,
       deadline, { Authorization: await depopBearer() });
-    const rows = depopProductRows(body);
-    const row = rows.find(product => String(product?.slug ?? '') === slug);
-    if (row) return row;
+    const products = depopProductRows(body);
     const next = body?.meta?.end === true ? '' : depopCursorToken(body?.meta?.last_offset_id);
-    if (!rows.length || !next || next === token) return null;
-    token = next;
+    entry = depopShopCacheRecordPage(shop, token, products, next);
+    if (entry.rows.has(slug)) return entry.rows.get(slug);
   }
   return null;
 }
