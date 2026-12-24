@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
-import { ITEMS_AT_ONCE, marketplaceOutcomes, prepareMarketplaceText, reviewedTasks, runMarketplaceTasks } from "./bulkMarketplace";
+import { BULK_MARKETPLACE_LIMIT, ITEMS_AT_ONCE, liveUpdateHandoff, marketplaceOutcomes, prepareMarketplaceText, reviewedTasks, runMarketplaceTasks } from "./bulkMarketplace";
 
 const row = (id: string, patch: Partial<BulkMarketplaceRow> = {}): BulkMarketplaceRow => ({
   conversation_id: id, title: `Item ${id}`, action: "relist", revision_id: `rev-${id}`, marketplaces: ["ebay"],
@@ -145,5 +145,39 @@ describe("bulk marketplace per-marketplace outcomes", () => {
       error: "This item is already sold and cannot be published.", errors: {}, down: [], detail: [],
     }, ["ebay", "poshmark"]);
     expect(outcomes.every((outcome) => !outcome.ok && outcome.error === "This item is already sold and cannot be published.")).toBe(true);
+  });
+});
+
+describe("liveUpdateHandoff", () => {
+  it("keeps only deduplicated items live on an actionable marketplace and excludes drafts, delisted, and sold items", () => {
+    const byId = new Map([
+      ["live-ebay", { direct_marketplaces: ["ebay"] }],
+      ["draft", { direct_marketplaces: [] }],
+      ["delisted", { vendoo_marketplaces: ["ebay"], removed_marketplaces: ["ebay"] }],
+      ["sold", { direct_marketplaces: ["poshmark"], sold_marketplaces: ["poshmark"] }],
+      ["disconnected", { direct_marketplaces: ["depop"] }],
+      ["live-posh", { vendoo_marketplaces: ["poshmark"] }],
+    ]);
+    const handoff = liveUpdateHandoff(
+      ["live-ebay", "draft", "delisted", "sold", "disconnected", "live-posh", "live-ebay", "missing"],
+      byId,
+      new Set(["ebay", "poshmark"]),
+    );
+    expect(handoff).toEqual({ ids: ["live-ebay", "live-posh"], totalLive: 2, truncated: false });
+  });
+
+  it("caps handed-off live items at BULK_MARKETPLACE_LIMIT and flags truncation", () => {
+    const count = BULK_MARKETPLACE_LIMIT + 15;
+    const ids = Array.from({ length: count }, (_, idx) => `item-${idx}`);
+    const byId = new Map(ids.map((id) => [id, { direct_marketplaces: ["ebay"] }]));
+    const handoff = liveUpdateHandoff(ids, byId, new Set(["ebay"]));
+    expect(handoff.ids).toHaveLength(BULK_MARKETPLACE_LIMIT);
+    expect(handoff.totalLive).toBe(count);
+    expect(handoff.truncated).toBe(true);
+  });
+
+  it("returns empty when no actionable marketplaces exist", () => {
+    const byId = new Map([["a", { direct_marketplaces: ["ebay"] }]]);
+    expect(liveUpdateHandoff(["a"], byId, new Set())).toEqual({ ids: [], totalLive: 0, truncated: false });
   });
 });

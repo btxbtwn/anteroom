@@ -4,6 +4,7 @@ import { bulkEditChanges } from "./bulkEditReview";
 import { changeValue, fieldLabel } from "./listingChanges";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { BULK_MARKETPLACE_LIMIT, type LiveUpdateHandoff } from "../bulkMarketplace";
 import {
   BULK_FIELDS,
   CHOICE_FIELDS,
@@ -80,10 +81,12 @@ interface FieldRow {
   value: string;
 }
 
-export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields" }: {
+export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields", resolveLiveUpdate, onUpdateLive }: {
   conversationIds: string[];
   onClose: () => void;
   initialMode?: BulkEditMode;
+  resolveLiveUpdate?: (appliedIds: readonly string[]) => LiveUpdateHandoff;
+  onUpdateLive?: (ids: string[]) => void;
 }) {
   const { features } = useWorkspaceRuntime();
   const client = useQueryClient();
@@ -283,7 +286,7 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
   );
   const priceForm = (
     <div className="space-y-4">
-      <PageNote>Change each selected item’s own price, or set them all to the same price. Prices stay whole dollars; cuts round down and raises round up. Nothing is sent to a marketplace until you update each listing.</PageNote>
+      <PageNote>Change each selected item’s own price, or set them all to the same price. Prices stay whole dollars; cuts round down and raises round up. Saving changes Anteroom only; use Update live marketplaces afterward to send changes to live listings.</PageNote>
       <fieldset><legend className="mb-3 font-medium">Price change</legend>
         <RadioGroup name="bulk-price-mode" className="gap-2" value={priceMode} disabled={busy} onValueChange={(value) => setPriceMode(value as BulkPriceMode)}>
           <label className="flex items-start gap-2"><Radio value="set" className="mt-0.5" /><span><span className="font-medium">Set a fixed price</span><span className="block text-muted-foreground text-xs">Every selected listing gets the same price.</span></span></label>
@@ -307,7 +310,7 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
   );
   const shippingForm = presets.length ? (
     <div className="space-y-4">
-      <PageNote>Sets each selected item’s package size, weight and the preset’s marketplace shipping choices. Nothing is sent to a marketplace until you update each listing.</PageNote>
+      <PageNote>Sets each selected item’s package size, weight and the preset’s marketplace shipping choices. Saving changes Anteroom only; use Update live marketplaces afterward to send changes to live listings.</PageNote>
       <div className="space-y-1">
         <p className="font-medium">Shipping preset</p>
         <Select value={shippingPreset} onValueChange={(next) => { if (next) setShippingPreset(next as string); }} disabled={busy}>
@@ -318,15 +321,29 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
       </div>
     </div>
   ) : <PageNote>Add a shipping preset in Settings → Shipping first.</PageNote>;
+  const liveHandoff = apply.data && resolveLiveUpdate && onUpdateLive
+    ? (() => {
+      const handoff = resolveLiveUpdate(apply.data.applied.map((row) => row.conversation_id));
+      return handoff.ids.length > 0 ? handoff : null;
+    })()
+    : null;
   return <PriceDialog title={title} className="max-w-3xl" busy={busy} onClose={onClose}
     description={description}
-    footer={apply.data ? <Button onClick={onClose}>Done</Button> : <>
+    footer={apply.data ? (
+      liveHandoff && onUpdateLive ? <>
+        <Button variant="outline" onClick={onClose}>Done</Button>
+        <Button onClick={() => onUpdateLive(liveHandoff.ids)}>
+          {liveHandoff.truncated ? `Update first ${liveHandoff.ids.length} live listings…` : "Update live marketplaces…"}
+        </Button>
+      </> : <Button onClick={onClose}>Done</Button>
+    ) : <>
       {review ? <Button variant="ghost" disabled={busy} onClick={() => { setReview(null); apply.reset(); }}>Back</Button> : null}
       <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
       <Button disabled={busy || Boolean(review && !tokens.length)} onClick={review ? () => apply.mutate() : submitReview}>{busy ? "Working…" : review ? `Save ${tokens.length} listings` : "Review changes"}</Button>
     </>}>
     {error || preview.error || apply.error ? <PageError message={error || preview.error?.message || apply.error?.message || "Could not save changes"} /> : null}
     {apply.data ? <div className="space-y-3"><PageNote>{apply.data.applied.length} saved · {apply.data.skipped.length} not changed</PageNote>
+      {liveHandoff?.truncated ? <PageNote>Bulk update handles {BULK_MARKETPLACE_LIMIT} listings at a time. The remaining {liveHandoff.totalLive - liveHandoff.ids.length} live listings stay under the Unsent edits filter.</PageNote> : null}
       {review?.rows.filter((row) => apply.data.applied.some((saved) => saved.conversation_id === row.conversation_id)).map((row) => <p key={row.conversation_id}>{row.title}: saved in Anteroom{apply.data.applied.find((saved) => saved.conversation_id === row.conversation_id)?.valid ? "" : " · listing needs review"}</p>)}
       {apply.data.skipped.map((row) => <p key={row.conversation_id}>{review?.rows.find((item) => item.conversation_id === row.conversation_id)?.title || row.conversation_id}: {row.reason}</p>)}
     </div> : review ? reviewList : mode === "price" ? priceForm : mode === "shipping" ? shippingForm : fieldForm}
