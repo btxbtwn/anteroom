@@ -2633,3 +2633,49 @@ def test_mcp_tool_calls_emit_structured_audit_logs_without_leaking_secrets(caplo
     assert "Full listing payload text" not in combined
     assert "Secret Vintage Jacket" not in combined
 
+    # Verify deferred tool outcomes finalize as tool_error when post-session work sets isError=True.
+    caplog.clear()
+    tracker = mcp_audit.AuditTracker(mcp_audit.build_context(hosted=False, seller_id=None))
+    deferred_resp = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "refused"}], "isError": True}}
+    tracker.defer(0, tool="publish_listing", target_ids=[conv_id], started=0.0, response_obj=deferred_resp)
+    tracker.finalize_deferred()
+    deferred_records = [json.loads(r.getMessage()) for r in caplog.records if r.name == mcp_audit.AUDIT_LOGGER_NAME]
+    assert len(deferred_records) == 1
+    assert deferred_records[0]["tool"] == "publish_listing"
+    assert deferred_records[0]["outcome"] == "tool_error"
+
+
+@pytest.mark.hosted_logging
+def test_hosted_logging_installs_mcp_audit_info_handler():
+    """hosted_logging.install() configures an INFO handler on anteroom.mcp.audit preserving structured fields."""
+    import io
+    import logging
+    from anteroom.services import hosted_logging, mcp_audit
+
+    hosted_logging.install()
+    audit_logger = logging.getLogger(mcp_audit.AUDIT_LOGGER_NAME)
+    audit_handlers = [h for h in audit_logger.handlers if isinstance(h.formatter, hosted_logging._McpAuditFormatter)]
+    assert audit_handlers, "hosted_logging.install() must attach an INFO handler for anteroom.mcp.audit"
+    buf = io.StringIO()
+    orig_stream = audit_handlers[0].stream
+    audit_handlers[0].stream = buf
+    try:
+        mcp_audit.log_tool_call(
+            mcp_audit.build_context(
+                hosted=True,
+                seller_id="11111111-2222-3333-4444-555555555555",
+                token_id="tok1",
+                caller_label="mcp:Bot",
+            ),
+            tool="get_listing",
+            target_ids=["conv-1"],
+            permission="allowed",
+            outcome="ok",
+            duration_ms=12,
+        )
+    finally:
+        audit_handlers[0].stream = orig_stream
+    emitted = buf.getvalue()
+    assert '"seller_id":"11111111-2222-3333-4444-555555555555"' in emitted
+    assert '"tool":"get_listing"' in emitted
+

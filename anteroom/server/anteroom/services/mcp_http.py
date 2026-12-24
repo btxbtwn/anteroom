@@ -683,8 +683,21 @@ def _handle_single(
             db.rollback()
             _audit("allowed", "tool_error")
             raise
-        _audit("allowed", "ok", result_data)
-        return _rpc_result(msg_id, _tool_success_result(result_data)), None
+        has_deferred = (
+            audit_tracker is not None
+            and isinstance(result_data, dict)
+            and (
+                mcp_marketplace_tools.PENDING_KEY in result_data
+                or any(result_data.get(key) for key in ("_images", "_after", "_content"))
+            )
+        )
+        rpc_resp = _rpc_result(msg_id, _tool_success_result(result_data))
+        if has_deferred:
+            ids = mcp_audit.extract_target_ids(arguments, result_data)
+            tracker.defer(item_index, tool=name, target_ids=ids, started=started, response_obj=rpc_resp)
+        else:
+            _audit("allowed", "ok", result_data)
+        return rpc_resp, None
 
     return _rpc_error(msg_id, -32601, f"Method not found: {method}"), None
 

@@ -47,6 +47,32 @@ class HostedFormatter(logging.Formatter):
 _LEVEL_BY_LOGGER = {'uvicorn.error': logging.INFO}
 
 
+class _McpAuditFormatter(logging.Formatter):
+    """Preserve structured MCP audit JSON fields while scrubbing accidental secret patterns."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        from copy import copy
+
+        clean = copy(record)
+        clean.exc_text = None
+        return scrub(super().format(clean), MAX_STACK)
+
+
+def _install_mcp_audit_handler() -> None:
+    """Ensure ``anteroom.mcp.audit`` INFO records reach hosted stderr with structured fields intact."""
+    from anteroom.services.mcp_audit import AUDIT_LOGGER_NAME
+
+    audit_logger = logging.getLogger(AUDIT_LOGGER_NAME)
+    audit_logger.setLevel(logging.INFO)
+    for handler in list(audit_logger.handlers):
+        if isinstance(handler, RedactingStreamHandler) and isinstance(handler.formatter, _McpAuditFormatter):
+            return
+    handler = RedactingStreamHandler()
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(_McpAuditFormatter('%(asctime)s %(levelname)s %(name)s: %(message)s'))
+    audit_logger.addHandler(handler)
+
+
 def install() -> None:
     """Own each hosted output path once, even when email alerts are disabled."""
     for name in LOGGERS:
@@ -66,3 +92,4 @@ def install() -> None:
         handler.setLevel(_LEVEL_BY_LOGGER.get(name, logging.WARNING))
         handler.setFormatter(HostedFormatter('%(asctime)s %(levelname)s %(name)s: %(message)s'))
         logger.addHandler(handler)
+    _install_mcp_audit_handler()

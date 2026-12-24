@@ -10,6 +10,7 @@ import logging
 import threading
 from collections.abc import Callable, Mapping, Set as AbstractSet
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 AUDIT_LOGGER_NAME = "anteroom.mcp.audit"
@@ -122,12 +123,50 @@ class AuditTracker:
         self._permissions: dict[str, str] | None = None
         self._permissions_resolved = False
         self._claimed: set[int] = set()
+        self._deferred: dict[int, tuple[str, list[str], float, dict[str, Any] | None]] = {}
 
     def set_resolved(self, context: AuditContext, permissions: dict[str, str] | None) -> None:
         with self._lock:
             self._context = context
             self._permissions = permissions
             self._permissions_resolved = True
+
+    def defer(
+        self,
+        index: int,
+        *,
+        tool: str,
+        target_ids: list[str],
+        started: float,
+        response_obj: dict[str, Any] | None = None,
+    ) -> None:
+        """Hold audit emission for a tool whose post-session work finishes in ``routes/mcp.py``."""
+        with self._lock:
+            if index not in self._claimed:
+                self._deferred[index] = (tool, list(target_ids), started, response_obj)
+
+    def finalize_deferred(self, *, failed: bool = False) -> None:
+        """Emit audit records for all deferred tools once post-session work completes or fails."""
+        with self._lock:
+            pending = list(self._deferred.items())
+            self._deferred.clear()
+        now = monotonic()
+        for idx, (tool, target_ids, started, response_obj) in pending:
+            outcome = "tool_error" if failed else "ok"
+            if not failed and isinstance(response_obj, dict):
+                result_obj = response_obj.get("result")
+                if isinstance(result_obj, dict) and result_obj.get("isError"):
+                    outcome = "tool_error"
+                elif "error" in response_obj:
+                    outcome = "tool_error"
+            self.emit_once(
+                idx,
+                tool=tool,
+                target_ids=target_ids,
+                permission="allowed",
+                outcome=outcome,
+                duration_ms=int((now - started) * 1000),
+            )
 
     def emit_once(
         self,

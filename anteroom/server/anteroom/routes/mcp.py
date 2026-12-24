@@ -340,9 +340,11 @@ async def mcp_post(request: Request):
             for generation_result, spec in mcp_generation_tools.pending_generations(outcome[0]):
                 # On the Mac each generation runs in this process; it keeps going after the call answers.
                 await _start_generations(generation_result, spec, expired)
+            audit_tracker.finalize_deferred()
             if not result.done():
                 result.set_result(outcome)
         except Exception as exc:
+            audit_tracker.finalize_deferred(failed=True)
             if not result.done():
                 result.set_exception(exc)
         finally:

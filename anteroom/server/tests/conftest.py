@@ -177,12 +177,12 @@ def _isolate_hosted_logging(request, monkeypatch):
     """Keep hosted lifespan tests from disabling root-logger propagation for pytest's caplog."""
     import logging
 
-    from anteroom.services import error_alerts, hosted_logging
+    from anteroom.services import error_alerts, hosted_logging, mcp_audit
 
     saved = [
         (logging.getLogger(name), logging.getLogger(name).propagate, list(logging.getLogger(name).handlers),
          logging.getLogger(name).level)
-        for name in error_alerts.LOGGERS
+        for name in (*error_alerts.LOGGERS, mcp_audit.AUDIT_LOGGER_NAME)
     ]
     if request.node.get_closest_marker("hosted_logging") is None:
         monkeypatch.setattr(hosted_logging, "install", lambda: None)
