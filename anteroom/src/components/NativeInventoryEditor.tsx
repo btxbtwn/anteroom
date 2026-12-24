@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import * as React from "react";
 import type { NativeInventoryGroup, NativeInventoryRow } from "../api/types";
 import { SearchableSelect, SegmentedTabs } from "./ListingFormControls";
@@ -147,7 +148,9 @@ export function NativeInventoryEditor({ convId, value, groups, disabled, onChang
                 disabled={disabled} onChange={event => update(index, { quantity: event.target.value })} onBlur={() => commit(rows)} /></td>
               <td className="py-1 pr-3 text-muted-foreground">0</td>
               {skuOpen && <td className="py-1"><Input nativeInput aria-label={`SKU ${index + 1}`} value={row.sku || ""} maxLength={50}
-                disabled={disabled} onChange={event => update(index, { sku: event.target.value })} onBlur={() => commit(rows)} /></td>}
+                disabled={disabled} onChange={event => update(index, { sku: event.target.value })} onBlur={() => commit(rows)} />
+                {!disabled && <DuplicateSkuWarning sku={row.sku} currentId={convId} onClear={() => update(index, { sku: "" }, true)} />}
+              </td>}
               <td className="py-1 pl-2"><Button type="button" variant="ghost" size="sm" disabled={disabled || rows.length < 2} aria-label={`Remove size ${index + 1}`}
                 onClick={() => commit(rows.filter((_, at) => at !== index))}>Remove</Button></td>
             </tr>)}

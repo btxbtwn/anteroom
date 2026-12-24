@@ -1,3 +1,4 @@
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
 import { useRef, useState } from "react";
 import { bulkEditChanges } from "./bulkEditReview";
 import { changeValue, fieldLabel } from "./listingChanges";
@@ -212,6 +213,8 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
       <PageNote>Check only the fields to replace on every selected item. Unchecked fields stay as they are. Blank description, brand, SKU, department, package dimensions or inventory location clears that field; blank cost or weight means unknown. {features.has("catalog_categories") ? "Categories must be picked from the search. " : null}Size and price changes include the editor’s dependent fields in the review.</PageNote>
       {BULK_FIELDS.map((field) => <div key={field} className="space-y-1"><label className="flex items-center gap-2"><Checkbox checked={fields[field] !== undefined} disabled={busy} onCheckedChange={(checked) => setFields((previous) => { const next = { ...previous }; if (checked) next[field] = ""; else delete next[field]; return next; })} />Replace {LABELS[field]}</label>
         {fields[field] !== undefined ? fieldControl(field) : null}
+        {field === "sku" && !busy && <DuplicateSkuWarning sku={fields.sku} currentId={conversationIds.length === 1 ? conversationIds[0] : undefined}
+          onClear={() => setFields({ ...fields, sku: "" })} />}
       </div>)}
       {(features.has("catalog_categories") ? CATEGORY_SCOPES : []).map(({ scope, label, note }) => <div key={scope} className="space-y-1">
         <label className="flex items-center gap-2"><Checkbox checked={scope in categories} disabled={busy} onCheckedChange={(checked) => setCategories((previous) => { const next = { ...previous }; if (checked) next[scope] = null; else delete next[scope]; return next; })} />Replace {label}</label>

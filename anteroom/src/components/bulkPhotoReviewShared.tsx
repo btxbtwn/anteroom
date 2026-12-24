@@ -1,4 +1,5 @@
-import type { KeyboardEvent, ReactNode } from "react";
+import { DuplicateSkuWarning } from "./DuplicateSkuWarning";
+import { useId, type KeyboardEvent, type ReactNode } from "react";
 import { RotateCwIcon, XIcon } from "lucide-react";
 
 import type { SizeTagReadResult } from "../api/types";
@@ -123,6 +124,7 @@ export function ReviewRowHeader({
   titleSuffix,
   size,
   sku,
+  currentId,
   garment,
   sizeSuggested,
   sizeReview,
@@ -137,6 +139,7 @@ export function ReviewRowHeader({
   titleSuffix?: ReactNode;
   size: string;
   sku: string;
+  currentId?: string;
   garment: Garment;
   sizeSuggested: boolean;
   sizeReview: boolean;
@@ -147,6 +150,7 @@ export function ReviewRowHeader({
   onGarmentChange: (garment: Garment) => void;
   onInputKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
 }) {
+  const skuId = useId();
   return (
     <div className="flex flex-wrap items-end justify-between gap-2.5 sm:flex-nowrap">
       <span
@@ -178,18 +182,20 @@ export function ReviewRowHeader({
           onKeyDown={onInputKeyDown}
         />
       </FormField>
-      <FormField label="SKU" className="min-w-[7.5rem] flex-1 sm:w-32 sm:min-w-0 sm:flex-none">
+      <FormField htmlFor={skuId} label="SKU" className="min-w-[7.5rem] flex-1 sm:w-32 sm:min-w-0 sm:flex-none">
         <Input
           size="sm"
           font="mono"
           type="text"
           autoComplete="off"
           spellCheck={false}
+          id={skuId}
           aria-label={`SKU for ${title}`}
           value={sku}
           onChange={(event) => onSkuChange(event.target.value)}
           onKeyDown={onInputKeyDown}
         />
+        <DuplicateSkuWarning sku={sku} currentId={currentId} onClear={() => onSkuChange("")} />
       </FormField>
       <div
         className="flex w-fit shrink-0 gap-0.5 rounded-lg bg-input/40 p-0.5"

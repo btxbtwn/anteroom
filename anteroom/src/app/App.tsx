@@ -10,6 +10,7 @@ import { useReloadStaleFrontend } from "../components/BuildVersion";
 import { AntAvatar } from "../components/AntAvatar";
 import { ListingSession } from "../components/listingSession";
 import { HostedSetupChecklist, SetupChecklist } from "../components/SetupChecklist";
+import { SkuInventory } from "../components/DuplicateSkuWarning";
 import { ListingSidebar } from "../components/ListingSidebar";
 import { ListingItemPager } from "../components/ListingItemPager";
 import { AssistantThreadPanel } from "../components/sidebar/AssistantThreadPanel";
@@ -912,6 +913,7 @@ export function App() {
   ) : null;
 
   return (
+    <SkuInventory listings={conversations}>
     <div className={`app-shell${phoneInventory ? " phone-inventory" : ""}`} style={panelWidthStyle}>
       {runtime.features.has("marketplace_sessions") && <MarketplaceSessionNotice />}
       <WorkspaceTopbar
@@ -1397,6 +1399,7 @@ export function App() {
         </Suspense>
       ) : null}
     </div>
+    </SkuInventory>
   );
 }
 
