@@ -1,0 +1,23 @@
+name: CI performance
+on:
+  schedule:
+    - cron: "37 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check rolling p95 budgets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci_performance.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

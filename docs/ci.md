@@ -173,6 +173,38 @@ Compare these intervals across a small batch and record retries, holds and
 gaps in ownership. Leave unfinished intervals open. A PR can be merged
 while its hosted release is still pending.
 
+## CI timing budgets
+
+Run `python3 .github/scripts/ci_performance.py` with an authenticated GitHub CLI
+or open the daily **CI performance** workflow summary. It reads up to 150 recent
+`ci.yml` runs. Only first-attempt successes contribute timings, since cancellations
+and partial reruns distort job comparisons. Each PR stage runs from workflow
+creation through its own gate. These measurements exclude time before Actions
+creates a run, time between stages and any other workflows. Job queues run
+from job creation to start. Job minutes measure runner occupancy, not billing.
+WebKit setup includes everything before the sharded Playwright step.
+
+The independent audit fails when a nearest-rank p95 exceeds its budget across
+at least 20 observations. The initial budgets round up the December 18–24, 2026
+baseline (116 qualifying runs). Tighten them after collecting new runner data.
+The audit has read-only permissions and does not participate in merge or deploy.
+
+| Measurement | Runs | p50 | p95 | Budget |
+| --- | ---: | ---: | ---: | ---: |
+| PR quick | 38 | 121 s | 204 s | 210 s |
+| PR full | 26 | 682 s | 874 s | 900 s |
+| Phone WebKit job | 48 | 645 s | 805 s | 810 s |
+
+Phone WebKit was last to finish in 46 of 48 qualifying browser runs. To
+compare shard layouts, group Playwright case durations by spec file from the
+five most recent successful WebKit jobs starting with
+[159194054018](https://github.com/btxbtwn/anteroom/actions/runs/51511554413/job/159194054018).
+Assign each file to its shard from `npm run e2e -- --project=phone-webkit --list
+--shard=i/n` in `anteroom/`, sum each shard, then take the longest per run.
+The median longest shard was 565 s for two shards and an estimated 348 s for
+four. This replay excludes startup and changes in resource contention. Compare
+actual WebKit time, retries and full-stage p95 after rollout.
+
 ## Job selection
 
 `.github/scripts/changed-components.py` selects jobs from the actual merge's
@@ -648,15 +680,12 @@ durations fell from 152.6 to 81.5 seconds. The baseline also needed two retries,
 and the updated run passed on its first attempts. Compare job timestamps again
 on GitHub-hosted runners to measure the effect on CI.
 
-The local #2348 single-VM runner runs desktop Chromium, phone Chromium and phone
-WebKit concurrently as three isolated one-worker projects in one `ubuntu-latest`
-execution job. Locked dependencies install once and the frontend bundle is built
-once and served via `vite preview` (`ANTEROOM_SANDBOX_PREBUILT=1`). Each project
-uses its own API/web ports, disposable sandbox, data folder, Vite cache and
-report paths. Hosted browser execution starts independently. The stable
-`Studio browser tests (sandbox)` and `(hosted)` checks gate their execution
-results; required `CI` still requires that matrix to succeed. No
-branch-protection or repository settings change is needed.
+The sandbox matrix gives desktop Chromium, phone Chromium and phone WebKit
+one Ubuntu runner each. Each runner installs dependencies and builds the bundle
+once, then starts four single-worker Playwright shards against separate
+sandboxes. Each shard has its own API/web ports, data, cache and report paths.
+Hosted browser execution starts independently. The stable sandbox and hosted
+checks still gate required CI.
 
 Each sandbox project records an unfiltered full collection and its project
 execution. The sandbox gate verifies all three projects against their exact
