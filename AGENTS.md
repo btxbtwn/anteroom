@@ -74,7 +74,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for branch/PR basics and component che
 
 ## Review guidelines
 
-GitHub review bots (Claude and Codex) are disabled. Before opening or marking a PR ready for review, run **one** fresh read-only pre-PR review pass (isolated context) using these rules, fix any verified **Critical** or **Major** findings once, re-run `./check.sh`, and open the PR—do not chain repeated review passes.
+GitHub review bots are disabled. Before opening or marking a PR ready, follow [checker](scripts/agent-skills/checker/SKILL.md) (one fresh read-only review pass using these rules; optional plan check on non-trivial changes), fix verified findings once, re-run `./check.sh`, and open the PR.
 
 - Report only **Critical** and **Major** problems worth fixing before merge: wrong behavior, crashes, data loss, security or privacy holes, races, missing deadlines on outside calls, and broken repository rules. Leave out `Minor` nits, style, naming, formatting, speculation, and taste. Lint, types, and deterministic invariants already run in CI.
 - Hold every change to the rules in this file. Check these first: the publishing and delisting invariant, explicit `confirm`, seller isolation and row security, secrets kept out of the database, logs and clients, async routes that take no request database session, a deadline and `finally` cleanup on every outside await, an Alembic revision for every model change, generated contract files never edited by hand, and a `changelog.d/` note for `anteroom/` changes.

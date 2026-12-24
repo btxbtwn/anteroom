@@ -115,7 +115,7 @@ link_repo_skill() {
   ln -sfn "$src" "$dest"
   echo "Linked $dest"
 }
-for skill in eval-hillclimb ui-motion-design; do
+for skill in checker eval-hillclimb ui-motion-design; do
   src="$REPO_ROOT/scripts/agent-skills/$skill"
   if [[ ! -f "$src/SKILL.md" ]]; then
     echo "Missing $src/SKILL.md" >&2
