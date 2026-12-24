@@ -1,1 +1,0 @@
-- Added a direct **Update live marketplaces…** handoff after Bulk Edit and Mark Down so you can push saved changes to live listings in bulk without re-selecting them, and updated the copy to stop telling you to update each listing one by one.

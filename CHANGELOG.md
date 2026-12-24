@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1641 — 2026-12-24
+
+- Added a direct **Update live marketplaces…** handoff after Bulk Edit and Mark Down so you can push saved changes to live listings in bulk without re-selecting them, and updated the copy to stop telling you to update each listing one by one.
+
 ## 0.1.1640 — 2026-12-24
 
 - Bounded Depop publish `shop_before` snapshots to a single head page with short-TTL per-seller caching and 24-hour TTL pruning of unsettled `shop_before` journal payloads.
