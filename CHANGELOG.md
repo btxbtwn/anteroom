@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1639 — 2026-12-24
+
+- Listing forms now warn when another draft, active, or sold item uses the same inventory SKU. Open the match, clear the SKU, or keep it and save as usual.
+
 ## 0.1.1638 — 2026-12-24
 
 - Stabilized mobile browser checks for Poshmark custom sizing and listing edit flags so releases are not blocked by teardown races.
