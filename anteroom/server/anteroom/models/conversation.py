@@ -101,6 +101,8 @@ class Message(SellerOwned, Base):
 class Photo(SellerOwned, Base):
     __tablename__ = "photos"
     __table_args__ = (
+        Index("ix_photos_owner_checksum", "user_id", "checksum"),
+        Index("ix_photos_owner_conv_market_order", "user_id", "conversation_id", "marketplace", "display_order", "id"),
         ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
             name="fk_photos_seller_conversation_id", deferrable=True, initially="DEFERRED"),
     )

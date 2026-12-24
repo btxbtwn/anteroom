@@ -39,6 +39,7 @@ class Job(SellerOwned, Base):
             name="fk_jobs_seller_conversation_id", deferrable=True, initially="DEFERRED"),
         # A seller's newest jobs, without sorting every job they have.
         Index("ix_jobs_seller_created_at", "user_id", "created_at"),
+        Index("ix_jobs_owner_conv_created", "user_id", "conversation_id", "created_at", "id"),
     )
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=new_id, nullable=False)

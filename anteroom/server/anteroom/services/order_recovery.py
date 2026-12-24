@@ -16,7 +16,7 @@ from anteroom.services import marketplace_connections
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.ebay_client import EbayClient, NS, assert_identity, digest, trading_xml
 from anteroom.services.etsy_workspace import EtsyClient
-from anteroom.services.relay_sales import find_listing, find_sale_line, reconcile_unmatched
+from anteroom.services.relay_sales import find_listing, reconcile_unmatched
 from anteroom.services.sale_matching import replace_stand_in
 
 PAGE_SIZE = 25
@@ -277,6 +277,19 @@ def _save_page(
         return counts, reconcile_unmatched(db, marketplace=marketplace)
 
 
+def _ebay_line_alias(line_id: str, listing_id: str | None) -> str | None:
+    import re
+
+    if not listing_id or not re.fullmatch(r"[0-9]{9,15}", listing_id):
+        return None
+    prefix = listing_id + "-"
+    if re.fullmatch(r"[0-9]+", line_id):
+        return prefix + line_id
+    if line_id.startswith(prefix) and re.fullmatch(r"[0-9]+", line_id[len(prefix):]):
+        return line_id[len(prefix):]
+    return None
+
+
 def _save(
     db: Session,
     marketplace: str,
@@ -288,6 +301,9 @@ def _save(
     actor_label: str | None = None,
     surface: str = "unknown",
 ) -> dict:
+    from sqlalchemy import text
+
+    from anteroom.models.listing import Listing
     from anteroom.models.sale_return import SaleReturn
 
     counts = {"recorded": 0, "updated": 0, "unchanged": 0, "conflicts": 0}
@@ -297,18 +313,82 @@ def _save(
         if key in unique and unique[key] != line:
             raise RecoveryError("The marketplace returned conflicting duplicate order lines. This page was not saved.")
         unique[key] = line
+    if not unique:
+        return counts
+
+    ordered_keys = sorted(unique)
+    order_ids = sorted({order_id for order_id, _line_id in ordered_keys})
+    if marketplace == "ebay" and db.get_bind().dialect.name == "postgresql":
+        # Acquire all order locks in deterministic sorted order in one round trip.
+        owner_prefix = f"ebay-sale:{getattr(db, 'user_id', 'local')}:"
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:prefix || oid, 0)) FROM unnest(CAST(:oids AS text[])) AS oid"),
+            {"prefix": owner_prefix, "oids": order_ids},
+        )
+
+    existing_rows = (
+        db.query(MarketplaceSale)
+        .filter(MarketplaceSale.marketplace == marketplace, MarketplaceSale.order_id.in_(order_ids))
+        .all()
+    )
+    by_order_line: dict[tuple[str, str], MarketplaceSale] = {}
+    by_order: dict[str, list[MarketplaceSale]] = {}
+    for row in existing_rows:
+        if row.order_id is not None and row.line_id is not None:
+            by_order_line[(row.order_id, row.line_id)] = row
+        if row.order_id is not None:
+            by_order.setdefault(row.order_id, []).append(row)
+
+    def _lookup_sale(line: OrderLine) -> MarketplaceSale | None:
+        exact = by_order_line.get((line.order_id, line.line_id))
+        if exact is not None:
+            return exact
+        if marketplace != "ebay":
+            return None
+        alias = _ebay_line_alias(line.line_id, line.listing_id)
+        if alias is None:
+            return None
+        candidate = by_order_line.get((line.order_id, alias))
+        if candidate is not None and candidate.listing_id == line.listing_id:
+            return candidate
+        return None
+
+    matched_sale_ids: set[str] = set()
+    existing_conv_ids: set[str] = set()
+    for key in ordered_keys:
+        sale = _lookup_sale(unique[key])
+        if sale is not None:
+            matched_sale_ids.add(sale.id)
+            if sale.conversation_id:
+                existing_conv_ids.add(sale.conversation_id)
+
+    returned_sale_ids: set[str] = (
+        {row[0] for row in db.query(SaleReturn.sale_id).filter(SaleReturn.sale_id.in_(matched_sale_ids)).all()}
+        if matched_sale_ids
+        else set()
+    )
+    scheduled_conv_ids: set[str] = (
+        {
+            row[0]
+            for row in db.query(Listing.conversation_id)
+            .filter(Listing.conversation_id.in_(existing_conv_ids), Listing.scheduled_status == "scheduled")
+            .all()
+        }
+        if existing_conv_ids
+        else set()
+    )
+
     # All recovery batches acquire order locks in the same order.
     refunded_conversations: set[str] = set()
-    for key in sorted(unique):
+    mutated = False
+    for key in ordered_keys:
         line = unique[key]
-        sale = find_sale_line(db, marketplace, line.order_id, line.line_id, line.listing_id)
+        sale = _lookup_sale(line)
         if sale is None:
             # Older ID-only notices could use a listing/order ID when their
             # line ID was absent. Do not silently turn that into a second sale.
-            possible = db.query(MarketplaceSale.id).filter(
-                MarketplaceSale.marketplace == marketplace, MarketplaceSale.order_id == line.order_id,
-                MarketplaceSale.line_id.in_([line.listing_id, line.order_id]),
-            ).first()
+            fallback_ids = {line.listing_id, line.order_id}
+            possible = any(row.line_id in fallback_ids for row in by_order.get(line.order_id, ()))
             if possible:
                 counts["conflicts"] += 1
                 continue
@@ -320,6 +400,9 @@ def _save(
                                    conversation_id=owner.id if owner else None)
             db.add(sale)
             db.flush()
+            mutated = True
+            by_order_line[(line.order_id, line.line_id)] = sale
+            by_order.setdefault(line.order_id, []).append(sale)
             replace_stand_in(db, sale)
             if owner is not None and line.status not in {"cancelled", "refunded"}:
                 from anteroom.services import bundles
@@ -342,8 +425,8 @@ def _save(
             continue
         if connection_id is not None and sale.connection_id is None:
             sale.connection_id = connection_id
-        returned = db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None
-        if returned:
+            mutated = True
+        if sale.id in returned_sale_ids:
             counts["unchanged"] += 1
             continue
         if ((sale.order_observed_at and sale.order_observed_at > observed)
@@ -354,20 +437,30 @@ def _save(
             continue
         previous_status = sale.order_status
         changed = (sale.order_status != line.status or (line.quantity is not None and sale.quantity != line.quantity) or sale.listing_id is None)
-        sale.listing_id = line.listing_id
-        if line.quantity is not None:
-            sale.quantity = line.quantity
-        if line.sold_at is not None and sale.sold_at is None:
-            sale.sold_at = line.sold_at
-        sale.order_status = line.status
-        if line.modified_at is not None:
-            sale.order_updated_at = line.modified_at
-        if changed or sale.order_observed_at is None:
-            sale.order_observed_at = observed
-        if sale.conversation_id and line.status not in {"cancelled", "refunded"}:
+        needs_write = (
+            changed
+            or (line.sold_at is not None and sale.sold_at is None)
+            or (line.modified_at is not None and sale.order_updated_at != line.modified_at)
+            or sale.order_observed_at is None
+        )
+        if needs_write:
+            sale.listing_id = line.listing_id
+            if line.quantity is not None:
+                sale.quantity = line.quantity
+            if line.sold_at is not None and sale.sold_at is None:
+                sale.sold_at = line.sold_at
+            sale.order_status = line.status
+            if line.modified_at is not None:
+                sale.order_updated_at = line.modified_at
+            if changed or sale.order_observed_at is None:
+                sale.order_observed_at = observed
+            mutated = True
+        if sale.conversation_id and line.status not in {"cancelled", "refunded"} and sale.conversation_id in scheduled_conv_ids:
             from anteroom.services.draft_scheduling import unschedule_on_sale
 
-            unschedule_on_sale(db, sale.conversation_id)
+            if unschedule_on_sale(db, sale.conversation_id):
+                mutated = True
+                scheduled_conv_ids.discard(sale.conversation_id)
         if sale.conversation_id and line.status in {"cancelled", "refunded"} and previous_status != line.status:
             refunded_conversations.add(sale.conversation_id)
         counts["updated" if changed else "unchanged"] += 1
@@ -376,7 +469,9 @@ def _save(
 
         db.flush()
         reconcile_refunded_items(db, refunded_conversations)
-    db.commit()
+        mutated = True
+    if mutated:
+        db.commit()
     return counts
 
 

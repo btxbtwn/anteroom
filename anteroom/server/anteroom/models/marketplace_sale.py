@@ -36,6 +36,7 @@ class MarketplaceSale(SellerOwned, Base):
     __table_args__ = (
         UniqueConstraint("user_id", "marketplace", "order_id", "line_id", name="uq_marketplace_sales_order_line"),
         Index("ix_marketplace_sales_state", "state"),
+        Index("ix_marketplace_sales_owner_market_listing", "user_id", "marketplace", "listing_id"),
         ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
             name="fk_marketplace_sales_seller_conversation_id", deferrable=True, initially="DEFERRED"),
         ForeignKeyConstraint(["user_id", "connection_id"], ["marketplace_connections.user_id", "marketplace_connections.id"],
