@@ -19,9 +19,9 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ data: {} }), useQueryClient: () => ({}),
   useMutation: () => ({ isPending: false, data: undefined }),
 }));
-vi.mock("./PriceDropParts", () => ({ PriceDialog: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("./PriceDropParts", () => ({ PriceDialog: ({ children, footer }: { children: React.ReactNode; footer?: React.ReactNode }) => createElement("div", null, children, footer) }));
 vi.mock("./ui/checkbox", () => ({ Checkbox: () => null }));
-vi.mock("./ui/button", () => ({ Button: () => null }));
+vi.mock("./ui/button", () => ({ Button: ({ children }: { children?: React.ReactNode }) => createElement("button", null, children) }));
 
 it("shows actual nested changes without unchanged objects or internal metadata", () => {
   fixture.state = 0;
@@ -31,4 +31,11 @@ it("shows actual nested changes without unchanged objects or internal metadata",
   expect(html).not.toContain("Kept private detail");
   expect(html).not.toContain("seller fields");
   expect(html).not.toContain("&quot;brand&quot;");
+});
+
+it("points sellers to Update live marketplaces instead of one-by-one edits in price and shipping modes", () => {
+  fixture.state = 99;
+  const priceHtml = renderToStaticMarkup(createElement(BulkEditDialog, { conversationIds: ["fixture"], initialMode: "price", onClose: vi.fn() }));
+  expect(priceHtml).toContain("Update live marketplaces");
+  expect(priceHtml).not.toContain("update each listing");
 });

@@ -1,6 +1,50 @@
 import type { BulkMarketplaceOutcome, BulkMarketplacePerform, BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
 import type { MarketplaceTextResult, RuleMarketplace, TextMode } from "./api/listingRules";
 import type { DelistMarketplace } from "./api/marketplaceListings";
+import { liveMarketplaces } from "./components/sidebar/listingStatus";
+
+export const BULK_MARKETPLACE_LIMIT = 100;
+
+export interface LiveUpdateHandoff {
+  /** Up to 100 saved live item IDs ready for BulkMarketplaceDialog(initialAction="update"). */
+  ids: string[];
+  /** Total saved items that are live on at least one actionable marketplace. */
+  totalLive: number;
+  /** True when more than 100 live items were saved, so only the first 100 are handed off. */
+  truncated: boolean;
+}
+
+/** Pick saved items that are live on at least one actionable marketplace, capped at the bulk update batch limit. */
+export function liveUpdateHandoff(
+  appliedIds: readonly string[],
+  listingsById: ReadonlyMap<string, {
+    vendoo_marketplaces?: string[];
+    direct_marketplaces?: string[];
+    removed_marketplaces?: string[];
+    sold_marketplaces?: string[];
+  }>,
+  actionMarketplaces: ReadonlySet<string>,
+): LiveUpdateHandoff {
+  if (actionMarketplaces.size === 0 || appliedIds.length === 0) {
+    return { ids: [], totalLive: 0, truncated: false };
+  }
+  const seen = new Set<string>();
+  const live: string[] = [];
+  for (const id of appliedIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const listing = listingsById.get(id);
+    if (!listing) continue;
+    if (liveMarketplaces(listing).some((market) => actionMarketplaces.has(market))) {
+      live.push(id);
+    }
+  }
+  return {
+    ids: live.slice(0, BULK_MARKETPLACE_LIMIT),
+    totalLive: live.length,
+    truncated: live.length > BULK_MARKETPLACE_LIMIT,
+  };
+}
 
 const MARKET_NAMES: Record<string, string> = { ebay: "eBay", etsy: "Etsy", poshmark: "Poshmark", mercari: "Mercari", depop: "Depop" };
 const marketName = (name: string) => MARKET_NAMES[name] || name;

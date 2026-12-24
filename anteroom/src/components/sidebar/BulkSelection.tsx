@@ -10,6 +10,7 @@ import { BulkRegeneratePriceDialog } from "../BulkRegeneratePriceDialog";
 import { RegenerateReviewDialog } from "../RegenerateReviewDialog";
 import type { BulkRegenerate, BulkRegenerateRun } from "../useBulkRegenerate";
 import type { ListingSelection } from "./useListingSelection";
+import { liveUpdateHandoff } from "../../bulkMarketplace";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { ChevronDownIcon } from "lucide-react";
 import { Button } from "../ui/button";
@@ -35,7 +36,7 @@ export function BulkActionBar({
 }) {
   const { features } = useWorkspaceRuntime();
   const saveFlags = useEditFlags();
-  const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setPriceIds, setShippingIds, setCopyIds, setBundleIds, setMarketIds, setPromoteIds, setDeleteIds, exitSelecting } = selection;
+  const { selectedIds, toggleSelectAll, regenerateSelected, setMarkdownIds, setEditIds, setPriceIds, setShippingIds, setCopyIds, setBundleIds, setMarketIds, setMarketAction, setPromoteIds, setDeleteIds, exitSelecting } = selection;
   const count = selectedIds.size;
   const picked = () => eligibleIds.filter((id) => selectedIds.has(id));
   const none = count === 0;
@@ -74,7 +75,7 @@ export function BulkActionBar({
       </div>
       <div className="flex flex-wrap gap-1.5">
         {features.has("marketplace_actions") && (<Button type="button" variant="outline" size="xs" disabled={none || count > 100}
-          title="Review List, Delist, Relist, Update or Mark as not listed on named marketplaces for up to 100 listings" onClick={() => setMarketIds(picked())}>Marketplaces</Button>)}
+          title="Review List, Delist, Relist, Update or Mark as not listed on named marketplaces for up to 100 listings" onClick={() => { setMarketAction("list"); setMarketIds(picked()); }}>Marketplaces</Button>)}
         {edit && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
           title="Review local field and label changes for up to 300 listings" onClick={() => setEditIds(picked())}>Edit fields</Button>)}
         {edit && (<Button type="button" variant="outline" size="xs" disabled={none || count > 300}
@@ -108,6 +109,7 @@ export function BulkActionBar({
 
 /** The price, Mark down and review dialogs a bulk action opens. */
 export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: ListingSelection; onOpenListing: (id: string) => void }) {
+  const { features, actionMarketplaces } = useWorkspaceRuntime();
   const {
     editIds,
     setEditIds,
@@ -121,6 +123,9 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
     setBundleIds,
     marketIds,
     setMarketIds,
+    marketAction,
+    setMarketAction,
+    listingsById,
     promoteIds,
     setPromoteIds,
     deleteIds,
@@ -134,16 +139,30 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
     exitSelecting,
     finishRegenerate,
   } = selection;
+  const canUpdateLive = features.has("marketplace_actions");
+  const resolveLiveUpdate = canUpdateLive
+    ? (ids: readonly string[]) => liveUpdateHandoff(ids, listingsById, actionMarketplaces)
+    : undefined;
+  const openLiveUpdate = canUpdateLive
+    ? (ids: string[]) => {
+      setEditIds(null);
+      setPriceIds(null);
+      setShippingIds(null);
+      setMarkdownIds(null);
+      setMarketAction("update");
+      setMarketIds(ids);
+    }
+    : undefined;
   return (
     <>
       {copyIds ? <BulkCopyDialog conversationIds={copyIds} onOpenListing={(id) => { setCopyIds(null); exitSelecting(); onOpenListing(id); }} onClose={() => { setCopyIds(null); exitSelecting(); }} /> : null}
       {bundleIds ? <BundleCreateDialog conversationIds={bundleIds} onOpenListing={(id) => { setBundleIds(null); exitSelecting(); onOpenListing(id); }} onClose={() => { setBundleIds(null); exitSelecting(); }} /> : null}
-      {marketIds ? <BulkMarketplaceDialog conversationIds={marketIds} onClose={() => { setMarketIds(null); exitSelecting(); }} /> : null}
+      {marketIds ? <BulkMarketplaceDialog conversationIds={marketIds} initialAction={marketAction} onClose={() => { setMarketIds(null); setMarketAction("list"); exitSelecting(); }} /> : null}
       {promoteIds ? <PromotionDialog conversationIds={promoteIds} onClose={() => { setPromoteIds(null); exitSelecting(); }} /> : null}
       {deleteIds ? <BulkDeleteDialog conversationIds={deleteIds} onClose={() => { setDeleteIds(null); exitSelecting(); }} /> : null}
-      {editIds ? <BulkEditDialog conversationIds={editIds} onClose={() => { setEditIds(null); exitSelecting(); }} /> : null}
-      {priceIds ? <BulkEditDialog conversationIds={priceIds} initialMode="price" onClose={() => { setPriceIds(null); exitSelecting(); }} /> : null}
-      {shippingIds ? <BulkEditDialog conversationIds={shippingIds} initialMode="shipping" onClose={() => { setShippingIds(null); exitSelecting(); }} /> : null}
+      {editIds ? <BulkEditDialog conversationIds={editIds} resolveLiveUpdate={resolveLiveUpdate} onUpdateLive={openLiveUpdate} onClose={() => { setEditIds(null); exitSelecting(); }} /> : null}
+      {priceIds ? <BulkEditDialog conversationIds={priceIds} initialMode="price" resolveLiveUpdate={resolveLiveUpdate} onUpdateLive={openLiveUpdate} onClose={() => { setPriceIds(null); exitSelecting(); }} /> : null}
+      {shippingIds ? <BulkEditDialog conversationIds={shippingIds} initialMode="shipping" resolveLiveUpdate={resolveLiveUpdate} onUpdateLive={openLiveUpdate} onClose={() => { setShippingIds(null); exitSelecting(); }} /> : null}
       {pricePrompt ? (
         <BulkRegeneratePriceDialog
           listings={pricePrompt}
@@ -159,6 +178,8 @@ export function BulkSelectionDialogs({ selection, onOpenListing }: { selection: 
         <Suspense fallback={null}>
           <BulkPriceDropDialog
             conversationIds={markdownIds}
+            resolveLiveUpdate={resolveLiveUpdate}
+            onUpdateLive={openLiveUpdate}
             onClose={() => {
               setMarkdownIds(null);
               exitSelecting();

@@ -118,4 +118,6 @@ it("does not promise saved edits when all reviewed markdowns were refused", () =
   expect(markdownOutcomeDescription(refused)).not.toContain("unsent edits");
   const mixed = markdownOutcomes([draft(), draft({ id: "b" })], { applied: [{ conversation_id: "b", revision_id: "r", price: 40, previous_price: 48, valid: true }], skipped: [{ conversation_id: "a", reason: "This listing changed since you reviewed it" }] });
   expect(markdownOutcomeDescription(mixed)).toContain("Saved prices have unsent edits");
+  expect(markdownOutcomeDescription(mixed)).toContain("Update live marketplaces");
+  expect(markdownOutcomeDescription(mixed)).not.toContain("Open each changed listing");
 });

@@ -14,9 +14,11 @@ import {
   type MarkdownDraft,
   type MarkdownOutcome,
 } from "../bulkPriceDrop";
+import { BULK_MARKETPLACE_LIMIT, type LiveUpdateHandoff } from "../bulkMarketplace";
 import { cn } from "../lib/utils";
 import { LazyImage } from "./PhotoThumbs";
 import { money, PriceDialog, PriceRow, PriceRows, PriceStatus } from "./PriceDropParts";
+import { PageNote } from "./WorkspacePage";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -31,9 +33,13 @@ import { Input } from "./ui/input";
 export function BulkPriceDropDialog({
   conversationIds,
   onClose,
+  resolveLiveUpdate,
+  onUpdateLive,
 }: {
   conversationIds: string[];
   onClose: () => void;
+  resolveLiveUpdate?: (appliedIds: readonly string[]) => LiveUpdateHandoff;
+  onUpdateLive?: (ids: string[]) => void;
 }) {
   const queryClient = useQueryClient();
   // The seller's edits over the loaded suggestions, so a row keeps them across refetches.
@@ -70,6 +76,12 @@ export function BulkPriceDropDialog({
 
   const dropCount = useMemo(() => markdownDrops(drafts || []).length, [drafts]);
   const ready = drafts !== null && canApplyMarkdowns(drafts);
+  const liveHandoff = useMemo(() => {
+    if (!outcomes || !resolveLiveUpdate || !onUpdateLive) return null;
+    const savedIds = outcomes.filter((outcome) => outcome.reason === null).map((outcome) => outcome.id);
+    const handoff = resolveLiveUpdate(savedIds);
+    return handoff.ids.length > 0 ? handoff : null;
+  }, [outcomes, resolveLiveUpdate, onUpdateLive]);
 
   const update = (id: string, patch: Partial<MarkdownDraft>) =>
     setEdits((prev) => new Map(prev).set(id, { ...prev.get(id), ...patch }));
@@ -84,7 +96,16 @@ export function BulkPriceDropDialog({
       busy={apply.isPending}
       onClose={onClose}
       footer={outcomes ? (
-        <Button onClick={onClose}>Done</Button>
+        liveHandoff && onUpdateLive ? (
+          <>
+            <Button variant="outline" onClick={onClose}>Done</Button>
+            <Button onClick={() => onUpdateLive(liveHandoff.ids)}>
+              {liveHandoff.truncated ? `Update first ${liveHandoff.ids.length} live listings…` : "Update live marketplaces…"}
+            </Button>
+          </>
+        ) : (
+          <Button onClick={onClose}>Done</Button>
+        )
       ) : (
         <>
           <Button variant="outline" disabled={apply.isPending} onClick={onClose}>
@@ -97,25 +118,32 @@ export function BulkPriceDropDialog({
       )}
     >
       {outcomes ? (
-        <PriceRows>
-          {outcomes.map((outcome) => (
-            <PriceRow key={outcome.id} title={outcome.title} error={outcome.reason !== null}>
-              {outcome.reason === null ? (
-                <span className="inline-flex items-center gap-1.5">
-                  {money(outcome.from)} → {money(outcome.to)}
-                  <Badge
-                    variant="info"
-                    title="Edited in Anteroom since this listing was last saved."
-                  >
-                    unsent
-                  </Badge>
-                </span>
-              ) : (
-                outcome.reason
-              )}
-            </PriceRow>
-          ))}
-        </PriceRows>
+        <div className="space-y-3">
+          {liveHandoff?.truncated ? (
+            <PageNote>
+              Bulk update handles {BULK_MARKETPLACE_LIMIT} listings at a time. The remaining {liveHandoff.totalLive - liveHandoff.ids.length} live listings stay under the Unsent edits filter.
+            </PageNote>
+          ) : null}
+          <PriceRows>
+            {outcomes.map((outcome) => (
+              <PriceRow key={outcome.id} title={outcome.title} error={outcome.reason !== null}>
+                {outcome.reason === null ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    {money(outcome.from)} → {money(outcome.to)}
+                    <Badge
+                      variant="info"
+                      title="Edited in Anteroom since this listing was last saved."
+                    >
+                      unsent
+                    </Badge>
+                  </span>
+                ) : (
+                  outcome.reason
+                )}
+              </PriceRow>
+            ))}
+          </PriceRows>
+        </div>
       ) : preview.isError ? (
         <PriceStatus error>
           {(preview.error as Error)?.message || "Could not load the suggestions."}

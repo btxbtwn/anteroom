@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { BulkMarketplaceAction } from "../../api/bulkMarketplace";
 import {
   bulkRegenerateToast,
   listingCanRegenerate,
@@ -43,6 +44,7 @@ export function useListingSelection({
   const [priceIds, setPriceIds] = useState<string[] | null>(null);
   const [shippingIds, setShippingIds] = useState<string[] | null>(null);
   const [marketIds, setMarketIds] = useState<string[] | null>(null);
+  const [marketAction, setMarketAction] = useState<BulkMarketplaceAction>("list");
   const [promoteIds, setPromoteIds] = useState<string[] | null>(null);
   const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
   const selectionAnchor = useRef<string | null>(null);
@@ -171,6 +173,9 @@ export function useListingSelection({
     setBundleIds,
     marketIds,
     setMarketIds,
+    marketAction,
+    setMarketAction,
+    listingsById,
     promoteIds,
     setPromoteIds,
     deleteIds,
