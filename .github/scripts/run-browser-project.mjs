@@ -23,6 +23,8 @@ export const PROJECT_PORTS = Object.freeze({
   "phone-webkit": Object.freeze([
     { api: "4333", web: "5188" },
     { api: "4339", web: "5194" },
+    { api: "4349", web: "5204" },
+    { api: "4355", web: "5210" },
   ]),
 });
 

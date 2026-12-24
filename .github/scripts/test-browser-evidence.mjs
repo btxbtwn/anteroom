@@ -206,16 +206,12 @@ test("stable gates depend on three-project execution and preserve all project di
   assert.equal((matrix.match(/npm ci/g) ?? []).length, 1);
   assert.match(matrix, /vite build/);
   assert.match(matrix, /ANTEROOM_SANDBOX_PREBUILT:\s*"1"/);
-  const runnerScript = readFileSync(new URL("./run-browser-project.mjs", import.meta.url), "utf8");
-  const apiPorts = [...runnerScript.matchAll(/api:\s*"(\d+)"/g)].map((m) => m[1]);
-  const webPorts = [...runnerScript.matchAll(/web:\s*"(\d+)"/g)].map((m) => m[1]);
-  assert.equal(apiPorts.length, 10);
-  assert.equal(new Set(apiPorts).size, 10);
-  assert.equal(webPorts.length, 10);
-  assert.equal(new Set(webPorts).size, 10);
-  assert.equal(PROJECT_PORTS.desktop.length, 4);
-  assert.equal(PROJECT_PORTS.phone.length, 4);
-  assert.equal(PROJECT_PORTS["phone-webkit"].length, 2);
+  const ports = Object.values(PROJECT_PORTS).flat();
+  for (const project of ["desktop", "phone", "phone-webkit"]) {
+    assert.equal(PROJECT_PORTS[project].length, 4, project);
+  }
+  const listeners = ports.flatMap(({ api, web }) => [api, web]);
+  assert.equal(new Set(listeners).size, listeners.length, "shards must have isolated listeners");
   assert.match(gate, /browser-project-evidence\.mjs verify "/);
   assert.doesNotMatch(matrix, /identity-key\s*$/m);
   assert.doesNotMatch(matrix, /secrets\.|^\s*environment:|:\s*write\b/m);
