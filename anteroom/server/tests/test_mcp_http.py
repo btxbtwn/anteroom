@@ -2408,6 +2408,17 @@ def test_mcp_rate_limits_general_and_tool_sublimits_and_seller_isolation():
     now[0] += 2.0
     assert client.post("/api/mcp", json=two_drafts, headers=alice_h).status_code == 200
 
+    # Invalid desktop bearer tokens fail with 401 BEFORE charging the local seller's rate-limit bucket.
+    desktop_client = TestClient(app)
+    app.state.mcp_limiter = McpRateLimiter(rpc_burst=2, rpc_per_second=0.1, max_in_flight=2, clock=lambda: now[0])
+    bad_auth = {"Authorization": "Bearer arm_" + "z" * 40}
+    for _ in range(3):
+        assert _rpc(desktop_client, "ping", extra_headers=bad_auth).status_code == 401
+    # Legitimate local calls still have their full 2-token burst intact.
+    assert _rpc(desktop_client, "ping").status_code == 200
+    assert _rpc(desktop_client, "ping").status_code == 200
+    assert _rpc(desktop_client, "ping").status_code == 429
+
 
 def test_mcp_in_flight_concurrency_cap_is_per_seller_and_releases(monkeypatch):
     """In-flight concurrency cap returns 429 for the saturated seller, spares others, and releases slots."""

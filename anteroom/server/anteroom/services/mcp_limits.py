@@ -29,10 +29,11 @@ _MAX_BATCH_CHARGE = 20
 MCP_MAX_IN_FLIGHT_PER_SELLER = 8
 
 # Tighter per-seller sub-limits for expensive or high-impact tool groups.
+# Every burst is >= _MAX_BATCH_CHARGE so any valid JSON-RPC batch can fit.
 TOOL_GROUP_LIMITS: dict[str, tuple[int, float]] = {
     "photos": (30, 0.5),
     "draft_create": (30, 0.5),
-    "vision": (15, 0.25),
+    "vision": (20, 0.25),
     "marketplace": (20, 0.33),
 }
 

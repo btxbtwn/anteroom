@@ -88,12 +88,25 @@ def _is_json_content_type(content_type: str | None) -> bool:
     return content_type.split(";", 1)[0].strip().lower() == "application/json"
 
 
+def _authenticate_desktop_bearer(db, bearer_token: str, client_key: str) -> str:
+    """Verify a desktop MCP bearer token, recording auth failure and raising 401 if invalid."""
+    if not bearer_token:
+        mcp_tokens.record_auth_failure(client_key)
+        raise HTTPException(401, "Invalid bearer token")
+    verified = mcp_tokens.authenticate_token(db.get_bind(), bearer_token, hosted=False)
+    if verified is None:
+        mcp_tokens.record_auth_failure(client_key)
+        raise HTTPException(401, "Invalid or revoked MCP access token")
+    return verified.token_id
+
+
 def _run_mcp_call(
     db,
     payload: Any,
     *,
     is_hosted: bool,
     hosted_token_id: str | None,
+    desktop_token_id: str | None = None,
     oauth_client_id: str | None = None,
     bearer_token: str | None,
     client_key: str,
@@ -115,16 +128,9 @@ def _run_mcp_call(
     # A commit flushes after before_commit, and a flush can wait on a locked
     # database. Check again once the writes are flushed, just before COMMIT.
     event.listen(db, "after_flush", lambda session, _context: refuse_late_commit(session))
-    token_id = hosted_token_id
-    if not is_hosted and bearer_token is not None:
-        if not bearer_token:
-            mcp_tokens.record_auth_failure(client_key)
-            raise HTTPException(401, "Invalid bearer token")
-        verified = mcp_tokens.authenticate_token(db.get_bind(), bearer_token, hosted=False)
-        if verified is None:
-            mcp_tokens.record_auth_failure(client_key)
-            raise HTTPException(401, "Invalid or revoked MCP access token")
-        token_id = verified.token_id
+    token_id = hosted_token_id if is_hosted else desktop_token_id
+    if not is_hosted and bearer_token is not None and token_id is None:
+        token_id = _authenticate_desktop_bearer(db, bearer_token, client_key)
     # Read fresh on every request, so a change in Settings applies to the next call.
     # A seller session, or loopback on the Mac without a token, reaches every tool.
     if oauth_client_id is not None:
@@ -175,6 +181,14 @@ async def mcp_post(request: Request):
             {"detail": "Too many failed authentication attempts. Try again shortly."},
             status_code=429,
             headers={"Retry-After": "60", "Cache-Control": "no-store"},
+        )
+
+    desktop_token_id: str | None = None
+    if not is_hosted and bearer is not None:
+        # Authenticate supplied desktop tokens before charging the seller rate-limit bucket
+        # so unauthenticated/invalid tokens cannot drain the local seller's allowance.
+        desktop_token_id = await in_worker_session(
+            lambda db: _authenticate_desktop_bearer(db, bearer, client_key)
         )
 
     if not _is_json_content_type(request.headers.get("content-type")):
@@ -238,6 +252,7 @@ async def mcp_post(request: Request):
                     payload,
                     is_hosted=is_hosted,
                     hosted_token_id=hosted_token_id,
+                    desktop_token_id=desktop_token_id,
                     oauth_client_id=oauth_client_id,
                     bearer_token=bearer,
                     client_key=client_key,
