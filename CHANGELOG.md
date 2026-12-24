@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1645 — 2026-12-24
+
+- Ant (the business assistant) can now display inline metric strips, bar charts, and clickable listing tables alongside its answers for sales comparisons, brand rankings, and inventory lookups.
+
 ## 0.1.1644 — 2026-12-24
 
 - Added Thrift Vintage Fashion (`thriftvintagefashion.com`) to the background wholesale sourcing catalog sync and MCP sourcing tools (`supplier="thriftvintage"`).
