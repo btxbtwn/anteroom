@@ -213,6 +213,51 @@ class RepoAgentSkills(unittest.TestCase):
             self.assertRegex(header, rf"(?m)^name:\s*{re.escape(name)}\s*$")
             self.assertRegex(header, r"(?m)^description:\s*\S+")
 
+    def test_autopilot_checklist_exists_and_has_items(self):
+        checklist = SETUP.with_name("agent-skills") / "autopilot" / "references" / "checklist.md"
+        self.assertTrue(checklist.is_file(), f"Missing {checklist}")
+        text = checklist.read_text(encoding="utf-8")
+        self.assertIn("- [ ] ", text)
+        self.assertIn("Maintenance rule", text)
+
+    def test_setup_agent_tools_links_all_skills_and_preserves_real_dirs(self):
+        skills_dir = SETUP.with_name("agent-skills")
+        expected_skills = sorted(p.name for p in skills_dir.iterdir() if p.is_dir())
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            claude_skills = fake_home / ".claude" / "skills"
+            gemini_skills = fake_home / ".gemini" / "config" / "skills"
+            claude_skills.mkdir(parents=True)
+            gemini_skills.mkdir(parents=True)
+
+            custom_dir = claude_skills / "preflight"
+            custom_dir.mkdir()
+            sentinel = custom_dir / "keep.txt"
+            sentinel.write_text("do not overwrite", encoding="utf-8")
+
+            env = {**os.environ, "HOME": str(fake_home)}
+            result = subprocess.run(
+                ["bash", str(SETUP), "--skills-only"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+            for skill in expected_skills:
+                target = skills_dir / skill
+                agents_link = fake_home / ".agents" / "skills" / skill
+                gemini_link = gemini_skills / skill
+                self.assertTrue(agents_link.is_symlink(), f"Expected symlink at {agents_link}")
+                self.assertEqual(agents_link.resolve(), target.resolve())
+                self.assertTrue(gemini_link.is_symlink(), f"Expected symlink at {gemini_link}")
+                self.assertEqual(gemini_link.resolve(), target.resolve())
+
+            self.assertFalse(custom_dir.is_symlink())
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "do not overwrite")
+            self.assertIn("Skipping", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

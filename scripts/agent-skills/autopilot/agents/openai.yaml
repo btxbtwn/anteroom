@@ -1,0 +1,4 @@
+interface:
+  display_name: "Autopilot"
+  short_description: "Execute autonomously from a Preflight Brief with a reflexive mistake checklist"
+  default_prompt: "Use $autopilot to execute the signed-off Preflight Brief autonomously, verify against the mistake checklist, and record any lessons learned."

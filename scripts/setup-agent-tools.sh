@@ -2,10 +2,43 @@
 # Install or update repo-backed local agent tooling so every maintainer gets
 # the same verification capabilities from main.
 #
-# Usage: ./scripts/setup-agent-tools.sh [--force | --pre-push]
+# Usage: ./scripts/setup-agent-tools.sh [--force | --pre-push | --skills-only]
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+link_repo_skill() {
+  local src="$1" dest="$2"
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    echo "Skipping $dest: exists and is not a symlink" >&2
+    return 0
+  fi
+  ln -sfn "$src" "$dest"
+  echo "Linked $dest"
+}
+
+install_repo_skills() {
+  echo "== Repo-backed agent skills"
+  mkdir -p "$HOME/.agents/skills"
+  local src skill skill_dir
+  for skill in autopilot checker eval-hillclimb preflight ui-motion-design verify; do
+    src="$REPO_ROOT/scripts/agent-skills/$skill"
+    if [[ ! -f "$src/SKILL.md" ]]; then
+      echo "Missing $src/SKILL.md" >&2
+      exit 1
+    fi
+    for skill_dir in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.codex/skills"; do
+      if [[ -d "$skill_dir" ]]; then
+        link_repo_skill "$src" "$skill_dir/$skill"
+      fi
+    done
+  done
+}
+
+if [[ "$#" == 1 && "$1" == --skills-only ]]; then
+  install_repo_skills
+  exit 0
+fi
 
 # Keep installation clone-local even when a global hooksPath is configured.
 if [[ "$#" == 1 && "$1" == --pre-push ]]; then
@@ -49,7 +82,7 @@ for arg in "$@"; do
   case "$arg" in
     --force) FORCE=1 ;;
     -h|--help)
-      echo "Usage: $0 [--force | --pre-push]"
+      echo "Usage: $0 [--force | --pre-push | --skills-only]"
       exit 0
       ;;
     *)
@@ -104,29 +137,7 @@ if [[ -d "$HOME/.gemini/config/skills" ]]; then
 fi
 
 echo
-echo "== Repo-backed agent skills"
-mkdir -p "$HOME/.agents/skills"
-link_repo_skill() {
-  local src="$1" dest="$2"
-  if [[ -e "$dest" && ! -L "$dest" ]]; then
-    echo "Skipping $dest: exists and is not a symlink" >&2
-    return 0
-  fi
-  ln -sfn "$src" "$dest"
-  echo "Linked $dest"
-}
-for skill in checker eval-hillclimb ui-motion-design verify; do
-  src="$REPO_ROOT/scripts/agent-skills/$skill"
-  if [[ ! -f "$src/SKILL.md" ]]; then
-    echo "Missing $src/SKILL.md" >&2
-    exit 1
-  fi
-  for skill_dir in "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills" "$HOME/.codex/skills"; do
-    if [[ -d "$skill_dir" ]]; then
-      link_repo_skill "$src" "$skill_dir/$skill"
-    fi
-  done
-done
+install_repo_skills
 
 echo
 echo "== Breeze preflight"
