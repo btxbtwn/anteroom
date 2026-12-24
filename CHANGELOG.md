@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1643 — 2026-12-24
+
+- Show calendar dates for backup and price-drop timestamps older than a week, fix singular/plural counts across bulk and import views, and keep previous rows visible while paging imports or switching analytics periods.
+
+## 0.1.1642 — 2026-12-24
+
+- Pin hosted MCP OAuth discovery metadata, `WWW-Authenticate` challenges, and photo upload links to the canonical public origin instead of trusting arbitrary `Host` headers.
+
 ## 0.1.1641 — 2026-12-24
 
 - Added a direct **Update live marketplaces…** handoff after Bulk Edit and Mark Down so you can push saved changes to live listings in bulk without re-selecting them, and updated the copy to stop telling you to update each listing one by one.

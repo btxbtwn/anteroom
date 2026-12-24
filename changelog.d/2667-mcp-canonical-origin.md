@@ -1,1 +1,0 @@
-- Pin hosted MCP OAuth discovery metadata, `WWW-Authenticate` challenges, and photo upload links to the canonical public origin instead of trusting arbitrary `Host` headers.
