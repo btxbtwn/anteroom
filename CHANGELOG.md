@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1637 — 2026-12-24
+
+- Added a check that resetting a custom description restores the default sections and keeps them after reopening Settings.
+
 ## 0.1.1636 — 2026-12-23
 
 - Replaced generic sparkle icons on AI Studio, draft generation, field fill, and Ant fix actions with action-specific icons and tightened UI design rules.
