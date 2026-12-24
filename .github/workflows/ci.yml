@@ -185,6 +185,8 @@ jobs:
         run: python3 scripts/test_review_eval.py
       - name: Test the eval hillclimb harness
         run: python3 scripts/test_eval_hillclimb.py
+      - name: Test the diff-aware verification planner
+        run: python3 scripts/test_verify_change.py
       - name: Test sandbox browser evidence validation
         run: node --test .github/scripts/test-browser-evidence.mjs
       - name: Version sync

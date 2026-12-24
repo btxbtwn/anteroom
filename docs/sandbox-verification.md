@@ -1,6 +1,6 @@
 # Sandbox Verification & UI Feature Map
 
-Give every agent a repeatable way to launch Anteroom offline, reach the exact screen it changed, and bring back desktop + phone visual evidence plus console/network error checks without touching real seller data.
+Give every agent a repeatable way to launch Anteroom offline, reach the exact screen it changed, and bring back desktop + phone visual evidence plus console/network error checks without touching real seller data. Run `python3 scripts/verify_change.py` (and follow [scripts/agent-skills/verify/SKILL.md](../scripts/agent-skills/verify/SKILL.md)) to select the exact sandbox mode, flows, and checks for a diff.
 
 ## 1. Boot the Sandbox
 

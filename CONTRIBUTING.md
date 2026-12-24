@@ -26,7 +26,8 @@ The full loop (diagnose, reproduce as a failing test, fix, verify) and the rules
 | `skills/list-this/` | Confirm `SKILL.md` and reference JSON still parse |
 | `changelog.d/` notes | `python anteroom/scripts/check-changelog.py` |
 | Shared API contract (`contracts/`, generated client models) | `python anteroom/scripts/api-contract.py --check` (also run by the backend suite) |
-| Agent verification tools (`code-proof` / Lean 4 Breeze, `checker`, `eval-hillclimb`) | `./scripts/setup-agent-tools.sh` (one-time per machine; installs pinned `code-proof` skill and Lean 4 and links repo skills under `scripts/agent-skills/`) |
+| Agent verification tools (`code-proof` / Lean 4 Breeze, `checker`, `eval-hillclimb`, `verify`) | `./scripts/setup-agent-tools.sh` (one-time per machine; installs pinned `code-proof` skill and Lean 4 and links repo skills under `scripts/agent-skills/`) |
+| Diff-aware verification planner | `python3 scripts/verify_change.py` (`--markdown` for PR evidence checklist; `python3 scripts/test_verify_change.py`) |
 | Eval hillclimb harness | `python3 scripts/test_eval_hillclimb.py`; workflow in [`docs/evals.md`](docs/evals.md) |
 
 CI on every pull request and push to `main` runs these jobs and a secret scan (Xcode Cloud runs the iPhone build and unit tests separately). Merging to `main` releases: it bumps the version when `changelog.d/` notes are present, builds the macOS app, migrates and deploys the hosted API to production, and submits a new Bridge version to the Chrome Web Store when `anteroom-extension/` changed. iPhone TestFlight uploads are started manually in Xcode Cloud after local simulator verification (see [`docs/xcode-cloud.md`](docs/xcode-cloud.md)). Ready PRs targeting `main` auto-merge once linked-issue and required CI checks pass; keep unfinished work as a draft PR.

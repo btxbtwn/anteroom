@@ -624,7 +624,7 @@ def render_markdown(report: OutcomeReport) -> str:
             )
         lines.extend([
             "",
-            "Next step for agents: for each recurring item above, add a regression test or tighten the pre-PR review checklist in `AGENTS.md`.",
+            "Next step for agents: for each recurring item above, promote it into a mechanical guard (regression test, `scripts/verify_change.py` trigger, or `capture-evidence.mjs` flow per `scripts/agent-skills/verify/SKILL.md`) or tighten the pre-PR review checklist in `AGENTS.md`.",
             "",
         ])
     else:
