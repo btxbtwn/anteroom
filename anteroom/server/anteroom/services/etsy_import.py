@@ -71,21 +71,35 @@ async def active_listings(client: EtsyClient, page_number: int) -> dict:
 
 
 def _candidate_page(db: Session, page: dict, page_number: int) -> dict:
+    from anteroom.services import import_reviews
     from anteroom.services.chrome_import import match_candidates, suggested_match
 
     items = match_candidates(db)
+    listing_ids = [str(item["id"]) for item in page["rows"]]
+    owners_by_id = inventory_import.owners_for_listings(db, "etsy", listing_ids)
+    rejected_by_id = import_reviews.rejected_items_for_listings(db, "etsy", listing_ids)
     rows = []
     for item in page["rows"]:
         price = item.get("price")
         reason = None if price and price["currency"] == "USD" else "This import supports listings priced in USD."
-        try:
-            existing = inventory_import.owner(db, "etsy", item["id"])
-        except inventory_import.ImportConflict as exc:
-            existing, reason = None, str(exc)
+        lid = str(item["id"])
+        existing_id = None
+        owner_ids = owners_by_id.get(lid) or []
+        if len(owner_ids) > 1:
+            reason = "This listing matches more than one Anteroom item. Resolve the duplicate inventory first."
+        elif len(owner_ids) == 1:
+            existing_id = owner_ids[0]
         usd = price["amount"] if price and price["currency"] == "USD" else None
-        match = None if existing or "more than one" in (reason or "") else suggested_match(db, "etsy", str(item["id"]), item["title"], _float(usd), items)
+        match = (
+            None
+            if existing_id or "more than one" in (reason or "")
+            else suggested_match(
+                db, "etsy", lid, item["title"], _float(usd), items,
+                rejected=rejected_by_id.get(lid, set()),
+            )
+        )
         rows.append({"id": item["id"], "title": item["title"], "price": usd,
-                     "quantity": item["quantity"], "reason": reason, "conversation_id": existing.id if existing else None,
+                     "quantity": item["quantity"], "reason": reason, "conversation_id": existing_id,
                      "match": match})
     return {"rows": rows, "page": page_number, "total": page["total"], "has_more": page["nextOffset"] is not None}
 
