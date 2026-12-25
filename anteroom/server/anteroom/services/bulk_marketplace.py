@@ -21,10 +21,13 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
-from anteroom.models.conversation import Conversation
+from anteroom.models.conversation import Conversation, Photo
+from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.listing_video import ListingVideo
 from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES
 from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import JobRepo, ListingRepo
@@ -161,32 +164,54 @@ def _outcomes(action: str, marketplaces: list[str], result: dict) -> tuple[list[
     return outcomes, errors, down
 
 
-def _same_price(db: Session, marketplace: str, record: dict, revision_id: str | None) -> bool:
+def _same_price(
+    db: Session,
+    marketplace: str,
+    record: dict,
+    revision_id: str | None,
+    *,
+    revision_json: dict | None = None,
+    has_preloaded_revision_json: bool = False,
+) -> bool:
     from anteroom.services.seller_overrides import money, price_for
 
     listed_price = money(record.get("listed_price"))
     if listed_price is None:
         # Legacy records without a confirmed price still rely on revision identity.
         return True
-    revision = ListingRepo(db).get_revision(revision_id)
-    current_price = money(price_for(revision.listing_json if revision else None, marketplace))
+    if has_preloaded_revision_json:
+        raw = revision_json
+    else:
+        revision = ListingRepo(db).get_revision(revision_id)
+        raw = revision.listing_json if revision else None
+    current_price = money(price_for(raw, marketplace))
     return current_price is None or current_price == listed_price
 
 
-def review_row(db: Session, conv_id: str, action: str, marketplaces: list[str]) -> dict:
-    """What ``action`` would do for one item on the named marketplaces, with a token for exactly that."""
+def _review_row_from_data(
+    db: Session,
+    conv_id: str,
+    action: str,
+    marketplaces: list[str],
+    *,
+    conv: Conversation | None,
+    revision_id: str | None,
+    known: dict,
+    records: dict,
+    revision_json: dict | None = None,
+    has_preloaded_revision_json: bool = False,
+    images: list[tuple] | None = None,
+    videos: list[tuple] | None = None,
+) -> dict:
     from anteroom.services.automations import approval_snapshot
-    from anteroom.services.marketplace_delist import listings
 
-    conv = db.get(Conversation, conv_id, populate_existing=True)
     row = {"conversation_id": conv_id, "title": None, "action": action, "revision_id": None,
            "marketplaces": [], "skipped": [], "skip_reason": None, "review_token": None}
     if conv is None:
         row["skip_reason"] = "This item is no longer in Anteroom."
         return row
     row["title"] = conv.title or "Untitled item"
-    listing = ListingRepo(db).get_current(conv_id)
-    row["revision_id"] = listing.current_revision_id if listing else None
+    row["revision_id"] = revision_id
     if action not in ("delist", "not_listed"):
         if conv.status == "sold":
             row["skip_reason"] = "This item has sold. It cannot be listed again."
@@ -194,21 +219,34 @@ def review_row(db: Session, conv_id: str, action: str, marketplaces: list[str]) 
         if not row["revision_id"]:
             row["skip_reason"] = "Save a listing for this item first."
             return row
-    known = listings(db, conv_id)
-    records = MarketplaceListingRepo(db).for_conversation(conv_id)
+
+    loaded_rev_json = revision_json
+    rev_loaded = has_preloaded_revision_json
+
+    def _get_rev_json():
+        nonlocal loaded_rev_json, rev_loaded
+        if not rev_loaded:
+            rev = ListingRepo(db).get_revision(row["revision_id"])
+            loaded_rev_json = rev.listing_json if rev else None
+            rev_loaded = True
+        return loaded_rev_json
+
     removes_ad = False
     if action == "update" and "ebay" in marketplaces:
         from anteroom.services.ebay_listing_promotion import has_disabled_live_ad
 
-        revision = ListingRepo(db).get_revision(row["revision_id"])
-        removes_ad = bool(revision and has_disabled_live_ad(revision.listing_json, records.get("ebay") or {}))
+        rev_doc = _get_rev_json()
+        removes_ad = bool(rev_doc is not None and has_disabled_live_ad(rev_doc, records.get("ebay") or {}))
     for marketplace in dict.fromkeys(marketplaces):
         record = records.get(marketplace) or {}
         reason = _target_reason(action, marketplace, known.get(marketplace) or {}, record)
         if (not reason and action == "update" and record.get("state") == "published"
                 and not (marketplace == "ebay" and removes_ad)
                 and record.get("revision_id") and record.get("revision_id") == row["revision_id"]
-                and _same_price(db, marketplace, record, row["revision_id"])):
+                and _same_price(
+                    db, marketplace, record, row["revision_id"],
+                    revision_json=_get_rev_json(), has_preloaded_revision_json=True,
+                )):
             reason = f"Already up to date on {_name(marketplace)}."
         if reason:
             row["skipped"].append({"marketplace": marketplace, "reason": reason})
@@ -221,9 +259,9 @@ def review_row(db: Session, conv_id: str, action: str, marketplaces: list[str]) 
         from anteroom.services.ebay_listing_promotion import selection
         from anteroom.services.listing_result import ListingProblem
 
-        revision = ListingRepo(db).get_revision(row["revision_id"])
+        rev_doc = _get_rev_json()
         try:
-            selected = selection(revision.listing_json) if revision and isinstance(revision.listing_json, dict) else None
+            selected = selection(rev_doc) if isinstance(rev_doc, dict) else None
         except ListingProblem as exc:
             row["marketplaces"].remove("ebay")
             row["skipped"].append({"marketplace": "ebay", "reason": str(exc)})
@@ -235,21 +273,139 @@ def review_row(db: Session, conv_id: str, action: str, marketplaces: list[str]) 
                 row["ebay_ad_rate"] = str(selected[1])
             elif removes_ad:
                 row["ebay_remove_promotion"] = True
-    basis, _targets = approval_snapshot(db, conv_id, row["marketplaces"], includes_prices=action in {"list", "relist", "update"})
+    basis, _targets = approval_snapshot(
+        db, conv_id, row["marketplaces"],
+        includes_prices=action in {"list", "relist", "update"},
+        conv=conv,
+        known=known,
+        current_revision_id=row["revision_id"],
+        has_preloaded_revision=True,
+        images=images,
+        videos=videos,
+    )
     if row.get("ebay_remove_promotion"):
         basis += ":remove-ebay-promotion"
     row["review_token"] = _token(action, row["marketplaces"], basis)
     return row
 
 
+def review_row(db: Session, conv_id: str, action: str, marketplaces: list[str]) -> dict:
+    """What ``action`` would do for one item on the named marketplaces, with a token for exactly that."""
+    from anteroom.services.marketplace_delist import listings
+
+    conv = db.get(Conversation, conv_id, populate_existing=True)
+    if conv is None:
+        return {"conversation_id": conv_id, "title": None, "action": action, "revision_id": None,
+                "marketplaces": [], "skipped": [], "skip_reason": "This item is no longer in Anteroom.", "review_token": None}
+    listing = ListingRepo(db).get_current(conv_id)
+    rev_id = listing.current_revision_id if listing else None
+    if action not in ("delist", "not_listed"):
+        if conv.status == "sold":
+            return {"conversation_id": conv_id, "title": conv.title or "Untitled item", "action": action, "revision_id": rev_id,
+                    "marketplaces": [], "skipped": [], "skip_reason": "This item has sold. It cannot be listed again.", "review_token": None}
+        if not rev_id:
+            return {"conversation_id": conv_id, "title": conv.title or "Untitled item", "action": action, "revision_id": None,
+                    "marketplaces": [], "skipped": [], "skip_reason": "Save a listing for this item first.", "review_token": None}
+    records = MarketplaceListingRepo(db).for_conversation(conv_id)
+    known = listings(db, conv_id, conv=conv, native=records)
+    return _review_row_from_data(
+        db, conv_id, action, marketplaces,
+        conv=conv, revision_id=rev_id, known=known, records=records,
+    )
+
+
 def preview(db: Session, body: PreviewRequest) -> dict:
-    """Review only. Nothing is sent to a marketplace."""
-    marketplaces: list[str] = [*dict.fromkeys(body.marketplaces)]
+    """Review only. Nothing is sent to a marketplace. Batch-preloads per-item state in constant queries."""
+    from anteroom.services import marketplace_delist
     from anteroom.services.pricing_rules import freeze_active_rules
 
+    marketplaces: list[str] = [*dict.fromkeys(body.marketplaces)]
+    unique_ids = list(dict.fromkeys(body.conversation_ids))
+    if not unique_ids:
+        return {"action": body.action, "marketplaces": marketplaces, "rows": []}
+
     with freeze_active_rules():
-        return {"action": body.action, "marketplaces": marketplaces,
-                "rows": [review_row(db, conv_id, body.action, marketplaces) for conv_id in dict.fromkeys(body.conversation_ids)]}
+        convs = {
+            conv.id: conv
+            for conv in db.query(Conversation).filter(Conversation.id.in_(unique_ids)).populate_existing().all()
+        }
+        present_ids = list(convs)
+        if not present_ids:
+            return {
+                "action": body.action,
+                "marketplaces": marketplaces,
+                "rows": [
+                    {"conversation_id": cid, "title": None, "action": body.action, "revision_id": None,
+                     "marketplaces": [], "skipped": [], "skip_reason": "This item is no longer in Anteroom.", "review_token": None}
+                    for cid in unique_ids
+                ],
+            }
+
+        revisions_by_conv = {
+            conv_id: rev_id
+            for conv_id, rev_id in db.execute(
+                select(Listing.conversation_id, Listing.current_revision_id)
+                .where(Listing.conversation_id.in_(present_ids))
+            )
+        }
+        eligible_convs = [
+            convs[cid] for cid in present_ids
+            if body.action in ("delist", "not_listed")
+            or (convs[cid].status != "sold" and revisions_by_conv.get(cid))
+        ]
+        eligible_ids = [c.id for c in eligible_convs]
+        records_by_conv = MarketplaceListingRepo(db).for_conversations(eligible_ids) if eligible_ids else {}
+        known_by_conv = (
+            marketplace_delist.listings_for(db, eligible_convs, native=records_by_conv)
+            if eligible_convs
+            else {}
+        )
+
+        # Preload photos and videos in 2 batch queries for approval_snapshot().
+        images_by_conv: dict[str, list[tuple]] = {cid: [] for cid in eligible_ids}
+        videos_by_conv: dict[str, list[tuple]] = {cid: [] for cid in eligible_ids}
+        if eligible_ids:
+            for conv_id, pid, checksum, stored, order in db.execute(
+                select(Photo.conversation_id, Photo.id, Photo.checksum, Photo.stored_filename, Photo.display_order)
+                .where(Photo.conversation_id.in_(eligible_ids))
+                .order_by(Photo.display_order, Photo.id)
+            ):
+                images_by_conv[conv_id].append((pid, checksum, stored, order))
+            for conv_id, vid, checksum, stored in db.execute(
+                select(ListingVideo.conversation_id, ListingVideo.id, ListingVideo.checksum, ListingVideo.stored_filename)
+                .where(ListingVideo.conversation_id.in_(eligible_ids))
+                .order_by(ListingVideo.id)
+            ):
+                videos_by_conv[conv_id].append((vid, checksum, stored))
+
+        # Only batch-load ListingRevision.listing_json when action actually inspects it
+        # (update price comparison or eBay promoted-listing ad rate).
+        needs_rev_json = body.action == "update" or ("ebay" in marketplaces and body.action in {"list", "relist"})
+        rev_json_by_id: dict[str, dict | None] = {}
+        if needs_rev_json and eligible_ids:
+            rev_ids = [rid for cid in eligible_ids if (rid := revisions_by_conv.get(cid))]
+            if rev_ids:
+                for rid, raw in db.execute(
+                    select(ListingRevision.id, ListingRevision.listing_json)
+                    .where(ListingRevision.id.in_(rev_ids))
+                ):
+                    rev_json_by_id[rid] = raw if isinstance(raw, dict) else None
+
+        rows = [
+            _review_row_from_data(
+                db, cid, body.action, marketplaces,
+                conv=convs.get(cid),
+                revision_id=revisions_by_conv.get(cid),
+                known=known_by_conv.get(cid, {}),
+                records=records_by_conv.get(cid, {}),
+                revision_json=rev_json_by_id.get(revisions_by_conv.get(cid) or ""),
+                has_preloaded_revision_json=needs_rev_json,
+                images=images_by_conv.get(cid, []),
+                videos=videos_by_conv.get(cid, []),
+            )
+            for cid in unique_ids
+        ]
+        return {"action": body.action, "marketplaces": marketplaces, "rows": rows}
 
 
 async def perform(body: PerformRequest) -> dict:
