@@ -318,8 +318,10 @@ class SellerReadSnapshots:
             if version == encoded[0]:
                 etag = encoded[1]
                 headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
-                self.completed.move_to_end(key)
-                self.serialized.move_to_end(key)
+                if key in self.completed:
+                    self.completed.move_to_end(key)
+                if key in self.serialized:
+                    self.serialized.move_to_end(key)
                 if if_none_match and _etag_matches(if_none_match, etag):
                     note(snapshot=family(name), etag_304=1)
                     return Response(status_code=304, headers=headers)

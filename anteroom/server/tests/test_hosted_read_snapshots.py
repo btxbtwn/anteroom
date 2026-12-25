@@ -825,3 +825,48 @@ def test_read_response_changes_etag_when_refresh_seconds_payload_changes_without
             assert len(builds) == 4
 
     asyncio.run(run())
+
+
+def test_read_response_tolerates_lru_eviction_during_version_probe(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    evict_next = [False]
+
+    def version(_owner, _name):
+        if evict_next[0]:
+            # Simulate another seller's build evicting this entry while _version runs.
+            cache.completed.clear()
+            cache.serialized.clear()
+        return (('inventory', 'v1'), ())
+
+    monkeypatch.setattr(snapshots, '_version', version)
+    monkeypatch.setattr(snapshots, '_load', lambda owner, fn: fn(owner))
+
+    def req(if_none_match: str | None = None) -> Request:
+        raw_headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/conversations', 'headers': raw_headers})
+
+    async def run():
+        with use(context('alice')):
+            first = await cache.read_response(req(), 'inventory', lambda _owner: [{'id': '1'}])
+            assert first.status_code == 200
+            etag = first.headers['etag']
+
+            # Eviction mid-version-probe on a 304 fast-path must not raise KeyError.
+            evict_next[0] = True
+            resp_304 = await cache.read_response(req(etag), 'inventory', lambda _owner: [{'id': '1'}])
+            assert resp_304.status_code == 304
+            assert resp_304.headers['etag'] == etag
+
+            # Repopulate and test eviction mid-version-probe on a 200 cached-bytes fast-path.
+            evict_next[0] = False
+            warm = await cache.read_response(req(), 'inventory', lambda _owner: [{'id': '1'}])
+            assert warm.status_code == 200
+
+            evict_next[0] = True
+            resp_200 = await cache.read_response(req(), 'inventory', lambda _owner: [{'id': '1'}])
+            assert resp_200.status_code == 200
+            assert resp_200.body == first.body
+
+    asyncio.run(run())
