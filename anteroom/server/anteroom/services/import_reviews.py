@@ -124,17 +124,29 @@ def _still_open(db: Session, review: ImportReview) -> bool:
         return False
 
 
-def _view(db: Session, review: ImportReview, item: Conversation) -> dict:
+def _view(
+    db: Session,
+    review: ImportReview,
+    item: Conversation,
+    *,
+    item_price: float | None = None,
+    price_loaded: bool = False,
+    photo_count: int | None = None,
+) -> dict:
     from anteroom.services.chrome_import import local_price
 
     listing_price = float(review.price) if review.price is not None else None
-    item_price = local_price(db, item.id)
-    differs = bool(listing_price and item_price and abs(item_price - listing_price) > max(1.0, listing_price * 0.1))
+    resolved_price = item_price if price_loaded else local_price(db, item.id)
+    differs = bool(listing_price and resolved_price and abs(resolved_price - listing_price) > max(1.0, listing_price * 0.1))
     name = _NAMES.get(review.marketplace, review.marketplace)
     reason = f"The titles read {round(review.score * 100)}% alike"
     if differs:
-        reason += f"; priced ${item_price:.2f} in Anteroom and ${listing_price:.2f} on {name}"
-    photos = db.scalar(select(func.count()).select_from(Photo).where(Photo.conversation_id == item.id)) or 0
+        reason += f"; priced ${resolved_price:.2f} in Anteroom and ${listing_price:.2f} on {name}"
+    photos = (
+        photo_count
+        if photo_count is not None
+        else (db.scalar(select(func.count()).select_from(Photo).where(Photo.conversation_id == item.id)) or 0)
+    )
     return {
         "id": review.id,
         "marketplace": review.marketplace,
@@ -144,26 +156,92 @@ def _view(db: Session, review: ImportReview, item: Conversation) -> dict:
         "url": review.url,
         "held_at": review.created_at.isoformat() if review.created_at else None,
         "match": {"conversation_id": item.id, "title": item.title or "", "score": round(review.score, 2),
-                  "price": item_price, "price_differs": differs, "photo_count": int(photos)},
+                  "price": resolved_price, "price_differs": differs, "photo_count": int(photos)},
         "reason": reason + ".",
     }
 
 
 def pending(db: Session, marketplace: str | None = None, limit: int = MAX_REVIEWS) -> list[dict]:
     """Listings waiting for the seller, oldest first. Ones settled some other way since are left out."""
+    from anteroom.models.listing import Listing, ListingRevision
+    from anteroom.services import inventory_import
+    from anteroom.services.chrome_import import _price as parse_price
+    from anteroom.services.marketplace_delist import listings_for
+
     statement = (select(ImportReview, Conversation)
                  .join(Conversation, Conversation.id == ImportReview.conversation_id)
                  .where(ImportReview.decision == PENDING)
                  .order_by(ImportReview.created_at, ImportReview.id))
     if marketplace:
         statement = statement.where(ImportReview.marketplace == marketplace)
-    out = []
-    for review, item in db.execute(statement).all():
-        if len(out) >= limit:
+    rows = db.execute(statement).all()
+    if not rows:
+        return []
+
+    by_market: dict[str, list[str]] = {}
+    unique_convs: dict[str, Conversation] = {}
+    for review, item in rows:
+        by_market.setdefault(review.marketplace, []).append(review.listing_id)
+        unique_convs.setdefault(item.id, item)
+
+    owners_by_market = {
+        market: inventory_import.owners_for_listings(db, market, listing_ids)
+        for market, listing_ids in by_market.items()
+    }
+    listed_by_conv = listings_for(db, list(unique_convs.values()))
+
+    open_rows: list[tuple[ImportReview, Conversation]] = []
+    for review, item in rows:
+        if len(open_rows) >= limit:
             break
-        if _still_open(db, review):
-            out.append(_view(db, review, item))
-    return out
+        owner_ids = owners_by_market.get(review.marketplace, {}).get(review.listing_id) or []
+        if owner_ids:
+            continue
+        if review.marketplace in (listed_by_conv.get(item.id) or {}):
+            continue
+        open_rows.append((review, item))
+    if not open_rows:
+        return []
+
+    open_conv_ids = list(dict.fromkeys(item.id for _, item in open_rows))
+    photo_counts = {
+        cid: int(cnt or 0)
+        for cid, cnt in db.execute(
+            select(Photo.conversation_id, func.count())
+            .where(Photo.conversation_id.in_(open_conv_ids))
+            .group_by(Photo.conversation_id)
+        )
+    }
+    prices_by_conv: dict[str, float | None] = {}
+    missing_fields_cids: list[str] = []
+    for cid, fields in db.execute(
+        select(Listing.conversation_id, ListingRevision.inventory_fields)
+        .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+        .where(Listing.conversation_id.in_(open_conv_ids))
+    ):
+        if isinstance(fields, dict) and "price" in fields:
+            prices_by_conv[cid] = parse_price(fields.get("price"))
+        else:
+            missing_fields_cids.append(cid)
+    if missing_fields_cids:
+        for cid, raw_json in db.execute(
+            select(Listing.conversation_id, ListingRevision.listing_json)
+            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .where(Listing.conversation_id.in_(missing_fields_cids))
+        ):
+            prices_by_conv[cid] = parse_price(raw_json.get("price")) if isinstance(raw_json, dict) else None
+
+    return [
+        _view(
+            db,
+            review,
+            item,
+            item_price=prices_by_conv.get(item.id),
+            price_loaded=True,
+            photo_count=photo_counts.get(item.id, 0),
+        )
+        for review, item in open_rows
+    ]
 
 
 def get_pending(db: Session, review_id: str) -> ImportReview:
