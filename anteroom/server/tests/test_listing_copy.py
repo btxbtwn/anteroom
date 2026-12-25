@@ -316,3 +316,42 @@ def test_concurrent_retries_create_one_draft_and_one_set_of_photos(source, tmp_p
             assert db.query(Photo).count() == 2
     finally:
         engine.dispose()
+
+
+def test_batch_preview_basis_matches_create_copy_with_tied_display_order(source):
+    """Photos sharing display_order must sort identically in batch_preview and create_copy."""
+    existing = ConversationRepo(source.db).get_photos("source")
+    # Insert two photos with the same display_order in reverse Photo.id order so
+    # SQLite rowid order differs from Photo.id order.
+    source.db.add(Conversation(id="tied-photos", title="Tied Photos", status="draft"))
+    source.db.flush()
+    source.db.add(Photo(
+        id="photo-z", conversation_id="tied-photos", original_filename=existing[0].original_filename,
+        stored_filename=existing[0].stored_filename, mime_type=existing[0].mime_type,
+        size_bytes=existing[0].size_bytes, checksum=existing[0].checksum, display_order=0,
+    ))
+    source.db.add(Photo(
+        id="photo-a", conversation_id="tied-photos", original_filename=existing[1].original_filename,
+        stored_filename=existing[1].stored_filename, mime_type=existing[1].mime_type,
+        size_bytes=existing[1].size_bytes, checksum=existing[1].checksum, display_order=0,
+    ))
+    source.db.commit()
+
+    single = listing_copy.preview(source.db, "tied-photos")
+    [batch_row] = listing_copy.batch_preview(
+        source.db,
+        listing_copy.BatchPreviewRequest(conversation_ids=["tied-photos"]),
+    )["rows"]
+    assert batch_row["expected_basis"] == single["expected_basis"]
+
+    copied = listing_copy.create_copy(
+        source.db,
+        "tied-photos",
+        listing_copy.CopyRequest(
+            request_id=uuid4().hex,
+            expected_basis=batch_row["expected_basis"],
+            title="Tied Photos Copy",
+        ),
+    )
+    assert copied
+    assert [p.id for p in ConversationRepo(source.db).get_photos("tied-photos")] == ["photo-a", "photo-z"]

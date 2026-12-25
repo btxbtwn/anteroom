@@ -121,9 +121,14 @@ def batch_preview(db: Session, body: BatchPreviewRequest) -> dict:
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
     from anteroom.services import activity
     from anteroom.services.background_tasks import ACTIVE as ACTIVE_TASK_STATUSES
-    from anteroom.services.native_marketplaces import _running as _marketplace_running
+    from anteroom.services.native_marketplaces import (
+        _running as _marketplace_running,
+        running_marketplace as _default_running_marketplace,
+    )
     from anteroom.services.service_context import current
     from anteroom.services.streaming import active_generation
+
+    use_custom_running = running_marketplace is not _default_running_marketplace
 
     unique_ids = list(dict.fromkeys(body.conversation_ids))
     if not unique_ids:
@@ -192,7 +197,11 @@ def batch_preview(db: Session, body: BatchPreviewRequest) -> dict:
             or conv_id in active_jobs
             or active_generation(conv_id)
             or activity.running(conv_id)
-            or any(_marketplace_running(db, rec) for rec in records_by_conv.get(conv_id, {}).values())
+            or (
+                bool(running_marketplace(db, conv_id))
+                if use_custom_running
+                else any(_marketplace_running(db, rec) for rec in records_by_conv.get(conv_id, {}).values())
+            )
         )
         if is_busy:
             rows.append({"source_id": conv_id, "source_title": title,
