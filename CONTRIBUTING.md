@@ -15,10 +15,25 @@ The full loop (diagnose, reproduce as a failing test, fix, verify) and the rules
 
 ## Checks
 
+For Python-only checks in a fresh worktree, use `uv` from the repository root.
+This creates a local environment with the locked development dependencies.
+You can run a focused test without installing frontend packages or building the Mac app.
+
+```sh
+(
+  cd anteroom &&
+  uv sync --locked --extra dev --python 3.12 &&
+  .venv/bin/python -m pytest -q server/tests/test_size_spelling.py
+)
+```
+
+Replace the example test path with the file you need. Reuse that worktree’s
+`anteroom/.venv` for subsequent checks. Repeat the sync after dependency changes.
+
 | Path | Command |
 |---|---|
 | `anteroom/` frontend | `cd anteroom && npm ci && npm run lint && npm run knip && npm test && npm run build` |
-| `anteroom/` backend | `cd anteroom && ruff check server && python -m pytest -q -n auto` |
+| `anteroom/` backend | `cd anteroom && .venv/bin/python -m ruff check server && .venv/bin/python -m pytest -q -n auto` |
 | `anteroom/` in a browser | `cd anteroom && npm run e2e && npm run e2e:hosted` (desktop and phone, against the sandboxes) |
 | `anteroom-ios/` (macOS only) | `cd anteroom-ios && xcodegen`, then `./test-sandbox.sh`; Xcode Cloud builds and runs `AnteroomCloud` unit tests (see [`docs/xcode-cloud.md`](docs/xcode-cloud.md)) |
 | `webhook-relay/` | `cd webhook-relay && npm ci && npm test` |
