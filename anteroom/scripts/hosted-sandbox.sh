@@ -22,7 +22,11 @@ for _ in $(seq 1 120); do
   sleep 0.5
 done
 curl -sf "http://127.0.0.1:$ANTEROOM_PORT/api/health" >/dev/null
-npm run dev -- --host 127.0.0.1 --port "$ANTEROOM_WEB_PORT" --strictPort &
+if [[ "${ANTEROOM_SANDBOX_PREBUILT:-0}" == "1" && -f "$ROOT/${VITE_OUT_DIR:-dist-hosted}/cloud.html" ]]; then
+  VITE_OUT_DIR="${VITE_OUT_DIR:-dist-hosted}" ./node_modules/.bin/vite preview --host 127.0.0.1 --port "$ANTEROOM_WEB_PORT" --strictPort &
+else
+  npm run dev -- --host 127.0.0.1 --port "$ANTEROOM_WEB_PORT" --strictPort &
+fi
 FRONTEND_PID=$!
 echo "Hosted workspace: http://127.0.0.1:$ANTEROOM_WEB_PORT/cloud.html"
 echo "iPhone API: http://127.0.0.1:$ANTEROOM_PORT (Debug ANTEROOM_SANDBOX_URL)"
