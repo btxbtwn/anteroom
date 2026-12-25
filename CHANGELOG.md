@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1666 — 2026-12-25
+
+- Speed up local app setup by creating the Python environment with hardlinked packages and offline-first frontend installs.
+
 ## 0.1.1665 — 2026-12-25
 
 - iPhone-only development checks now avoid unrelated server tests when only standalone tooling changes.
