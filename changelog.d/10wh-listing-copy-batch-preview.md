@@ -1,1 +1,0 @@
-- Bulk copy preview (`batch_preview`) now batch-preloads conversations, active tasks/jobs, marketplace states, revision IDs, and photos in 6 constant queries without loading full `listing_json` blobs.

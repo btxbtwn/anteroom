@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1676 — 2026-12-25
+
+- Bulk copy preview (`batch_preview`) now batch-preloads conversations, active tasks/jobs, marketplace states, revision IDs, and photos in 6 constant queries without loading full `listing_json` blobs.
+
 ## 0.1.1675 — 2026-12-25
 
 - Reduced background database work in the promotion scheduler and offer like-event filtering so automated sharing and offers stay responsive under load.
