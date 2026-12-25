@@ -1,4 +1,5 @@
 """The parallel scan must fail on invalid input and resolve callers across shards."""
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -7,6 +8,7 @@ import unittest
 from pathlib import Path
 
 
+@unittest.skipUnless(importlib.util.find_spec("vulture") is not None, "vulture is only installed in the lint extra")
 class DeadCodeScanTest(unittest.TestCase):
     def test_dead_code_scan(self):
         with tempfile.TemporaryDirectory() as directory:
