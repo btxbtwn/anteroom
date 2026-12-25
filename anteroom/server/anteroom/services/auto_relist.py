@@ -739,6 +739,7 @@ def sync_relist_schedules(
     listed_index: ListedIndex | None = None,
     still_pending: set[tuple[str, str]] | None = None,
     reflow_all: bool = False,
+    eligible_out: dict[str, dict[str, Any]] | None = None,
 ) -> int:
     """Sync and reflow persisted cadence relist slots for enabled non-eBay Auto-Relist rules.
 
@@ -841,6 +842,8 @@ def sync_relist_schedules(
             and item["conversation_id"] not in skipped_convs
         ]
         eligible_by_conv = {item["conversation_id"]: item for item in eligible_list}
+        if eligible_out is not None:
+            eligible_out.update(eligible_by_conv)
 
         surviving: list[MarketplaceRelistSchedule] = []
         for row in existing_scheduled:
@@ -2125,6 +2128,7 @@ def _load_enabled_rules_and_candidates(
                 log.info("Auto-relist skips %s this pass: %s", rule.marketplace, refusal)
                 continue
         if scheduled and not dry_run and cadence.enabled and rule.marketplace in CADENCE_RELIST_MARKETPLACES:
+            eligible_by_conv: dict[str, dict[str, Any]] = {}
             sync_relist_schedules(
                 db,
                 marketplace=rule.marketplace,
@@ -2132,6 +2136,7 @@ def _load_enabled_rules_and_candidates(
                 commit=False,
                 listed_index=listed_index,
                 still_pending=still_pending,
+                eligible_out=eligible_by_conv,
             )
             due_schedules = (
                 db.query(MarketplaceRelistSchedule)
@@ -2157,16 +2162,19 @@ def _load_enabled_rules_and_candidates(
                     break
                 if (sched.conversation_id, rule.marketplace) in still_pending:
                     continue
-                matched = _eligible_candidates(
-                    db,
-                    rule,
-                    moment,
-                    conv_id=sched.conversation_id,
-                    respect_backoff=respect_backoff,
-                    listed_index=listed_index,
-                    cadence=cadence,
-                )
-                item = matched[0] if matched else None
+                if respect_backoff:
+                    item = eligible_by_conv.get(sched.conversation_id)
+                else:
+                    matched = _eligible_candidates(
+                        db,
+                        rule,
+                        moment,
+                        conv_id=sched.conversation_id,
+                        respect_backoff=False,
+                        listed_index=listed_index,
+                        cadence=cadence,
+                    )
+                    item = matched[0] if matched else None
                 if item is None or (sched.listing_id and item["listing_id"] != sched.listing_id):
                     continue
                 new_price = compute_relist_price(item["price"], rule)
