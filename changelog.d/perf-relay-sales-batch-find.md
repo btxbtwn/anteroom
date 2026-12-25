@@ -1,0 +1,1 @@
+- Speed up order sync, order recovery, and unmatched sale reconciliation by batching marketplace listing lookups instead of querying per sale line.
