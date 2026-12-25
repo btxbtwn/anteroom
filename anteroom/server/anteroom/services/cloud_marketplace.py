@@ -63,7 +63,7 @@ class _ProcessSlotGate:
     def _wake_or_release_locked(self) -> None:
         while self._waiters:
             loop, fut = self._waiters.popleft()
-            if fut.done() or loop.is_closed():
+            if loop.is_closed():
                 continue
             try:
                 loop.call_soon_threadsafe(lambda f=fut: f.set_result(None) if not f.done() else None)
@@ -90,9 +90,9 @@ class _ProcessSlotGate:
                 try:
                     self._waiters.remove(entry)
                 except ValueError:
-                    # A slot was already transferred to this future before cancellation.
-                    if fut.done() and not fut.cancelled():
-                        self._wake_or_release_locked()
+                    # Dequeuing reserves the slot, even if cancellation beats
+                    # the delivery callback on this loop. Pass it on exactly once.
+                    self._wake_or_release_locked()
             raise
 
     def release(self) -> None:

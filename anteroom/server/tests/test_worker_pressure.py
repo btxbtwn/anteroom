@@ -184,6 +184,33 @@ def test_process_slot_gate_caps_concurrency_across_event_loops():
     assert peak == 1 and active == 0
 
 
+@pytest.mark.parametrize("when", ["queued", "in_transit", "delivered"])
+def test_cancelled_runner_hands_off_exactly_one_slot(when):
+    async def run():
+        gate = cloud_marketplace._ProcessSlotGate(1)
+        await gate.acquire()
+        first = asyncio.create_task(gate.acquire())
+        second = asyncio.create_task(gate.acquire())
+        await asyncio.sleep(0)  # Both waiters have queued.
+        if when == "queued":
+            first.cancel()
+        gate.release()
+        if when == "delivered":
+            await asyncio.sleep(0)  # Future resolved, task has not resumed yet.
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await asyncio.wait_for(second, timeout=1)
+        third = asyncio.create_task(gate.acquire())
+        await asyncio.sleep(0)
+        assert not third.done()
+        gate.release()
+        assert await asyncio.wait_for(third, timeout=1)
+        gate.release()
+
+    asyncio.run(run())
+
+
 def test_approved_photos_load_only_after_runner_slot_acquired(monkeypatch):
     monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "poshmark")
     monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
