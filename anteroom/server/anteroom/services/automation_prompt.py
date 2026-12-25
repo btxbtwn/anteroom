@@ -204,9 +204,7 @@ def _schedule(lowered: str, timezone: str, now: datetime | None) -> tuple[dict |
             return normalize_schedule({"kind": "daily", "time": clock}), None
     except ScheduleError as exc:
         return None, str(exc)
-    if not once and not daily and not weekly and not age:
-        return None, "Say when it runs: a date and time, every day, every Monday, or when an item reaches a number of days."
-    return None, "The schedule could not be read."
+    return None, "Say when it runs: a date and time, every day, every Monday, or when an item reaches a number of days."
 
 
 def _clock(lowered: str) -> str | None:

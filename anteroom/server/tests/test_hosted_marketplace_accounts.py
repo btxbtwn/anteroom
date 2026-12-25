@@ -7,7 +7,6 @@ import pytest
 from anteroom import config
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.services import marketplace_accounts
 from anteroom.services.hosted_context import VaultSecretStore
@@ -16,12 +15,7 @@ from anteroom.services.hosted_context import VaultSecretStore
 def test_each_seller_signs_in_to_their_own_ebay_through_the_relay(cloud, signing_keys, monkeypatch):  # noqa: F811
     client, _ = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)
-    calls, vault = [], {}
-    # CI's Postgres has no Supabase Vault; keep each seller's secrets apart in memory.
-    monkeypatch.setattr(VaultSecretStore, 'get', lambda self, account: vault.get((self.owner, account)))
-    monkeypatch.setattr(VaultSecretStore, 'set', lambda self, account, value: vault.__setitem__((self.owner, account), value) or True)
-    monkeypatch.setattr(VaultSecretStore, 'delete', lambda self, account: vault.pop((self.owner, account), None))
-    monkeypatch.setattr(VaultSecretStore, 'update', lambda self, account, mutator: vault.__setitem__((self.owner, account), mutator(vault.get((self.owner, account)))))
+    calls, vault = [], _vault(monkeypatch)
 
     async def relay(method, path, **kwargs):
         params = kwargs.get('params') or {}

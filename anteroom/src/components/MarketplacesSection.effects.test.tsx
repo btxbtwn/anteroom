@@ -88,18 +88,12 @@ describe("MarketplacesSection lifecycle effects", () => {
       { field: "listing", message: "Review the listing.", blocking: false },
     ]);
     const fields = [{ key: "direct_category_ids.depop", label: "Category" }];
-    function Form() {
-      useReportFixTargets("depop", fields);
-      return null;
-    }
     const onEditField = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     const render = (showForm: boolean) => root.render(
       <MarketplacesLayout convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop"
         ids={["depop"]} onSelect={() => {}} onEditField={onEditField}>
-        {showForm && <Form />}
+        {showForm && <Form marketplace="depop" fields={fields} />}
       </MarketplacesLayout>,
     );
     const fixButtons = () => [...container.querySelectorAll("button")].filter((button) => button.textContent?.startsWith("Fix "));
@@ -117,16 +111,13 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(container.textContent).toContain(message);
       expect(container.textContent).toContain("Review the listing.");
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
   it("invalidates native status only when revisionId changes on the same listing, not on unrelated re-renders or item switches", async () => {
     mockQueries({});
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesSection convId="item-1" revisionId="rev-1" title="Tee" disabled={false} etsyEligible selected="ebay" />,
@@ -152,17 +143,14 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(invalidateQueries).toHaveBeenCalledTimes(1);
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["native-marketplaces", "item-2"] });
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
   it("invalidates live listings and jobs when a running action finishes on the same listing, not when switching listings", async () => {
     const runningDrafts: NativeDrafts = { ebay: { state: "saving", running: true, revision_id: "rev-1" } };
     mockQueries(runningDrafts);
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesSection convId="item-1" revisionId="rev-1" title="Tee" disabled={false} etsyEligible selected="ebay" />,
@@ -190,8 +178,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["marketplace-listings", "item-2"] });
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["jobs", "item-2"] });
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -212,20 +199,14 @@ describe("MarketplacesSection lifecycle effects", () => {
       "ebay",
     );
     const fields = [{ key: "ebay_specifics.Outer Shell Material", label: "Outer Shell Material" }];
-    function Form() {
-      useReportFixTargets("ebay", fields);
-      return null;
-    }
     const onEditField = vi.fn();
     const onAskChat = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesLayout convId="item" revisionId="rev" title="Jacket" disabled={false} etsyEligible selected="ebay"
           ids={["ebay"]} onSelect={() => {}} onEditField={onEditField} onAskChat={onAskChat}>
-          <Form />
+          <Form marketplace="ebay" fields={fields} />
         </MarketplacesLayout>,
       ));
       const reviewHeader = container.querySelector('section[aria-label="eBay validation"]');
@@ -253,8 +234,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(onAskChat.mock.calls[0]?.[0]).toContain("Outer Shell Material");
       expect(onAskChat.mock.calls[0]?.[0]).toContain(ebayMessage);
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -271,20 +251,14 @@ describe("MarketplacesSection lifecycle effects", () => {
       { key: "depop_specifics.size", label: "Size" },
       { key: "depop_specifics.parcelSize", label: "Package size" },
     ];
-    function Form() {
-      useReportFixTargets("depop", fields);
-      return null;
-    }
     const onEditField = vi.fn();
     const onAskChat = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesLayout convId="item" revisionId="rev" title="Shirt" disabled={false} etsyEligible selected="depop"
           ids={["depop"]} onSelect={() => {}} onEditField={onEditField} onAskChat={onAskChat}>
-          <Form />
+          <Form marketplace="depop" fields={fields} />
         </MarketplacesLayout>,
       ));
       const reviewHeader = container.querySelector('section[aria-label="Depop validation"]');
@@ -308,8 +282,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(lastAllPrompt).toContain("depop_specifics.size");
       expect(lastAllPrompt).toContain("depop_specifics.parcelSize");
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -320,18 +293,12 @@ describe("MarketplacesSection lifecycle effects", () => {
       "ebay",
     );
     const fields = [{ key: "ebay_specifics.Color", label: "Color" }];
-    function Form() {
-      useReportFixTargets("ebay", fields);
-      return null;
-    }
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesLayout convId="item" revisionId="rev" title="Shirt" disabled={false} etsyEligible selected="ebay"
           ids={["ebay"]} onSelect={() => {}} onEditField={vi.fn()} onAskChat={vi.fn()}>
-          <Form />
+          <Form marketplace="ebay" fields={fields} />
         </MarketplacesLayout>,
       ));
       const reviewHeader = container.querySelector('section[aria-label="eBay validation"]');
@@ -341,8 +308,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(lowerCard?.textContent).toContain("Reconnect eBay");
       expect(lowerCard?.textContent).not.toContain("Fix with Ant");
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -370,19 +336,13 @@ describe("MarketplacesSection lifecycle effects", () => {
       { key: "ebay_specifics.Outer Shell Material", label: "Outer Shell Material" },
       { key: "ebay_specifics.Color", label: "Color" },
     ];
-    function Form() {
-      useReportFixTargets("ebay", fields);
-      return null;
-    }
     const onAskChat = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesLayout convId="item" revisionId="rev" title="Jacket" disabled={false} etsyEligible selected="ebay"
           ids={["ebay"]} onSelect={() => {}} onEditField={vi.fn()} onAskChat={onAskChat}>
-          <Form />
+          <Form marketplace="ebay" fields={fields} />
         </MarketplacesLayout>,
       ));
       const reviewHeader = container.querySelector('section[aria-label="eBay validation"]');
@@ -401,8 +361,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(prompt).not.toContain("ebay_specifics.category_specifics.Outer Shell Material");
       expect(prompt).toContain("Context (eBay said): Outer Shell Material and Color are missing.");
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -424,18 +383,12 @@ describe("MarketplacesSection lifecycle effects", () => {
       "ebay",
     );
     const fields = [{ key: "ebay_specifics.Outer Shell Material", label: "Outer Shell Material" }];
-    function Form() {
-      useReportFixTargets("ebay", fields);
-      return null;
-    }
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesLayout convId="item" revisionId="rev" title="Jacket" disabled={false} etsyEligible selected="ebay"
           ids={["ebay"]} onSelect={() => {}} onEditField={vi.fn()} onAskChat={vi.fn()}>
-          <Form />
+          <Form marketplace="ebay" fields={fields} />
         </MarketplacesLayout>,
       ));
       const reviewHeader = container.querySelector('section[aria-label="eBay validation"]');
@@ -444,8 +397,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(lowerCard?.textContent).not.toContain("Edit Outer Shell Material");
       expect(lowerCard?.textContent).toContain("Edit Color");
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -472,10 +424,6 @@ describe("MarketplacesSection lifecycle effects", () => {
       { key: "depop_specifics.parcelSize", label: "Package size" },
       { key: "depop_specifics.size", label: "Size" },
     ];
-    function Form() {
-      useReportFixTargets("depop", fields);
-      return null;
-    }
     const garmentMessage = "Depop does not offer garment size “40R” for this category. Choose a size Depop offers.";
     const parcelRefusal = "Depop needs a package size it offers for this item (it does not offer under_1lb)";
     const both = {
@@ -503,15 +451,13 @@ describe("MarketplacesSection lifecycle effects", () => {
       gaps: [] as PreflightGap[],
     };
     const onEditField = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountSectionRoot();
     const show = async (scenario: typeof both, revisionId: string) => {
       mockQueries(scenario.drafts, scenario.gaps, "depop");
       await act(() => root.render(
         <MarketplacesLayout convId="item" revisionId={revisionId} title="Shirt" disabled={false} etsyEligible selected="depop"
           ids={["depop"]} onSelect={() => {}} onEditField={onEditField}>
-          <Form />
+          <Form marketplace="depop" fields={fields} />
         </MarketplacesLayout>,
       ));
     };
@@ -560,8 +506,7 @@ describe("MarketplacesSection lifecycle effects", () => {
       expect(container.textContent).not.toContain(">Listed<");
       expect(container.querySelector('a[href*="depop.com/products/"]')).toBeNull();
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
         writable: true,
@@ -580,8 +525,7 @@ describe("marketplace action invalidation", () => {
     };
     const keys = { nativeKey: ["native-marketplaces", "item"], liveKey: ["marketplace-listings", "item"],
       historyKey: ["marketplace-history", "item"], convId: "item" };
-    const calledWith = (key: string) => client.invalidateQueries.mock.calls
-      .some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+    const calledWith = invalidationLookup(client.invalidateQueries);
 
     client.invalidateQueries.mockClear();
     invalidateMarketplaceAction(client as never, keys, "check", false);
@@ -625,9 +569,7 @@ describe("marketplace action invalidation", () => {
 describe("marketplace action completion refresh", () => {
   it("refreshes inventory and home when the native poll sees a running action finish", async () => {
     mockQueries({ depop: { state: "publishing", running: true } });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
@@ -638,14 +580,12 @@ describe("marketplace action completion refresh", () => {
         <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
       ));
       await Promise.resolve();
-      const calledWith = (key: string) => invalidateQueries.mock.calls
-        .some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+      const calledWith = invalidationLookup(invalidateQueries);
       expect(calledWith("home")).toBe(true);
       expect(calledWith("conversations")).toBe(false);
       expect(invalidateQueries.mock.calls.some(([options]) => typeof options?.predicate === "function")).toBe(true);
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 });
@@ -660,9 +600,7 @@ describe("marketplace action completion fallback", () => {
       mutations.push(options);
       return { mutate: vi.fn(), isPending: false, error: null, variables: undefined };
     });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { root, cleanup } = mountSectionRoot();
     try {
       await act(() => root.render(
         <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
@@ -677,14 +615,35 @@ describe("marketplace action completion fallback", () => {
         <MarketplacesSection convId="item" revisionId="rev" title="Tee" disabled={false} etsyEligible selected="depop" />,
       ));
       await Promise.resolve();
-      const calledWith = (key: string) => invalidateQueries.mock.calls
-        .some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+      const calledWith = invalidationLookup(invalidateQueries);
       expect(calledWith("home")).toBe(true);
       expect(calledWith("conversations")).toBe(false);
       expect(invalidateQueries.mock.calls.some(([options]) => typeof options?.predicate === "function")).toBe(true);
     } finally {
-      await act(() => root.unmount());
-      container.remove();
+      await cleanup();
     }
   });
 });
+
+function mountSectionRoot() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const cleanup = async () => {
+    await act(() => root.unmount());
+    container.remove();
+  };
+  return { container, root, cleanup };
+}
+
+function invalidationLookup(spy: typeof invalidateQueries) {
+  return (key: string) => spy.mock.calls.some(([options]) => JSON.stringify(options?.queryKey) === JSON.stringify([key]));
+}
+
+function Form({ marketplace, fields }: {
+  marketplace: string;
+  fields: Parameters<typeof useReportFixTargets>[1];
+}) {
+  useReportFixTargets(marketplace, fields);
+  return null;
+}

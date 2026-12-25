@@ -47,13 +47,7 @@ from anteroom.services.marketplace_errors import marketplace_call
 log = logging.getLogger("anteroom.marketplace_accounts")
 
 MARKETPLACES = ("ebay", "etsy")
-NAMES = {
-    "ebay": "eBay",
-    "etsy": "Etsy",
-    "depop": "Depop",
-    "poshmark": "Poshmark",
-    "mercari": "Mercari",
-}
+NAMES = marketplace_connections.NAMES
 # The relay forgets a sign-in after 15 minutes, so Anteroom does too.
 SIGN_IN_TIMEOUT_S = 15 * 60
 # A failed or expired sign-in error is shown only briefly; an abandoned tab must
@@ -850,8 +844,6 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
                 continue
             if stock["status"] != "sold_out":
                 notes_local[sale.id] = "Stock remains or could not be verified. Review quantities before delisting elsewhere."
-                continue
-            if not do_delist:
                 continue
             if sale.conversation_id not in groups_local:
                 groups_local[sale.conversation_id] = []

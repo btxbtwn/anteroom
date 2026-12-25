@@ -44,7 +44,7 @@ _cache_generation = 0
 # Value: (stored_monotonic, fetched_at_utc_or_none, rows_or_none)
 _memory_cache: OrderedDict[tuple[Any, ...], tuple[float, datetime | None, list[dict[str, Any]] | None]] = OrderedDict()
 
-__all__ = ["load_fields", "save_fields", "save_rows", "cached_marketplaces", "load_rows",
+__all__ = ["load_fields", "save_fields", "save_rows", "load_rows",
            "load_rows_many", "listing_category_ids", "clear_memory_cache"]
 
 
@@ -207,13 +207,9 @@ def load_rows_many(
     if db is not None:
         query(db)
     else:
-        _with_session(query)
+        with SessionLocal() as session:
+            query(session)
     return out
-
-
-def _with_session(work):
-    with SessionLocal() as session:
-        return work(session)
 
 
 def load_fields(marketplace: str, category_id: str, *, db: Session | None = None) -> dict[str, FieldSpec] | None:
@@ -232,14 +228,9 @@ def _after_flush(session: Session, _context) -> None:
 
 
 @event.listens_for(Session, "after_commit")
-def _after_commit(session: Session) -> None:
-    if session.info.pop("_category_fields_dirty", False):
-        clear_memory_cache(_cache_scope(session))
-
-
 @event.listens_for(Session, "after_rollback")
-def _after_rollback(session: Session) -> None:
-    if session.info.pop("_category_fields_dirty", False):
+def _after_transaction(session: Session) -> None:
+    if not session.in_nested_transaction() and session.info.pop("_category_fields_dirty", False):
         clear_memory_cache(_cache_scope(session))
 
 
@@ -291,16 +282,6 @@ def save_rows(marketplace: str, category_id: str, rows: list[dict[str, Any]]) ->
             existing.fields = rows
             existing.fetched_at = datetime.now(UTC)
             db.commit()
-
-
-def cached_marketplaces(category_ids: dict[str, str]) -> dict[str, dict[str, FieldSpec]]:
-    """Cached schemas for a ``{marketplace: category_id}`` map."""
-    out: dict[str, dict[str, FieldSpec]] = {}
-    for marketplace, category_id in (category_ids or {}).items():
-        specs = load_fields(marketplace, category_id)
-        if specs:
-            out[marketplace] = specs
-    return out
 
 
 def listing_category_ids(listing: dict[str, Any]) -> dict[str, str]:

@@ -11,6 +11,7 @@ import {
   bulkEditsFromInputs,
   bulkPriceChangeFromInputs,
   bulkReviewTokens,
+  isMultiValueField,
   marketplaceFieldValue,
   type BulkCategories,
   type BulkEdits,
@@ -224,7 +225,7 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
         <label className="flex items-center gap-2"><Checkbox checked={scope in categories} disabled={busy} onCheckedChange={(checked) => setCategories((previous) => { const next = { ...previous }; if (checked) next[scope] = null; else delete next[scope]; return next; })} />Replace {label}</label>
         {scope in categories ? <>
           {scope === "ebay"
-            ? <EbayCategorySelect id="bulk-category-ebay" value={categories.ebay?.path || ""} onChange={(id, path) => setCategories((previous) => ({ ...previous, ebay: { id, path } }))} />
+            ? <EbayCategorySelect id="bulk-category-ebay" value={categories.ebay?.path || ""} onChange={(id, path) => setCategories((previous) => ({ ...previous, ebay: id ? { id, path } : null }))} />
             : <TreeCategorySelect id={`bulk-category-${scope}`} marketplace={scope} name={scope === "general" ? "shared" : marketplaceName(scope)} disabled={busy}
               value={categories[scope]?.path || ""} onChange={(id, path) => setCategories((previous) => ({ ...previous, [scope]: { id, path } }))} />}
           <PageNote>{note}</PageNote>
@@ -238,9 +239,7 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
           const choicesForField = marketFieldNames(row.marketplace);
           const selected = choicesForField.includes(row.field) ? row.field : OTHER_FIELD;
           const options = fieldOptions(row);
-          const multi = (row.marketplace === "depop" && ["style", "occasion", "material", "type", "fit", "bodyfit", "attributebottomstyle"].includes(fieldKey(row.field)))
-            || (row.marketplace === "ebay" && ["features", "accents"].includes(fieldKey(row.field)))
-            || (row.marketplace === "etsy" && ["materials", "tags"].includes(fieldKey(row.field)));
+          const multi = isMultiValueField(row.marketplace, fieldKey(row.field));
           return <div key={row.id} className="space-y-2 rounded-lg border p-3">
             <div className="grid gap-2 sm:grid-cols-2">
               <Select value={row.marketplace} onValueChange={(next) => { if (next) editFieldRow(row.id, { marketplace: next as MarketplaceFieldMarket, field: marketFieldNames(next as MarketplaceFieldMarket)[0] || "", value: "" }); }} disabled={busy}>
@@ -331,12 +330,7 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
   return <PriceDialog title={title} className="max-w-3xl" busy={busy} onClose={onClose}
     description={description}
     footer={apply.data ? (
-      liveHandoff && onUpdateLive ? <>
-        <Button variant="outline" onClick={onClose}>Done</Button>
-        <Button onClick={() => onUpdateLive(liveHandoff.ids)}>
-          {liveHandoff.truncated ? `Update first ${liveHandoff.ids.length} live listings…` : "Update live marketplaces…"}
-        </Button>
-      </> : <Button onClick={onClose}>Done</Button>
+      <LiveUpdateActions liveHandoff={liveHandoff} onClose={onClose} onUpdateLive={onUpdateLive} />
     ) : <>
       {review ? <Button variant="ghost" disabled={busy} onClick={() => { setReview(null); apply.reset(); }}>Back</Button> : null}
       <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
@@ -344,9 +338,26 @@ export function BulkEditDialog({ conversationIds, onClose, initialMode = "fields
     </>}>
     {error || preview.error || apply.error ? <PageError message={error || preview.error?.message || apply.error?.message || "Could not save changes"} /> : null}
     {apply.data ? <div className="space-y-3"><PageNote>{apply.data.applied.length} saved · {apply.data.skipped.length} not changed</PageNote>
-      {liveHandoff?.truncated ? <PageNote>Bulk update handles {BULK_MARKETPLACE_LIMIT} listings at a time. The remaining {liveHandoff.totalLive - liveHandoff.ids.length} live listings stay under the Unsent edits filter.</PageNote> : null}
+      <LiveUpdateLimit liveHandoff={liveHandoff} />
       {review?.rows.filter((row) => apply.data.applied.some((saved) => saved.conversation_id === row.conversation_id)).map((row) => <p key={row.conversation_id}>{row.title}: saved in Anteroom{apply.data.applied.find((saved) => saved.conversation_id === row.conversation_id)?.valid ? "" : " · listing needs review"}</p>)}
       {apply.data.skipped.map((row) => <p key={row.conversation_id}>{review?.rows.find((item) => item.conversation_id === row.conversation_id)?.title || row.conversation_id}: {row.reason}</p>)}
     </div> : review ? reviewList : mode === "price" ? priceForm : mode === "shipping" ? shippingForm : fieldForm}
   </PriceDialog>;
+}
+
+export function LiveUpdateActions({ liveHandoff, onClose, onUpdateLive }: {
+  liveHandoff: LiveUpdateHandoff | null;
+  onClose: () => void;
+  onUpdateLive?: (ids: string[]) => void;
+}) {
+  return liveHandoff && onUpdateLive ? <>
+    <Button variant="outline" onClick={onClose}>Done</Button>
+    <Button onClick={() => onUpdateLive(liveHandoff.ids)}>
+      {liveHandoff.truncated ? `Update first ${liveHandoff.ids.length} live listings…` : "Update live marketplaces…"}
+    </Button>
+  </> : <Button onClick={onClose}>Done</Button>;
+}
+
+export function LiveUpdateLimit({ liveHandoff }: { liveHandoff: LiveUpdateHandoff | null }) {
+  return liveHandoff?.truncated ? <PageNote>Bulk update handles {BULK_MARKETPLACE_LIMIT} listings at a time. The remaining {liveHandoff.totalLive - liveHandoff.ids.length} live listings stay under the Unsent edits filter.</PageNote> : null;
 }

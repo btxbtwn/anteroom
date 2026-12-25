@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import cloud  # noqa: F401
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.models.business_expense import BusinessExpense
 from anteroom.models.ownership import LOCAL_USER_ID

@@ -177,13 +177,17 @@ class EtsyListingsTest(unittest.TestCase):
 
     # --- helpers -----------------------------------------------------------------
 
-    def list(self, **extra):
-        """List on Etsy through the route, running its background job to the end."""
-        response = self.client.post(self.base + "/list", json={"revision_id": self.rev.id, "confirm": True, **extra})
+    def _post_and_drain(self, route, **payload):
+        response = self.client.post(self.base + route, json={"revision_id": self.rev.id, **payload})
         self.assertEqual(response.status_code, 200, response.text)
         while self.launched:
             asyncio.run(self.launched.pop(0))
         self.db.expire_all()
+
+    def list(self, **extra):
+        """List on Etsy through the route, running its background job to the end."""
+        extra.setdefault("confirm", True)
+        self._post_and_drain("/list", **extra)
         return self.record()
 
     def record(self):
@@ -302,17 +306,20 @@ class EtsyListingsTest(unittest.TestCase):
         self.assertEqual(self.client.post(self.base + "/list", json={"revision_id": self.rev.id, "confirm": True}).status_code, 409)
         self.assertEqual(len(self.calls), count)
 
-    def test_an_ineligible_item_reaches_etsy(self):
-        modern = {**LISTING, "etsy_specifics": {**LISTING["etsy_specifics"], "when_made": "2020 - 2026"}}
-        self.rev = listing_persistence.save_revision(self.db, self.conv.id, modern, "user")
+    def _assert_listing_refused(self, **extra):
         def refused(method, path):
             if method == "POST" and path == "shops/123/listings":
                 response = httpx.Response(400, json={"error": "Please correct the listing fields."}, request=httpx.Request(method, "https://api.etsy.com/"))
                 return httpx.HTTPStatusError("refused", request=response.request, response=response)
         self.failure = refused
-        record = self.list()
+        record = self.list(**extra)
         self.assertEqual(record["marketplace_message"], "Please correct the listing fields.")
         self.assertTrue(any(c[:2] == ("POST", "shops/123/listings") for c in self.calls))
+
+    def test_an_ineligible_item_reaches_etsy(self):
+        modern = {**LISTING, "etsy_specifics": {**LISTING["etsy_specifics"], "when_made": "2020 - 2026"}}
+        self.rev = listing_persistence.save_revision(self.db, self.conv.id, modern, "user")
+        self._assert_listing_refused()
 
     def test_saving_an_existing_draft_keeps_native_photos_and_checks_new_price(self):
         binding = {}
@@ -653,26 +660,11 @@ class EtsyListingsTest(unittest.TestCase):
             asyncio.run(check())
 
     def test_another_shops_shipping_profile_is_validated_by_etsy(self):
-
-        def refused(method, path):
-            if method == "POST" and path == "shops/123/listings":
-                response = httpx.Response(400, json={"error": "Please correct the listing fields."}, request=httpx.Request(method, "https://api.etsy.com/"))
-                return httpx.HTTPStatusError("refused", request=response.request, response=response)
-        self.failure = refused
-        record = self.list(shipping_profile_id="999")
-        self.assertEqual(record["marketplace_message"], "Please correct the listing fields.")
-        self.assertTrue(any(c[:2] == ("POST", "shops/123/listings") for c in self.calls))
+        self._assert_listing_refused(shipping_profile_id="999")
 
     def test_new_draft_sends_missing_profiles_to_etsy(self):
         self.rev = listing_persistence.save_revision(self.db, self.conv.id, {**LISTING, "etsy_specifics": {}}, "user")
-        def refused(method, path):
-            if method == "POST" and path == "shops/123/listings":
-                response = httpx.Response(400, json={"error": "Please correct the listing fields."}, request=httpx.Request(method, "https://api.etsy.com/"))
-                return httpx.HTTPStatusError("refused", request=response.request, response=response)
-        self.failure = refused
-        record = self.list()
-        self.assertEqual(record["marketplace_message"], "Please correct the listing fields.")
-        self.assertTrue(any(c[:2] == ("POST", "shops/123/listings") for c in self.calls))
+        self._assert_listing_refused()
 
     def test_calculated_shipping_values_are_submitted_to_etsy(self):
         self.calculated = True
@@ -715,14 +707,7 @@ class EtsyListingsTest(unittest.TestCase):
 
     def test_missing_details_reach_etsy(self):
         self.rev = listing_persistence.save_revision(self.db, self.conv.id, {**LISTING, "direct_category_ids": {}}, "user")
-        def refused(method, path):
-            if method == "POST" and path == "shops/123/listings":
-                response = httpx.Response(400, json={"error": "Please correct the listing fields."}, request=httpx.Request(method, "https://api.etsy.com/"))
-                return httpx.HTTPStatusError("refused", request=response.request, response=response)
-        self.failure = refused
-        record = self.list()
-        self.assertEqual(record["marketplace_message"], "Please correct the listing fields.")
-        self.assertTrue(any(c[:2] == ("POST", "shops/123/listings") for c in self.calls))
+        self._assert_listing_refused()
 
     def test_a_recent_item_can_still_be_prepared_for_etsy(self):
         fields = etsy_listings.draft_fields({**LISTING, "etsy_specifics": {**LISTING["etsy_specifics"], "when_made": "2010 - 2019 (Recently)"}}, creating=True)
@@ -839,11 +824,7 @@ class EtsyListingsTest(unittest.TestCase):
         self.assertTrue(unspecified["ok"])
 
     def test_save_draft_replaces_deleted_etsy_draft(self):
-        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
-        self.assertEqual(saved.status_code, 200, saved.text)
-        while self.launched:
-            asyncio.run(self.launched.pop(0))
-        self.db.expire_all()
+        self._post_and_drain("/draft")
         self.assertEqual(self.record()["draft_url"], URL)
 
         # Seller deletes the draft in Etsy.
@@ -851,11 +832,7 @@ class EtsyListingsTest(unittest.TestCase):
         self.next_listing_id = 654321
         self.calls.clear()
 
-        replaced = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
-        self.assertEqual(replaced.status_code, 200, replaced.text)
-        while self.launched:
-            asyncio.run(self.launched.pop(0))
-        self.db.expire_all()
+        self._post_and_drain("/draft")
         record = self.record()
         self.assertEqual(record["state"], "draft", record)
         self.assertEqual(record["draft_url"], etsy_listings.edit_url("654321"))
@@ -863,11 +840,7 @@ class EtsyListingsTest(unittest.TestCase):
         self.assertEqual([c[0] for c in self.writes()], ["POST", "POST", "POST"])
 
     def test_list_replaces_deleted_etsy_draft_in_same_job(self):
-        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
-        self.assertEqual(saved.status_code, 200, saved.text)
-        while self.launched:
-            asyncio.run(self.launched.pop(0))
-        self.db.expire_all()
+        self._post_and_drain("/draft")
         self.assertEqual(self.record()["draft_url"], URL)
 
         # Seller deletes the draft in Etsy, then clicks List on the unchanged revision.
@@ -891,11 +864,7 @@ class EtsyListingsTest(unittest.TestCase):
         )
 
     def test_list_replaces_removed_etsy_draft_after_revision_edit(self):
-        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
-        self.assertEqual(saved.status_code, 200, saved.text)
-        while self.launched:
-            asyncio.run(self.launched.pop(0))
-        self.db.expire_all()
+        self._post_and_drain("/draft")
 
         # Draft is marked removed on Etsy and listing has a new revision (so List plans save_draft + publish).
         self.remote["state"] = "removed"
@@ -916,22 +885,14 @@ class EtsyListingsTest(unittest.TestCase):
         self.next_listing_id = 999111
         self.calls.clear()
 
-        response = self.client.post(self.base + "/update", json={"revision_id": self.rev.id, "confirm": True})
-        self.assertEqual(response.status_code, 200, response.text)
-        while self.launched:
-            asyncio.run(self.launched.pop(0))
-        self.db.expire_all()
+        self._post_and_drain("/update", confirm=True)
         after = self.record()
         self.assertEqual(after["state"], "published")
         self.assertIn("deleted in Etsy", after.get("error") or "")
         self.assertFalse(self.writes())
 
     def test_check_settles_deleted_etsy_draft_to_not_saved(self):
-        saved = self.client.post(self.base + "/draft", json={"revision_id": self.rev.id})
-        self.assertEqual(saved.status_code, 200, saved.text)
-        while self.launched:
-            asyncio.run(self.launched.pop(0))
-        self.db.expire_all()
+        self._post_and_drain("/draft")
 
         # Mark the record unsettled as if a reply was lost, and delete the draft in Etsy.
         MarketplaceListingRepo(self.db).save(self.conv.id, "etsy", {"state": "unknown", "action": "publish"})

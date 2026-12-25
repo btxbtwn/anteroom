@@ -61,3 +61,9 @@ describe("readSse", () => {
     await expect(reading).resolves.toBeUndefined();
   });
 });
+
+it("splits CRLF events even across chunk boundaries", async () => {
+  const events: string[] = [];
+  await readSse(streamed(["data: one\r\n\r", "\ndata: two\r\n\r\n"]), (_, data) => events.push(data));
+  expect(events).toEqual(["one", "two"]);
+});

@@ -24,6 +24,15 @@ const OFFER_STATE_LABELS: Record<string, string> = {
   skipped: "Skipped",
 };
 
+function validDiscount(value: string): boolean {
+  const percent = Number(value);
+  return Number.isInteger(percent) && percent >= 5 && percent <= 99;
+}
+
+function validMinimum(value: string): boolean {
+  return /^\d+(\.\d{1,2})?$/.test(value) && Number(value) > 0;
+}
+
 function offerStateLabel(state: string): string {
   const key = state.toLowerCase();
   if (OFFER_STATE_LABELS[key]) return OFFER_STATE_LABELS[key];
@@ -190,16 +199,14 @@ export function EbayOffersSettings() {
     && (globalMinimum === "" ? data.allListings.minimumPrice === ""
       : data.allListings.minimumPrice !== "" && Number(globalMinimum) === Number(data.allListings.minimumPrice));
   const activeScope = scope ?? (data?.allListings.enabled ? "all" : "selected");
-  const globalValid = Number.isInteger(Number(globalDiscount)) && Number(globalDiscount) >= 5 && Number(globalDiscount) <= 99
-    && (!globalMinimum || (/^\d+(\.\d{1,2})?$/.test(globalMinimum) && Number(globalMinimum) > 0));
+  const globalValid = validDiscount(globalDiscount) && (!globalMinimum || validMinimum(globalMinimum));
   const busy = preview.isPending || action.isPending || enableAll.isPending || pause.isPending;
   const selectedListings = data?.listings.filter((item) => selected[item.conversationId]) ?? [];
   const enableIds = offers?.filter((offer) => offer.state === "preview" && offer.id).map((offer) => offer.id!) ?? [];
   const readyIds = offers?.filter((offer) => offer.state === "preview" && offer.eligible && offer.id).map((offer) => offer.id!) ?? [];
   const error = status.error || preview.error || action.error || pause.error || connect.error || enableAll.error;
-  const discountValid = Number.isInteger(Number(discount)) && Number(discount) >= 5 && Number(discount) <= 99;
-  const floorsValid = selectedListings.every((item) => /^\d+(\.\d{1,2})?$/.test(minimums[item.conversationId] ?? item.minimumPrice)
-    && Number(minimums[item.conversationId] ?? item.minimumPrice) > 0);
+  const discountValid = validDiscount(discount);
+  const floorsValid = selectedListings.every((item) => validMinimum(minimums[item.conversationId] ?? item.minimumPrice));
   const visible = data?.listings.filter((item) => `${item.title} ${item.listingId}`.toLowerCase().includes(search.toLowerCase())) ?? [];
 
   function changed() {

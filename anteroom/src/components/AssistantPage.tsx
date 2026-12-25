@@ -591,7 +591,7 @@ export function AssistantPage({ onOpenProviders, onOpenListing, hasInventory = t
       if (question !== null && dropped && !abort.signal.aborted) {
         // The connection may have dropped before Studio ever received the question.
         const saved = queryClient.getQueryData<AssistantMessage[]>(threadKey);
-        if (saved && !saved.some((turn) => turn.role === "user" && turn.text === question)) {
+        if (saved && !saved.some((turn) => turn.role === "user" && turn.text === question && !baseIds.includes(turn.id))) {
           const dropMessage = "Could not reach Anteroom. Check the connection and ask again.";
           reportThreadError(id, dropMessage);
           restoreSubmission(id, question, attachedImages, dropMessage);

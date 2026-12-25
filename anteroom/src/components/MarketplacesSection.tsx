@@ -1017,6 +1017,13 @@ export function MarketplacesLayout({
 
     if (!issues.size) return null;
 
+    const withExtraGaps = (prompt: string, fields: readonly PreflightGap[], heading = "") => {
+      const extra = fields.filter((gap) => !prompt.includes(gap.message));
+      return extra.length
+        ? `${prompt}\n${heading}${extra.map((gap) => `${gap.field}: ${gap.message}`).join("\n")}`
+        : prompt;
+    };
+
     const promptForIssue = (issue: ReviewIssue): string => {
       if (issue.fromRefusal && draft?.error) {
         if (issue.errorFields.length > 0 && matchedKeys.size > 1) {
@@ -1039,22 +1046,14 @@ export function MarketplacesLayout({
           lines.push("Then tell me in plain words what you changed, naming fields as the form labels them. No codes or field keys.");
           return lines.join("\n");
         }
-        const refusalPrompt = askChatPrompt(marketplace, draft);
-        const extraGaps = issue.gaps.filter((gap) => !refusalPrompt.includes(gap.message));
-        return extraGaps.length
-          ? `${refusalPrompt}\n${extraGaps.map((gap) => `${gap.field}: ${gap.message}`).join("\n")}`
-          : refusalPrompt;
+        return withExtraGaps(askChatPrompt(marketplace, draft), issue.gaps);
       }
       return preflightChatPrompt(name, issue.gaps);
     };
     const fixableIssues = [...issues.values()].filter((issue) => issue.canFixWithAnt);
     const allPrompt = (() => {
       if (absorbed && draft?.error && chatCanFix(draft, marketplace)) {
-        const refusal = askChatPrompt(marketplace, draft);
-        const extraGaps = gaps.filter((gap) => !refusal.includes(gap.message));
-        return extraGaps.length
-          ? `${refusal}\nAdditional fields to review:\n${extraGaps.map((gap) => `${gap.field}: ${gap.message}`).join("\n")}`
-          : refusal;
+        return withExtraGaps(askChatPrompt(marketplace, draft), gaps, "Additional fields to review:\n");
       }
       return preflightChatPrompt(name, gaps);
     })();
@@ -1547,7 +1546,7 @@ export function MarketplacesLayout({
     </HeldWhileChecking>}
     {/* Content stops at a readable line length; the pane still scrolls edge to edge. */}
     <div ref={paneRef} onScroll={event => scrollPositions.current.set(selected, event.currentTarget.scrollTop)}
-      className="marketplace-pane flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3 *:w-full *:max-w-3xl">
+      className="marketplace-pane flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-3 pt-3 *:w-full *:max-w-3xl">
       {phone && railInventory && <div className="border-b pb-3">{railInventory}</div>}
       {paneError && (
         <p role="alert" className="text-destructive-foreground text-xs">{paneError}</p>

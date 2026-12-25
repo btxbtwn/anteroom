@@ -1,8 +1,7 @@
 """Chrome inventory import on the web: the seller's own listings, read through their Anteroom tab."""
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_hosted_browser_relay import _answer, _in_background
-from test_seller_ownership import migration_engine  # noqa: F401
-from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
+from test_seller_sessions import jwks, signing_keys  # noqa: F401
 from anteroom.services import hosted_browser_relay
 
 CAPABLE = 'marketplace.actions,marketplace.import'

@@ -246,7 +246,7 @@ struct EbayConnectionSheet: View {
         Task {
             defer { working = false }
             do {
-                let url = try await api.connectEbay(features: EbayWorkspaceFormat.features.map(\.id).filter(chosen.contains))
+                let url = try await api.connectMarketplace("ebay", features: EbayWorkspaceFormat.features.map(\.id).filter(chosen.contains))
                 await signIn(at: url)
             } catch {
                 self.error = error.localizedDescription
@@ -268,16 +268,8 @@ private struct EbayDashboard: View {
     @State private var end = Date()
     @State private var finances: EbayPage?
 
-    private static let day: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
-
     var body: some View {
-        let range = ["start": Self.day.string(from: start), "end": Self.day.string(from: end)]
+        let range = ["start": EbayActionDates.day(start), "end": EbayActionDates.day(end)]
         let summary = EbayWorkspaceFormat.summary(finances?.rows ?? [])
         Section {
             DatePicker("From", selection: $start, in: ...end, displayedComponents: .date)

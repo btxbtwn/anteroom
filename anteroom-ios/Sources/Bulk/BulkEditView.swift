@@ -7,7 +7,7 @@ struct BulkEditView: View {
     let ids: [String]
     let onFinished: () -> Void
 
-    private enum Field: String, CaseIterable, Identifiable {
+    enum Field: String, CaseIterable, Identifiable {
         case title, description, brand, size, sku, price, cost, quantity, condition, primaryColor, secondaryColor
         var id: String { rawValue }
         var label: String {
@@ -19,6 +19,22 @@ struct BulkEditView: View {
             }
         }
         var numeric: Bool { [.price, .cost, .quantity].contains(self) }
+
+        func numericValue(_ text: String) throws -> JSONValue {
+            if text.isEmpty && self == .cost { return .null }
+            guard text.range(of: #"^\d+(?:\.\d{1,2})?$"#, options: .regularExpression) != nil,
+                  let number = Double(text) else {
+                throw InputError("Enter a valid \(label.lowercased()).")
+            }
+            if self == .cost {
+                guard number <= 1_000_000 else { throw InputError("Cost must be at most 1,000,000.") }
+                return .double(number)
+            }
+            guard number <= 1_000_000, number.rounded() == number, number >= 1 else {
+                throw InputError("\(label) must be a positive whole number up to 1000000.")
+            }
+            return .int(Int(number))
+        }
     }
 
     private enum Stage { case choose, review, done }
@@ -212,18 +228,7 @@ struct BulkEditView: View {
         for field in Field.allCases where chosen.contains(field) {
             let text = (values[field] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if field.numeric {
-                if text.isEmpty && field == .cost {
-                    result.values[field.rawValue] = .null
-                    continue
-                }
-                guard text.range(of: #"^\d+(?:\.\d{1,2})?$"#, options: .regularExpression) != nil,
-                      let number = Double(text) else {
-                    throw InputError("Enter a valid \(field.label.lowercased()).")
-                }
-                if number > 1_000_000 || (field != .cost && (number.rounded() != number || number < 1)) {
-                    throw InputError("\(field.label) must be a positive whole number up to 1000000.")
-                }
-                result.values[field.rawValue] = field == .cost ? .double(number) : .int(Int(number))
+                result.values[field.rawValue] = try field.numericValue(text)
             } else {
                 if text.isEmpty && (field == .title || field == .size) {
                     throw InputError("\(field.label) cannot be empty.")

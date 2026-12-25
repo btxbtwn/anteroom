@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlarmClockIcon,
@@ -42,7 +42,7 @@ import {
 } from "../api/home";
 import { homeQuery } from "../api/pageQueries";
 import { confirmDialog } from "../ui/confirmDialog";
-import { profitGaps } from "./analyticsFormat";
+import { profitHint as salesProfitHint } from "./analyticsFormat";
 import { Stat, StatGrid } from "./AnalyticsStat";
 import { DuplicateCompareDialog } from "./DuplicateCompareDialog";
 import { GoalPaceBadge, GoalPaceBar, hasPaceLine, paceSummary } from "./GoalPace";
@@ -304,7 +304,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
 
   const dismissItem = useMutation({
     mutationFn: (item: AttentionItem) =>
-      runAttentionOp(item.key, () => api.home.dismissAttention(item.key, item.kind, timezone)),
+      runAttentionOp(item.key, () => api.home.dismissAttention(item.key, item.kind)),
     onMutate: async (item) => {
       await queryClient.cancelQueries({ queryKey: queryDef.queryKey, exact: true });
       const epoch = bumpAttentionEpoch(item.key);
@@ -344,7 +344,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
 
   const restoreItem = useMutation({
     mutationFn: (itemKey: string) =>
-      runAttentionOp(itemKey, () => api.home.restoreAttention(itemKey, timezone)),
+      runAttentionOp(itemKey, () => api.home.restoreAttention(itemKey)),
     onMutate: async (itemKey) => {
       await queryClient.cancelQueries({ queryKey: queryDef.queryKey, exact: true });
       const epoch = bumpAttentionEpoch(itemKey);
@@ -490,18 +490,16 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
     updateAttentionPreferences.mutate(nextHidden);
   };
 
-  const profitHint = (() => {
-    if (!today || today.units_sold === 0) return "Recorded profit today";
-    if (today.profit == null) return "Record sale prices and costs to see profit";
-    const gaps = profitGaps({
+  const profitHint = !today || today.units_sold === 0
+    ? "Recorded profit today"
+    : salesProfitHint({
+      profit: today.profit ?? null,
       count: today.units_sold,
       revenue_known: today.units_sold,
       profit_known: today.profit_known,
       fees_known: today.fees_known ?? today.profit_known,
       shipping_known: today.shipping_known ?? today.profit_known,
     });
-    return gaps ? `Partial: ${gaps}` : "After fees, shipping and cost";
-  })();
 
   const automationHint = today
     ? `${today.shares_sent.toLocaleString()} ${today.shares_sent === 1 ? "share" : "shares"} · ${today.offers_sent.toLocaleString()} ${today.offers_sent === 1 ? "offer" : "offers"}`
@@ -653,123 +651,7 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
             ) : (
               <RowList>
                 {activeAttention.map((item) => (
-                  <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={priorityBadgeVariant(item.priority)} size="sm">
-                          {KIND_LABELS[item.kind]}
-                        </Badge>
-                        <span className="truncate font-medium text-foreground">{item.title}</span>
-                        {formatRelativeTime(item.occurred_at) ? (
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            {formatRelativeTime(item.occurred_at)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="text-xs text-muted-foreground">{item.detail}</p>
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={() => handleAttentionAction(item)}
-                      >
-                        {isComparableDuplicate(item) ? <Columns2Icon /> : null}
-                        {item.action_label}
-                        {isComparableDuplicate(item) ? null : <ArrowRightIcon />}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => resolveItem.mutate(item)}
-                        aria-label={`${resolveLabel(item.kind)}: ${item.title}`}
-                        title={item.kind === "duplicate_listing"
-                          ? "Never flag this pair again"
-                          : "Hide until something changes"}
-                      >
-                        <CheckIcon />
-                        {resolveLabel(item.kind)}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => dismissItem.mutate(item)}
-                        aria-label={`Snooze 7 days: ${item.title}`}
-                        title="Hide for 7 days"
-                      >
-                        <AlarmClockIcon />
-                        Snooze 7 days
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </RowList>
-            )
-          ) : attentionTab === "Resolved" ? (
-            resolvedAttention.length === 0 ? (
-              <EmptyRow>
-                No resolved items. A resolved alert stays here until its situation changes, like another sale or a new error. Pairs marked not duplicates stay here for good.
-              </EmptyRow>
-            ) : (
-              <RowList>
-                {resolvedAttention.map((item) => (
-                  <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline" size="sm">
-                          {KIND_LABELS[item.kind]}
-                        </Badge>
-                        <span className="truncate font-medium text-foreground">{item.title}</span>
-                        {formatRelativeTime(item.resolved_at) ? (
-                          <span className="text-xs text-muted-foreground tabular-nums">
-                            {item.kind === "duplicate_listing" ? "Not duplicates" : "Resolved"} {formatRelativeTime(item.resolved_at)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <p className="text-xs text-muted-foreground">{item.detail}</p>
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => restoreItem.mutate(item.key)}
-                        aria-label={`Restore ${item.title}`}
-                      >
-                        <RotateCcwIcon />
-                        Restore
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </RowList>
-            )
-          ) : dismissedAttention.length === 0 ? (
-            <EmptyRow>
-              No snoozed items. Snoozed alerts stay here for 7 days, then come back if they still apply.
-            </EmptyRow>
-          ) : (
-            <RowList>
-              {dismissedAttention.map((item) => (
-                <li key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline" size="sm">
-                        {KIND_LABELS[item.kind]}
-                      </Badge>
-                      <span className="truncate font-medium text-foreground">{item.title}</span>
-                      {item.reappears_in_days != null ? (
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                          Reappears in {item.reappears_in_days} {item.reappears_in_days === 1 ? "day" : "days"}
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="text-xs text-muted-foreground">{item.detail}</p>
-                  </div>
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <AttentionRow key={item.key} item={item} active timing={formatRelativeTime(item.occurred_at)}>
                     <Button
                       type="button"
                       variant="outline"
@@ -784,14 +666,86 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
                       type="button"
                       variant="ghost"
                       size="xs"
+                      onClick={() => resolveItem.mutate(item)}
+                      aria-label={`${resolveLabel(item.kind)}: ${item.title}`}
+                      title={item.kind === "duplicate_listing"
+                        ? "Never flag this pair again"
+                        : "Hide until something changes"}
+                    >
+                      <CheckIcon />
+                      {resolveLabel(item.kind)}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => dismissItem.mutate(item)}
+                      aria-label={`Snooze 7 days: ${item.title}`}
+                      title="Hide for 7 days"
+                    >
+                      <AlarmClockIcon />
+                      Snooze 7 days
+                    </Button>
+                  </AttentionRow>
+                ))}
+              </RowList>
+            )
+          ) : attentionTab === "Resolved" ? (
+            resolvedAttention.length === 0 ? (
+              <EmptyRow>
+                No resolved items. A resolved alert stays here until its situation changes, like another sale or a new error. Pairs marked not duplicates stay here for good.
+              </EmptyRow>
+            ) : (
+              <RowList>
+                {resolvedAttention.map((item) => (
+                  <AttentionRow key={item.key} item={item} timing={formatRelativeTime(item.resolved_at) && (
+                    <>{item.kind === "duplicate_listing" ? "Not duplicates" : "Resolved"} {formatRelativeTime(item.resolved_at)}</>
+                  )}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
                       onClick={() => restoreItem.mutate(item.key)}
                       aria-label={`Restore ${item.title}`}
                     >
                       <RotateCcwIcon />
                       Restore
                     </Button>
-                  </div>
-                </li>
+                  </AttentionRow>
+                ))}
+              </RowList>
+            )
+          ) : dismissedAttention.length === 0 ? (
+            <EmptyRow>
+              No snoozed items. Snoozed alerts stay here for 7 days, then come back if they still apply.
+            </EmptyRow>
+          ) : (
+            <RowList>
+              {dismissedAttention.map((item) => (
+                <AttentionRow key={item.key} item={item} timing={item.reappears_in_days != null && (
+                  <>Reappears in {item.reappears_in_days} {item.reappears_in_days === 1 ? "day" : "days"}</>
+                )}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => handleAttentionAction(item)}
+                  >
+                    {isComparableDuplicate(item) ? <Columns2Icon /> : null}
+                    {item.action_label}
+                    {isComparableDuplicate(item) ? null : <ArrowRightIcon />}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => restoreItem.mutate(item.key)}
+                    aria-label={`Restore ${item.title}`}
+                  >
+                    <RotateCcwIcon />
+                    Restore
+                  </Button>
+                </AttentionRow>
               ))}
             </RowList>
           )}
@@ -1049,5 +1003,28 @@ export function HomePage({ onNavigateAttention, onboarding }: HomePageProps) {
         }}
       />
     </WorkspacePage>
+  );
+}
+
+function AttentionRow({ item, active, timing, children }: {
+  item: AttentionItem;
+  active?: boolean;
+  timing: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={active ? priorityBadgeVariant(item.priority) : "outline"} size="sm">
+            {KIND_LABELS[item.kind]}
+          </Badge>
+          <span className="truncate font-medium text-foreground">{item.title}</span>
+          {timing ? <span className="text-xs text-muted-foreground tabular-nums">{timing}</span> : null}
+        </div>
+        <p className="text-xs text-muted-foreground">{item.detail}</p>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
+    </li>
   );
 }

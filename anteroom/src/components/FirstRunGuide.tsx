@@ -192,7 +192,6 @@ export function FirstRunGuide({
   const isLast = activeStep === "ready";
   const listingReady =
     chatgptSignedIn || claudeSignedIn || mimoConfigured || cursorConfigured || savedKeyIds.length > 0 || providerConfigured;
-  const canCreateListing = true;
   const marketplacesReady = ebayConnected || etsyConnected || extensionConnected;
   const canAdvance =
     activeStep === "listing-ai" ? listingReady : true;
@@ -512,59 +511,11 @@ export function FirstRunGuide({
                     {aiKeyMessage ? <p className="setup-guide-note">{aiKeyMessage}</p> : null}
                   </div>
                 ) : selectedListing === "cursor" ? (
-                  <div className="setup-guide-task">
-                    <label className="setup-guide-field">
-                      <span>Cursor API key</span>
-                      <input
-                        className="input font-mono"
-                        type="password"
-                        value={cursorKey}
-                        onChange={(e) => setCursorKey(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && cursorKey.trim()) saveCursor.mutate(cursorKey);
-                        }}
-                        placeholder="cursor_..."
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={!cursorKey.trim() || saveCursor.isPending}
-                      onClick={() => saveCursor.mutate(cursorKey)}
-                    >
-                      {saveCursor.isPending ? "Saving…" : "Save key"}
-                    </button>
-                    {cursorMessage ? <p className="setup-guide-note">{cursorMessage}</p> : null}
-                  </div>
+                  <ProviderKey provider="Cursor" value={cursorKey} onChange={setCursorKey}
+                    placeholder="cursor_..." save={saveCursor} message={cursorMessage} />
                 ) : (
-                  <div className="setup-guide-task">
-                    <label className="setup-guide-field">
-                      <span>MiMo API key</span>
-                      <input
-                        className="input font-mono"
-                        type="password"
-                        value={mimoKey}
-                        onChange={(e) => setMimoKey(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && mimoKey.trim()) saveMimo.mutate(mimoKey);
-                        }}
-                        placeholder="sk-..."
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={!mimoKey.trim() || saveMimo.isPending}
-                      onClick={() => saveMimo.mutate(mimoKey)}
-                    >
-                      {saveMimo.isPending ? "Saving…" : "Save key"}
-                    </button>
-                    {mimoMessage ? <p className="setup-guide-note">{mimoMessage}</p> : null}
-                  </div>
+                  <ProviderKey provider="MiMo" value={mimoKey} onChange={setMimoKey}
+                    placeholder="sk-..." save={saveMimo} message={mimoMessage} />
                 )}
               </>
             ) : null}
@@ -658,7 +609,7 @@ export function FirstRunGuide({
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={creating || !canCreateListing}
+                    disabled={creating}
                     onClick={() => {
                       if (onCreateListing()) finish();
                     }}
@@ -678,13 +629,6 @@ export function FirstRunGuide({
                     </button>
                   ) : null}
                 </div>
-                {!canCreateListing ? (
-                  <p className="setup-guide-note">
-                    {listingReady
-                      ? "Waiting for Anteroom to see your listing AI before creating a listing."
-                      : "Set up a listing AI provider first."}
-                  </p>
-                ) : null}
               </>
             ) : null}
           </div>
@@ -710,6 +654,44 @@ export function FirstRunGuide({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ProviderKey({ provider, value, onChange, placeholder, save, message }: {
+  provider: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  save: { isPending: boolean; mutate: (value: string) => void };
+  message: string | null;
+}) {
+  return (
+    <div className="setup-guide-task">
+      <label className="setup-guide-field">
+        <span>{provider} API key</span>
+        <input
+          className="input font-mono"
+          type="password"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && value.trim()) save.mutate(value);
+          }}
+          placeholder={placeholder}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </label>
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={!value.trim() || save.isPending}
+        onClick={() => save.mutate(value)}
+      >
+        {save.isPending ? "Saving…" : "Save key"}
+      </button>
+      {message ? <p className="setup-guide-note">{message}</p> : null}
     </div>
   );
 }

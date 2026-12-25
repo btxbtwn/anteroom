@@ -204,7 +204,7 @@ export function SettingsSelect<T extends string>({
       </SelectTrigger>
       <SelectPopup align="end" alignItemWithTrigger={false}>
         {options.map((option) => (
-          <SelectItem hideIndicator key={option.value} value={option.value}>
+          <SelectItem key={option.value} value={option.value}>
             <span className="flex min-w-0 items-center gap-2">{option.label}</span>
           </SelectItem>
         ))}

@@ -27,11 +27,16 @@ const samplePreset: ShippingPreset = {
 };
 
 describe("ShippingPresetsSection removal", () => {
-  it("shows an Undo toast after deleting a preset and restores it on Undo", async () => {
+  it.each([
+    { title: "shows an Undo toast after deleting a preset and restores it on Undo", fails: false },
+    { title: "shows an error toast when Undo fails to restore a deleted shipping preset", fails: true },
+  ])("$title", async ({ fails }) => {
     const emptyPayload: ShippingPresets = { ok: true, presets: [], fields: {} };
     const restoredPayload: ShippingPresets = { ok: true, presets: [{ ...samplePreset, id: "preset-2" }], fields: {} };
     const deleteSpy = vi.spyOn(api.settings, "deleteShippingPreset").mockResolvedValue(emptyPayload);
-    const createSpy = vi.spyOn(api.settings, "createShippingPreset").mockResolvedValue(restoredPayload);
+    const createSpy = vi.spyOn(api.settings, "createShippingPreset");
+    if (fails) createSpy.mockRejectedValue(new Error("Could not save preset"));
+    else createSpy.mockResolvedValue(restoredPayload);
 
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
@@ -71,68 +76,26 @@ describe("ShippingPresetsSection removal", () => {
         undoButton!.click();
       });
 
-      await vi.waitFor(() => {
-        expect(createSpy).toHaveBeenCalledWith({
-          name: "Poly mailer",
-          usage_condition: "Light shirts under 1 lb",
-          length: 12,
-          width: 10,
-          height: 2,
-          weight_lb: 0,
-          weight_oz: 8,
-          marketplaces: { ebay: { shipping_service: "USPSGroundAdvantage" } },
+      if (fails) {
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain("Could not restore shipping preset");
+          expect(document.body.textContent).toContain("Could not save preset");
         });
-        expect(host.textContent).toContain("Poly mailer");
-      });
-    } finally {
-      await act(async () => root.unmount());
-      client.clear();
-      host.remove();
-    }
-  });
-
-  it("shows an error toast when Undo fails to restore a deleted shipping preset", async () => {
-    const emptyPayload: ShippingPresets = { ok: true, presets: [], fields: {} };
-    vi.spyOn(api.settings, "deleteShippingPreset").mockResolvedValue(emptyPayload);
-    vi.spyOn(api.settings, "createShippingPreset").mockRejectedValue(new Error("Could not save preset"));
-
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
-    });
-    client.setQueryData(["settings-shipping-presets"], { ok: true, presets: [samplePreset], fields: {} });
-
-    const host = document.createElement("div");
-    document.body.append(host);
-    const root = createRoot(host);
-    try {
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={client}>
-            <ToastProvider>
-              <ShippingPresetsSection />
-            </ToastProvider>
-          </QueryClientProvider>,
-        );
-      });
-
-      await act(async () => {
-        host.querySelector<HTMLButtonElement>('[aria-label="Delete Poly mailer"]')!.click();
-      });
-      await vi.waitFor(() => {
-        expect(host.textContent).not.toContain("Poly mailer");
-      });
-
-      const undoButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-        (button) => button.textContent?.trim() === "Undo",
-      );
-      await act(async () => {
-        undoButton!.click();
-      });
-
-      await vi.waitFor(() => {
-        expect(document.body.textContent).toContain("Could not restore shipping preset");
-        expect(document.body.textContent).toContain("Could not save preset");
-      });
+      } else {
+        await vi.waitFor(() => {
+          expect(createSpy).toHaveBeenCalledWith({
+            name: "Poly mailer",
+            usage_condition: "Light shirts under 1 lb",
+            length: 12,
+            width: 10,
+            height: 2,
+            weight_lb: 0,
+            weight_oz: 8,
+            marketplaces: { ebay: { shipping_service: "USPSGroundAdvantage" } },
+          });
+          expect(host.textContent).toContain("Poly mailer");
+        });
+      }
     } finally {
       await act(async () => root.unmount());
       client.clear();

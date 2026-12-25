@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import subprocess
 import unittest
 from datetime import timedelta
 
@@ -16,11 +14,6 @@ from anteroom.models.fill_log import FillLogEntry
 from anteroom.models.registry import FieldRegistry  # noqa: F401
 from anteroom.repositories.queries import ConversationRepo, JobRepo
 from anteroom.services.job_metrics import fill_success_stats, job_timing
-
-
-
-def _node(script: str) -> dict:
-    return json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
 
 class _DbTest(unittest.TestCase):

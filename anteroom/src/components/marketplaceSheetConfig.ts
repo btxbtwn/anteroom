@@ -81,13 +81,17 @@ export function shortCategoryLabel(path: string): string {
   return parts.length > 0 ? parts[parts.length - 1] : trimmed;
 }
 
+function formatPriceText(text: string): string {
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? formatMoney(parsed) : text;
+}
+
 /** Format a cell value for compact display inside the spreadsheet grid. */
 export function formatSheetCellValue(column: SheetColumn, cell: ListingSheetCell | undefined): string {
   const raw = cell?.value?.trim() ?? "";
   if (!raw) return "";
   if (column.key === "price") {
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? formatMoney(parsed) : raw;
+    return formatPriceText(raw);
   }
   if (column.kind === "category") return shortCategoryLabel(raw);
   return raw;
@@ -119,13 +123,11 @@ export function sheetPriceLabel(
     const raw = marketplaceDisplayValue(docListing, priceKey, { tab: marketplace });
     const text = formFieldText(raw).trim();
     if (text) {
-      const parsed = Number(text);
-      return Number.isFinite(parsed) ? formatMoney(parsed) : text;
+      return formatPriceText(text);
     }
   }
   if (cellText) {
-    const parsed = Number(cellText);
-    return Number.isFinite(parsed) ? formatMoney(parsed) : cellText;
+    return formatPriceText(cellText);
   }
   if (fallbackPrice != null && Number.isFinite(fallbackPrice)) {
     return formatMoney(fallbackPrice);

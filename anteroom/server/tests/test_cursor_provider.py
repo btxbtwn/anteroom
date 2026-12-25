@@ -22,6 +22,17 @@ def assistant(text: str) -> SimpleNamespace:
     return SimpleNamespace(type="assistant", message=SimpleNamespace(content=[SimpleNamespace(text=text)]))
 
 
+class SuccessfulRun:
+    def __init__(self, run_id):
+        self.id = run_id
+
+    def stream(self):
+        yield assistant("ok")
+
+    def wait(self):
+        return MagicMock(status="finished", result="ok", id=self.id)
+
+
 def fake_bridge(run) -> tuple[MagicMock, MagicMock]:
     fake_agent = MagicMock()
     fake_agent.send = MagicMock(return_value=run)
@@ -124,18 +135,7 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
             def wait(self):
                 return MagicMock(status="finished", result="Hello world", id=self.id)
 
-        fake_agent = MagicMock()
-        fake_agent.send = MagicMock(return_value=FakeRun())
-        fake_agent.__enter__ = MagicMock(return_value=fake_agent)
-        fake_agent.__exit__ = MagicMock(return_value=None)
-
-        fake_agents = MagicMock()
-        fake_agents.create = MagicMock(return_value=fake_agent)
-
-        fake_client = MagicMock()
-        fake_client.agents = fake_agents
-        fake_client.__enter__ = MagicMock(return_value=fake_client)
-        fake_client.__exit__ = MagicMock(return_value=None)
+        fake_client, fake_agents = fake_bridge(FakeRun())
 
         with (
             patch("cursor_sdk.Client.launch_bridge", return_value=fake_client),
@@ -147,23 +147,13 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
                 chunks.append(chunk)
 
         self.assertEqual("".join(chunks), "Hello world")
-        fake_agent.send.assert_called_once()
+        fake_agents.create.return_value.send.assert_called_once()
         self.assertEqual(fake_agents.create.call_args.args[0], {"tools": []})
 
     async def test_second_run_reuses_the_bridge(self):
         provider = CursorProvider(api_key="cursor_test")
 
-        class FakeRun:
-            def __init__(self):
-                self.id = "run-reuse"
-
-            def stream(self):
-                yield assistant("ok")
-
-            def wait(self):
-                return MagicMock(status="finished", result="ok", id=self.id)
-
-        fake_client, fake_agents = fake_bridge(FakeRun())
+        fake_client, fake_agents = fake_bridge(SuccessfulRun("run-reuse"))
         with (
             patch("cursor_sdk.Client.launch_bridge", return_value=fake_client) as launch,
             patch("anteroom.providers.cursor_agent.listing_scratch_dir") as scratch,
@@ -183,17 +173,8 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
 
         provider = CursorProvider(api_key="cursor_test")
 
-        class FakeRun:
-            id = "run-store"
-
-            def stream(self):
-                yield assistant("ok")
-
-            def wait(self):
-                return MagicMock(status="finished", result="ok", id=self.id)
-
-        first, first_agents = fake_bridge(FakeRun())
-        second, second_agents = fake_bridge(FakeRun())
+        first, first_agents = fake_bridge(SuccessfulRun("run-store"))
+        second, second_agents = fake_bridge(SuccessfulRun("run-store"))
         with (
             patch("cursor_sdk.Client.launch_bridge", side_effect=[first, second]) as launch,
             patch("anteroom.providers.cursor_agent.listing_scratch_dir") as scratch,
@@ -224,17 +205,8 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
 
         provider = CursorProvider(api_key="cursor_test")
 
-        class FakeRun:
-            id = "run-stale"
-
-            def stream(self):
-                yield assistant("ok")
-
-            def wait(self):
-                return MagicMock(status="finished", result="ok", id=self.id)
-
-        old_client, _ = fake_bridge(FakeRun())
-        new_client, _ = fake_bridge(FakeRun())
+        old_client, _ = fake_bridge(SuccessfulRun("run-stale"))
+        new_client, _ = fake_bridge(SuccessfulRun("run-stale"))
         with (
             patch("cursor_sdk.Client.launch_bridge", side_effect=[old_client, new_client]) as launch,
             patch("anteroom.providers.cursor_agent.listing_scratch_dir") as scratch,
@@ -263,14 +235,7 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
             def wait(self):
                 return MagicMock(status="error", result="", id=self.id)
 
-        fake_agent = MagicMock()
-        fake_agent.send = MagicMock(return_value=FakeRun())
-        fake_agent.__enter__ = MagicMock(return_value=fake_agent)
-        fake_agent.__exit__ = MagicMock(return_value=None)
-        fake_client = MagicMock()
-        fake_client.agents.create = MagicMock(return_value=fake_agent)
-        fake_client.__enter__ = MagicMock(return_value=fake_client)
-        fake_client.__exit__ = MagicMock(return_value=None)
+        fake_client, _ = fake_bridge(FakeRun())
 
         with (
             patch("cursor_sdk.Client.launch_bridge", return_value=fake_client),
@@ -427,15 +392,7 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
                 closed.wait(5)
                 raise RuntimeError("bridge closed")
 
-        fake_agent = MagicMock()
-        fake_agent.send = MagicMock(return_value=StalledRun())
-        fake_agent.__enter__ = MagicMock(return_value=fake_agent)
-        fake_agent.__exit__ = MagicMock(return_value=None)
-
-        fake_client = MagicMock()
-        fake_client.agents.create = MagicMock(return_value=fake_agent)
-        fake_client.__enter__ = MagicMock(return_value=fake_client)
-        fake_client.__exit__ = MagicMock(return_value=None)
+        fake_client, _ = fake_bridge(StalledRun())
         fake_client.close = MagicMock(side_effect=lambda: closed.set())
 
         with (
@@ -468,15 +425,7 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
                 release.wait(5)
                 raise RuntimeError("released")
 
-        fake_agent = MagicMock()
-        fake_agent.send = MagicMock(return_value=WedgedRun())
-        fake_agent.__enter__ = MagicMock(return_value=fake_agent)
-        fake_agent.__exit__ = MagicMock(return_value=None)
-
-        fake_client = MagicMock()
-        fake_client.agents.create = MagicMock(return_value=fake_agent)
-        fake_client.__enter__ = MagicMock(return_value=fake_client)
-        fake_client.__exit__ = MagicMock(return_value=None)
+        fake_client, _ = fake_bridge(WedgedRun())
 
         try:
             with (
@@ -541,7 +490,6 @@ class CursorProviderTest(unittest.IsolatedAsyncioTestCase):
 
 class ListingProviderCursorTest(unittest.TestCase):
     def test_uses_cursor_when_primary(self):
-        from anteroom.providers.cursor_agent import CursorProvider
         from anteroom.services import listing_provider
 
         with (
@@ -558,7 +506,6 @@ class ListingProviderCursorTest(unittest.TestCase):
         ):
             provider = unwrap(listing_provider.get_listing_provider())
             self.assertIsInstance(provider, CursorProvider)
-        from anteroom.providers.cursor_agent import CursorProvider
         from anteroom.services import listing_provider
 
         with (
@@ -597,7 +544,6 @@ class ListingProviderCursorTest(unittest.TestCase):
             return unwrap(listing_provider.get_listing_provider())
 
     def test_uses_cursor_when_it_is_the_only_provider_set_up(self):
-        from anteroom.providers.cursor_agent import CursorProvider
 
         # The default order, untouched after only a Cursor key was added.
         provider = self._provider_with_only_cursor_key(("chatgpt", "mimo"))
@@ -635,7 +581,6 @@ class CursorSettingsRouteTest(unittest.TestCase):
 class UserSettingsCursorOrderTest(unittest.TestCase):
     def test_accepts_cursor_primary(self):
         import tempfile
-        from pathlib import Path
 
         from anteroom.services import user_settings
 
@@ -651,7 +596,6 @@ class UserSettingsCursorOrderTest(unittest.TestCase):
 class CursorModelsSettingsTest(unittest.TestCase):
     def test_persists_auto_and_composer(self):
         import tempfile
-        from pathlib import Path
 
         from anteroom.services import user_settings
 
@@ -745,16 +689,7 @@ class CursorReasoningTest(unittest.IsolatedAsyncioTestCase):
         user_settings.set_cursor_reasoning(model="gpt-5.5", param="reasoning_effort", value="high")
         provider = CursorProvider(api_key="cursor_test")
 
-        class FakeRun:
-            id = "run-r"
-
-            def stream(self):
-                yield assistant("ok")
-
-            def wait(self):
-                return MagicMock(status="finished", result="ok", id=self.id)
-
-        fake_client, fake_agents = fake_bridge(FakeRun())
+        fake_client, fake_agents = fake_bridge(SuccessfulRun("run-r"))
         with (
             patch("cursor_sdk.Client.launch_bridge", return_value=fake_client),
             patch("anteroom.providers.cursor_agent.listing_scratch_dir") as scratch,

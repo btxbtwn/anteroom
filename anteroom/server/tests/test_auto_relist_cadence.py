@@ -158,6 +158,21 @@ class AutoRelistCadenceTest(unittest.TestCase):
         self.assertEqual(saved_body["weekdays"], [0, 2, 4])
         self.assertTrue(saved_body["start_next_day"])
 
+    def _save_cadence(
+        self, *, now, db=None, enabled=True, window_start="09:00", window_end="17:00",
+        weekdays=range(7), start_next_day=False,
+    ):
+        return auto_relist.save_cadence(
+            self.db if db is None else db,
+            enabled=enabled,
+            window_start=window_start,
+            window_end=window_end,
+            weekdays=list(weekdays),
+            timezone="America/Chicago",
+            start_next_day=start_next_day,
+            now=now,
+        )
+
     def test_cadence_spreads_relists_across_window_and_rolls_over_inactive_days(self):
         # Monday 08:00 Chicago (2026-12-07 is Monday).
         monday_8am = _utc_naive(2026, 12, 7, 8, 0)
@@ -184,16 +199,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         self.db.commit()
 
         # Active Mon (0) and Wed (2) only, 09:00-17:00, daily_cap=3 -> 09:00, 13:00, 17:00.
-        res = auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="09:00",
-            window_end="17:00",
-            weekdays=[0, 2],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        res = self._save_cadence(now=monday_8am, weekdays=[0, 2])
         self.assertEqual(res["scheduled_count"], 5)
         scheduled = auto_relist.list_scheduled_relists(self.db)
         self.assertEqual([item["conversation_id"] for item in scheduled], [c.id for c in convs])
@@ -224,16 +230,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         ))
         self.db.commit()
 
-        auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="09:00",
-            window_end="17:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am)
         # Slots: Mon 09:00 (c1), Mon 17:00 (c2), Tue 09:00 (c3).
         delister = AsyncMock(return_value={"ok": True})
         counter = {"n": 0}
@@ -299,16 +296,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         ))
         self.db.commit()
 
-        auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="09:00",
-            window_end="17:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am)
         initial = auto_relist.list_scheduled_relists(self.db)
         self.assertEqual([item["conversation_id"] for item in initial], [c1.id, c2.id, c3.id])
 
@@ -330,16 +318,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         self.assertEqual(after_delete[0]["scheduled_for"], _utc_naive(2026, 12, 7, 9, 0).isoformat() + "Z")
 
         # Turning cadence off clears all scheduled rows.
-        auto_relist.save_cadence(
-            self.db,
-            enabled=False,
-            window_start="09:00",
-            window_end="17:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am, enabled=False)
         self.assertEqual(auto_relist.list_scheduled_relists(self.db), [])
 
     def test_save_cadence_reflows_today_and_grace_slots_on_window_weekday_or_start_next_day_change(self):
@@ -353,29 +332,11 @@ class AutoRelistCadenceTest(unittest.TestCase):
         ))
         self.db.commit()
 
-        auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="09:00",
-            window_end="17:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am)
         # At Monday 09:10 (c1 is within 60m grace, c2 is later today at 17:00),
         # narrowing window to 12:00-16:00 and enabling start_next_day must move BOTH to Tuesday!
         monday_910am = _utc_naive(2026, 12, 7, 9, 10)
-        updated = auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="12:00",
-            window_end="16:00",
-            weekdays=[1, 2, 3, 4],  # Monday removed too!
-            timezone="America/Chicago",
-            start_next_day=True,
-            now=monday_910am,
-        )
+        updated = self._save_cadence(now=monday_910am, window_start="12:00", window_end="16:00", weekdays=[1, 2, 3, 4], start_next_day=True)
         self.assertEqual(updated["reflowed_count"], 2)
         after = auto_relist.list_scheduled_relists(self.db)
         self.assertEqual([item["conversation_id"] for item in after], [c1.id, c2.id])
@@ -393,16 +354,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         ))
         self.db.commit()
 
-        auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="09:00",
-            window_end="17:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am)
         # Chrome was offline until Monday 14:00 (5 hours past the 09:00 slot).
         monday_2pm = _utc_naive(2026, 12, 7, 14, 0)
         auto_relist.sync_relist_schedules(self.db, now=monday_2pm, commit=True)
@@ -425,16 +377,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         ))
         self.db.commit()
 
-        auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="10:00",
-            window_end="16:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am, window_start="10:00", window_end="16:00")
         # eBay is not placed in the cadence schedule table.
         self.assertEqual(auto_relist.list_scheduled_relists(self.db), [])
         # At 08:00 (outside the 10:00-16:00 cadence window), eBay GTC still fires immediately!
@@ -460,16 +403,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
         ))
         self.db.commit()
 
-        auto_relist.save_cadence(
-            self.db,
-            enabled=True,
-            window_start="09:00",
-            window_end="09:00",
-            weekdays=[0, 1, 2, 3, 4, 5, 6],
-            timezone="America/Chicago",
-            start_next_day=False,
-            now=monday_8am,
-        )
+        self._save_cadence(now=monday_8am, window_end="09:00")
         initial = {item["conversation_id"]: item["id"] for item in auto_relist.list_scheduled_relists(self.db)}
         self.assertEqual(set(initial), {c1.id, c2.id, c3.id})
 
@@ -481,16 +415,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
                 # While c1 is mid-delist: seller skips c2 AND moves cadence to 14:00 (moving c3 into the future).
                 with self.Session() as s:
                     auto_relist.skip_scheduled_relist(s, initial[c2.id], now=monday_901am)
-                    auto_relist.save_cadence(
-                        s,
-                        enabled=True,
-                        window_start="14:00",
-                        window_end="14:00",
-                        weekdays=[0, 1, 2, 3, 4, 5, 6],
-                        timezone="America/Chicago",
-                        start_next_day=False,
-                        now=monday_901am,
-                    )
+                    self._save_cadence(now=monday_901am, db=s, window_start="14:00", window_end="14:00")
             return {"ok": True}
 
         async def fake_lister(conv_id, _market, _rev_id):
@@ -582,7 +507,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
                     nonlocal sql_count
                     sql_count += 1
 
-                orig_eligible = auto_relist._eligible_candidates
+                orig_eligible = auto_relist.eligible_candidates
                 eligible_calls = 0
 
                 def _counting_eligible(*args, **kwargs):
@@ -590,7 +515,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
                     eligible_calls += 1
                     return orig_eligible(*args, **kwargs)
 
-                with patch.object(auto_relist, "_eligible_candidates", side_effect=_counting_eligible):
+                with patch.object(auto_relist, "eligible_candidates", side_effect=_counting_eligible):
                     plan = auto_relist._load_enabled_rules_and_candidates(
                         db,
                         monday_905am,
@@ -601,7 +526,7 @@ class AutoRelistCadenceTest(unittest.TestCase):
                 load_sql_count = sql_count
                 event.remove(engine, "before_cursor_execute", _on_execute)
 
-                cadence = auto_relist._effective_cadence(db)
+                cadence = auto_relist.effective_cadence(db)
                 direct_items = []
                 for entry in plan:
                     matched = orig_eligible(

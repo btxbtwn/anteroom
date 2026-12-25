@@ -18,7 +18,6 @@ import { useListingRevisionSync } from "./listingRevisionSync";
 import { NativeInventoryEditor } from "./NativeInventoryEditor";
 import { EbayVariationsEditor, normalizeVariations, variationTotal } from "./EbayVariationsEditor";
 import { MarketplaceMedia } from "./MarketplaceMedia";
-import { MEDIA_MARKETPLACES } from "../marketplaceMedia";
 import { ItemDetails } from "./ItemDetails";
 import { parseNotes as parseItemNotes } from "./itemDetailsData";
 import { splitLabels } from "./itemLabels";
@@ -422,11 +421,6 @@ export function ListingEditor({
               <PhotoTray convId={convId} onBulkListingsCreated={onBulkListingsCreated} onBulkListingCreated={onBulkListingCreated} />
             </>
           )}
-          {/* A direct marketplace's form shows its photos where its own page has them. */}
-          {reviewTab === "forms" && MEDIA_MARKETPLACES.has(editTab) && !DIRECT_FORM_MARKETS.has(editTab) && listing && (
-            <MarketplaceMedia key={editTab} convId={convId} marketplace={editTab} listing={listing}
-              disabled={false} onChange={edits.save} />
-          )}
           <StructuredEditor
             convId={convId}
             listing={listing}
@@ -824,7 +818,7 @@ export function StructuredEditor({
     fields.forEach((f) => {
       if (f.type === "inventory" || f.type === "variations" || f.type === "photos") return;
       const value = editorFieldValue(listing, f, tab, rulesEnabled);
-      const label = (v: string) => Object.entries(f.optionValues || {}).find(([, id]) => id === v)?.[0] ?? v;
+      const label = (v: string) => optionLabel(f.optionValues, v);
       const shown = f.multi ? formFieldValues(value, f.options).map(label) : label(formFieldText(value));
       init[f.key] = f.type !== "boolean" && f.key === "ebay_specifics.bestOffer.enabled"
         ? (/^(no|false|0|off)$/i.test(formFieldText(shown)) ? "No" : "Yes")
@@ -887,7 +881,7 @@ export function StructuredEditor({
     }
     // Compare with the labeled value the control was showing. The form's original
     // value stays in defaultValue and must not block a later edit that matches it.
-    const labelOf = (value: string) => Object.entries(field?.optionValues || {}).find(([, id]) => id === value)?.[0] ?? value;
+    const labelOf = (value: string) => optionLabel(field?.optionValues, value);
     const raw = field ? editorFieldValue(listing, field, tab, rulesEnabled) : getListingEditorValue(listing, key);
     const current = labelOf(formFieldText(raw));
     if (text === current) return false;
@@ -1209,7 +1203,7 @@ export function StructuredEditor({
     // now when the typed value belonged to the previous set.
     const typed = formFieldText(local[f.key]);
     const fallback = formFieldText(f.defaultValue);
-    const fallbackLabel = Object.entries(f.optionValues || {}).find(([, optionId]) => optionId === fallback)?.[0] ?? fallback;
+    const fallbackLabel = optionLabel(f.optionValues, fallback);
     const text = f.options?.length && !f.options.includes(typed)
       && ["ebay_specifics.listingDuration", "ebay_specifics.listingFormat", "mercari_specifics.shippingPayerId"].includes(f.key)
       ? (f.options.includes(fallbackLabel) ? fallbackLabel : f.options.includes(fallback) ? fallback : f.options[0] ?? typed)
@@ -1259,13 +1253,13 @@ export function StructuredEditor({
         if (value.rows.length) setListingEditorValue(updated, "quantity", variationTotal(value));
         emitChange(updated);
       }} />;
-    if (f.native && f.key === "direct_category_ids.ebay") return <EbayCategorySelect id={id} value={text} disabled={locked} onChange={(categoryId, path) => {
+    if (f.native && f.key === "direct_category_ids.ebay") return <EbayCategorySelect id={id} fieldKey={f.key} value={text} disabled={locked} onChange={(categoryId, path) => {
       const updated = cloneListing(listing);
       setListingEditorValue(updated, f.key, categoryId);
       setListingEditorValue(updated, "direct_category_ids.ebay_path", path);
       emitChange(updated);
     }} />;
-    if (f.native && f.key === "ebay_specifics.secondaryCategoryId") return <EbayCategorySelect id={id} value={text} disabled={locked} onChange={(categoryId, path) => {
+    if (f.native && f.key === "ebay_specifics.secondaryCategoryId") return <EbayCategorySelect id={id} fieldKey={f.key} value={text} disabled={locked} onChange={(categoryId, path) => {
       const updated = cloneListing(listing);
       setListingEditorValue(updated, f.key, categoryId);
       setListingEditorValue(updated, "ebay_specifics.secondaryCategoryPath", path);
@@ -2091,3 +2085,7 @@ export function humanizeFieldKey(key: string): string {
 }
 
 const ACTIVE_SEND_STATUSES = new Set(["queued", "awaiting_extension", "dispatched"]);
+
+function optionLabel(values: Record<string, string> | undefined, value: string): string {
+  return Object.entries(values ?? {}).find(([, id]) => id === value)?.[0] ?? value;
+}

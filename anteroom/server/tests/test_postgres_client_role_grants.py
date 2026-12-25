@@ -34,23 +34,11 @@ def _ensure_client_roles(engine) -> None:
 
 def _grant_broad_existing_privileges(engine) -> None:
     with engine.begin() as connection:
-        tables = connection.execute(text("""
-            SELECT c.relname
-            FROM pg_class AS c
-            JOIN pg_namespace AS n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-        """)).scalars().all()
-        sequences = connection.execute(text("""
-            SELECT c.relname
-            FROM pg_class AS c
-            JOIN pg_namespace AS n ON n.oid = c.relnamespace
-            WHERE n.nspname = 'public' AND c.relkind = 'S'
-        """)).scalars().all()
-        for table in tables:
+        for table in sorted(_public_tables(connection)):
             connection.execute(text(
                 f'GRANT ALL PRIVILEGES ON TABLE public."{table}" TO PUBLIC, anon, authenticated'
             ))
-        for sequence in sequences:
+        for sequence in sorted(_public_sequences(connection)):
             connection.execute(text(
                 f'GRANT ALL PRIVILEGES ON SEQUENCE public."{sequence}" TO PUBLIC, anon, authenticated'
             ))
@@ -112,7 +100,7 @@ def _sequence_privilege(connection, role: str, sequence: str, privilege: str) ->
     ))
 
 
-def _assert_no_client_grants(engine, *, realtime_read: bool) -> None:
+def _assert_no_client_grants(engine) -> None:
     load_models()
     expected = {table.name for table in Base.metadata.tables.values()} | {"alembic_version"}
     with engine.connect() as connection:
@@ -136,8 +124,7 @@ def _assert_no_client_grants(engine, *, realtime_read: bool) -> None:
                     assert not _sequence_privilege(connection, role, sequence, privilege), (
                         f"{role} still holds {privilege} on public.{sequence}"
                     )
-        if realtime_read:
-            assert _table_privilege(connection, "authenticated", REALTIME_TABLE, "SELECT")
+        assert _table_privilege(connection, "authenticated", REALTIME_TABLE, "SELECT")
         # New tables created after the migration must not inherit broad
         # client-role defaults in public.
         connection.execute(text("CREATE TABLE public.client_grant_probe (id serial primary key)"))
@@ -159,7 +146,7 @@ def test_fresh_database_revokes_supabase_client_grants(migration_engine):  # noq
     try:
         _grant_broad_default_privileges(engine)
         assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
-        _assert_no_client_grants(engine, realtime_read=True)
+        _assert_no_client_grants(engine)
     finally:
         _clear_default_privileges(engine)
 
@@ -178,6 +165,6 @@ def test_upgrade_revokes_existing_and_inherited_client_grants(engine_at_revision
             assert _table_privilege(connection, "anon", "bundle_components", "TRUNCATE")
             assert _table_privilege(connection, "authenticated", "bundle_components", "INSERT")
         assert schema_migrations.ensure_schema(engine) == schema_migrations.head_revision()
-        _assert_no_client_grants(engine, realtime_read=True)
+        _assert_no_client_grants(engine)
     finally:
         _clear_default_privileges(engine)

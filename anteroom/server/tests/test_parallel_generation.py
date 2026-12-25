@@ -332,24 +332,6 @@ class GenerationTimingTest(unittest.TestCase):
 
 
 
-def _specs(**fields):
-    from anteroom.services.vendoo_specifics import normalize_specifics
-
-    raw = {}
-    for key, (options, required, multi) in fields.items():
-        raw[key] = {
-            "id": key,
-            "display": key,
-            "options": {str(i): {"id": v, "display": v} for i, v in enumerate(options)},
-            "rules": {"fieldOptions": {
-                "minValues": 1 if required else 0,
-                "maxValues": 2 if multi else 1,
-                "selectionMode": "SelectionOnly" if options else "FreeText",
-            }},
-        }
-    return normalize_specifics(raw)
-
-
 
 
 if __name__ == "__main__":

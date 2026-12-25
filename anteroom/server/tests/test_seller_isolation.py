@@ -8,7 +8,6 @@ from sqlalchemy import MetaData, Table, create_engine, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.models.conversation import Conversation, Message
 from anteroom.models.ownership import LOCAL_USER_ID
 from anteroom.services import schema_migrations

@@ -35,8 +35,12 @@ def _number(value) -> float | None:
 async def _ebay(listing_id: str) -> dict:
     client = await EbayClient.connect()
     info = await ebay_workspace.listing(client, listing_id)
-    await asyncio.to_thread(assert_identity, client.seller)
-    account = keychain.get_marketplace_accounts().get("ebay") or {}
+
+    def verified_account() -> dict:
+        assert_identity(client.seller)
+        return keychain.get_marketplace_accounts().get("ebay") or {}
+
+    account = await asyncio.wait_for(asyncio.to_thread(verified_account), timeout=keychain.KEYCHAIN_TIMEOUT_SEC)
     if (info.get("id") != listing_id or not account.get("label")
             or str(info.get("seller", "")).casefold() != str(account["label"]).casefold()):
         raise InventoryCheckError("This listing does not belong to the connected eBay seller.")

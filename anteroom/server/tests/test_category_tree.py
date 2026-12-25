@@ -4,7 +4,6 @@ import os
 import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from sqlalchemy import create_engine
@@ -20,8 +19,8 @@ from anteroom.services.catalog_index import (
     reset_catalog_index_cache,
     search_catalog,
 )
-from anteroom.services.category_selection import select_categories, _candidate_query
 from anteroom.services.category_lookup import condense_category_search_query
+from anteroom.services.category_selection import select_categories
 from worker_sessions import memory_engine, worker_sessions
 
 
@@ -31,7 +30,7 @@ class CandidateQueryTest(unittest.TestCase):
             "Photo analysis (detailed): The images show a pair of blue denim trousers "
             "photographed flat on a white background. Women's straight-leg jeans with five pockets."
         )
-        query = _candidate_query(analysis, '{"size":"28"}')
+        query = condense_category_search_query(analysis, '{"size":"28"}')
         self.assertIn("women", query.lower())
         self.assertIn("jean", query.lower())
         self.assertIn("straight", query.lower())
@@ -458,30 +457,26 @@ class CatalogIndexTest(unittest.TestCase):
         self.assertTrue(any(hit.get("symbol") for hit in hits))
 
     def test_invented_doc_ids_are_not_returned(self):
-        docs = Path(self.tmp.name) / "catalog-index" / "category-docs" / "categories" / "general"
-        docs.mkdir(parents=True, exist_ok=True)
-        (docs / "fake.md").write_text(
-            "kind: category\nmarketplace: general\nid: invented\npath: Fake > Path\nlabel: Fake\n\nFake > Path\n",
-            encoding="utf-8",
+        content = (
+            "kind: category\nmarketplace: general\nid: invented\npath: Fake > Path\nlabel: Fake\n\nFake > Path\n"
         )
         reset_catalog_index_cache()
-        with patch("anteroom.services.catalog_index._load_semble_index") as load:
-            class FakeChunk:
-                def __init__(self, content):
-                    self.content = content
 
-            class FakeResult:
-                def __init__(self, content, score=1.0):
-                    self.chunk = FakeChunk(content)
-                    self.score = score
+        class FakeChunk:
+            def __init__(self, content):
+                self.content = content
 
-            class FakeIndex:
-                def search(self, query, top_k=15):
-                    return [FakeResult((docs / "fake.md").read_text(encoding="utf-8"))]
+        class FakeResult:
+            def __init__(self, content, score=1.0):
+                self.chunk = FakeChunk(content)
+                self.score = score
 
-            load.return_value = FakeIndex()
-            from anteroom.services import catalog_index as mod
-            mod._state().index = FakeIndex()
-            mod._state().stale = False
-            hits = search_catalog(self.db, "fake path", kind="category", top_k=5, ensure=False)
+        class FakeIndex:
+            def search(self, query, top_k=15):
+                return [FakeResult(content)]
+
+        from anteroom.services import catalog_index as mod
+        mod._state().index = FakeIndex()
+        mod._state().stale = False
+        hits = search_catalog(self.db, "fake path", kind="category", top_k=5, ensure=False)
         self.assertEqual(hits, [])

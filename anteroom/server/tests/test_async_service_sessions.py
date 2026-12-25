@@ -376,61 +376,7 @@ def test_save_rows_tolerates_concurrent_insert_race(monkeypatch):
     assert loaded == [{"required": True, "conditions": [{"id": "3000", "label": "Used"}]}]
 
 
-def test_etsy_write_clears_pending_marker_when_canceled_during_journal(monkeypatch):
-    """If an Etsy job is stopped while recording etsy_pending_write, clear it and do not call Etsy."""
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    from anteroom.services import etsy_listings, marketplace_accounts, marketplace_connections
-
-    class Conn:
-        id = "conn-1"
-        account_id = "shop-1"
-        connected_at = None
-
-    monkeypatch.setattr(marketplace_connections, "verify_connection", lambda *args, **kwargs: True)
-    monkeypatch.setattr(
-        etsy_listings,
-        "_resolve_etsy_connection",
-        lambda **kwargs: (Conn(), {"accessToken": "tok", "connectedAt": "1"}),
-    )
-
-    recorded: list[dict] = []
-    dispatched: list[tuple] = []
-    is_active = True
-
-    async def record(updates: dict):
-        nonlocal is_active
-        recorded.append(dict(updates))
-        if updates.get("etsy_pending_write"):
-            is_active = False
-
-    async def active() -> bool:
-        return is_active
-
-    async def fake_etsy_api(method: str, path: str, **kwargs):
-        dispatched.append((method, path))
-        return {"listing_id": 123456}
-
-    monkeypatch.setattr(marketplace_accounts, "etsy_api", fake_etsy_api)
-    monkeypatch.setattr(etsy_listings, "draft_fields", lambda *_args, **_kwargs: {"title": "Tee", "taxonomy_id": ""})
-    monkeypatch.setattr(etsy_listings, "_sync_photos", AsyncMock())
-
-    result = asyncio.run(
-        etsy_listings.execute("save_draft", {"title": "Tee", "price": 20}, [], {}, record, active)
-    )
-    assert result["ok"] is False
-    assert result["safe_to_retry"] is True
-    assert "stopped or the connected shop changed" in (result.get("error") or "")
-    assert dispatched == []
-    assert {"etsy_pending_write": "create"} in recorded
-    assert recorded[-1] == {"etsy_pending_write": None}
-
-
-
-
-@pytest.mark.parametrize("failing_guard", ["shop", "active"])
-def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failing_guard):
+def _run_etsy_guard(monkeypatch, failing_guard):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -460,18 +406,32 @@ def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failin
     async def active():
         if journaled and failing_guard == "active":
             raise ValueError("Activity check failed")
-        return True
+        return not (journaled and failing_guard == "cancel")
 
     api = AsyncMock()
     monkeypatch.setattr(etsy_listings, "_resolve_etsy_connection", resolve)
     monkeypatch.setattr(marketplace_accounts, "etsy_api", api)
     monkeypatch.setattr(etsy_listings, "draft_fields", lambda *_args, **_kwargs: {"title": "Tee", "taxonomy_id": ""})
+    if failing_guard == "cancel":
+        monkeypatch.setattr(etsy_listings, "_sync_photos", AsyncMock())
     result = asyncio.run(etsy_listings.execute("save_draft", {"title": "Tee", "price": 20}, [], {}, record, active))
     assert result["ok"] is False
     assert result["safe_to_retry"] is True
     api.assert_not_awaited()
     assert {"etsy_pending_write": "create"} in recorded
     assert recorded[-1] == {"etsy_pending_write": None}
+    return result
+
+
+def test_etsy_write_clears_pending_marker_when_canceled_during_journal(monkeypatch):
+    """If an Etsy job is stopped while recording etsy_pending_write, clear it and do not call Etsy."""
+    result = _run_etsy_guard(monkeypatch, "cancel")
+    assert "stopped or the connected shop changed" in (result.get("error") or "")
+
+
+@pytest.mark.parametrize("failing_guard", ["shop", "active"])
+def test_etsy_post_journal_guard_errors_clear_pending_marker(monkeypatch, failing_guard):
+    _run_etsy_guard(monkeypatch, failing_guard)
 
 
 def test_cancelled_job_joins_next_step_before_finalizing(monkeypatch):

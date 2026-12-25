@@ -139,7 +139,6 @@ WOMEN_TOPS_PATH = "Clothing, Shoes & Accessories > Women > Women's Clothing > To
 MEN_TSHIRT_PATH = "Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts > T-Shirts"
 MEN_SHIRTS_PATH = "Clothing, Shoes & Accessories > Men > Men's Clothing > Shirts"
 POSHMARK_MEN_SHORT_TEE = "Men > Shirts > Tees - Short Sleeve"
-POSHMARK_MEN_LONG_TEE = "Men > Shirts > Tees - Long Sleeve"
 POSHMARK_WOMEN_SHORT_TEE = "Women > Tops > Tees - Short Sleeve"
 POSHMARK_WOMEN_LONG_TEE = "Women > Tops > Tees - Long Sleeve"
 POSHMARK_WOMEN_BLOUSE = "Women > Tops > Blouses"
@@ -202,15 +201,20 @@ def _path_leaf(category: str) -> str:
     return parts[-1] if parts else ""
 
 
+def _ebay_specifics(listing: dict) -> dict:
+    specifics = listing.get("ebay_specifics")
+    return specifics if isinstance(specifics, dict) else {}
+
+
 def _listing_text(listing: dict | None) -> str:
     listing = listing or {}
-    specifics = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
+    specifics = _ebay_specifics(listing)
     return " ".join(
         str(part)
         for part in (
             listing.get("department"),
-            specifics.get("department") if isinstance(specifics, dict) else "",
-            specifics.get("type") if isinstance(specifics, dict) else "",
+            specifics.get("department"),
+            specifics.get("type"),
             listing.get("type"),
             listing.get("title"),
         )
@@ -231,10 +235,10 @@ def _gender_from_text(text: str) -> str | None:
 def _listing_gender(listing: dict | None, extra: str = "") -> str | None:
     """Prefer explicit department over leftover Women/Men words in an old category path."""
     listing = listing or {}
-    specifics = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
+    specifics = _ebay_specifics(listing)
     for value in (
         listing.get("department"),
-        specifics.get("department") if isinstance(specifics, dict) else None,
+        specifics.get("department"),
     ):
         gender = _gender_from_text(str(value or ""))
         if gender:
@@ -553,15 +557,13 @@ def _leaf_key(leaf: str) -> str:
 
 
 def _poshmark_haystack(listing: dict, raw: str) -> str:
-    ebay = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
-    sleeve = str(ebay.get("sleeveLength") or "") if isinstance(ebay, dict) else ""
-    return f"{raw} {_listing_text(listing)} {sleeve} {listing.get('sleeveLength') or ''} {listing.get('description') or ''}"
+    return f"{raw} {_listing_garment_haystack(listing)}"
 
 
 def _listing_garment_haystack(listing: dict) -> str:
     """Garment signals from the listing only — never the category path being remapped."""
-    ebay = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
-    sleeve = str(ebay.get("sleeveLength") or "") if isinstance(ebay, dict) else ""
+    ebay = _ebay_specifics(listing)
+    sleeve = str(ebay.get("sleeveLength") or "")
     return (
         f"{_listing_text(listing)} {sleeve} {listing.get('sleeveLength') or ''} "
         f"{listing.get('description') or ''}"
@@ -569,8 +571,8 @@ def _listing_garment_haystack(listing: dict) -> str:
 
 
 def _listing_style(listing: dict) -> str:
-    ebay = listing.get("ebay_specifics") if isinstance(listing.get("ebay_specifics"), dict) else {}
-    return str((ebay or {}).get("style") or listing.get("style") or "")
+    ebay = _ebay_specifics(listing)
+    return str(ebay.get("style") or listing.get("style") or "")
 
 
 def map_poshmark_category_path(category: str, listing: dict | None = None) -> str:

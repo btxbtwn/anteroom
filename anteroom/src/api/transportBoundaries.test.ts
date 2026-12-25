@@ -85,25 +85,11 @@ describe("frontend transport and module graph boundaries", () => {
     const graph = new Map<string, string[]>();
     const importRe = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
 
-    const resolveTarget = (fromFile: string, spec: string): string | null => {
-      const base = path.resolve(path.dirname(fromFile), spec);
-      for (const candidate of [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        path.join(base, "index.ts"),
-        path.join(base, "index.tsx"),
-      ]) {
-        if (fileSet.has(candidate)) return candidate;
-      }
-      return null;
-    };
-
     for (const file of files) {
       const text = fs.readFileSync(file, "utf8");
       const deps: string[] = [];
       for (const match of text.matchAll(importRe)) {
-        const target = resolveTarget(file, match[1]);
+        const target = resolveTarget(path, fileSet, file, match[1]);
         if (target && target !== file) deps.push(target);
       }
       graph.set(file, [...new Set(deps)]);
@@ -154,22 +140,6 @@ describe("frontend transport and module graph boundaries", () => {
     const fileSet = new Set(files);
     const importRe = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
 
-    const resolveRelTarget = (fromFile: string, spec: string): string | null => {
-      const base = path.resolve(path.dirname(fromFile), spec);
-      for (const candidate of [
-        base,
-        `${base}.ts`,
-        `${base}.tsx`,
-        path.join(base, "index.ts"),
-        path.join(base, "index.tsx"),
-      ]) {
-        if (fileSet.has(candidate)) {
-          return path.relative(srcRoot, candidate).split(path.sep).join("/");
-        }
-      }
-      return null;
-    };
-
     // Frozen legacy api/ -> components/ imports (shrink-only; never add new ones).
     const frozenApiToComponents = new Set([
       "api/itemDetailsEdits.ts -> components/itemDetailsData.ts",
@@ -184,8 +154,9 @@ describe("frontend transport and module graph boundaries", () => {
       const relFrom = path.relative(srcRoot, file).split(path.sep).join("/");
       const text = fs.readFileSync(file, "utf8");
       for (const match of text.matchAll(importRe)) {
-        const relTo = resolveRelTarget(file, match[1]);
-        if (!relTo) continue;
+        const target = resolveTarget(path, fileSet, file, match[1]);
+        if (!target) continue;
+        const relTo = path.relative(srcRoot, target).split(path.sep).join("/");
         const edge = `${relFrom} -> ${relTo}`;
 
         // 1. UI primitives stay decoupled from app state, API transport, cloud shell, and feature components.
@@ -238,3 +209,17 @@ describe("frontend transport and module graph boundaries", () => {
     expect(violations).toEqual([]);
   });
 });
+
+function resolveTarget(path: NodePath, fileSet: Set<string>, fromFile: string, spec: string): string | null {
+  const base = path.resolve(path.dirname(fromFile), spec);
+  for (const candidate of [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+  ]) {
+    if (fileSet.has(candidate)) return candidate;
+  }
+  return null;
+}

@@ -14,12 +14,13 @@ import math
 import re
 from contextlib import nullcontext
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
+from anteroom.domain.marketplaces import DirectMarketplace, MARKETPLACE_DISPLAY_NAMES
 from anteroom.models.catalog import CategoryTreeNode
 from anteroom.models.conversation import Conversation
 from anteroom.models.listing_values import marketplace_dropdown_forms
@@ -292,13 +293,10 @@ def resolve_categories(db: Session, edits: Edits) -> dict:
     resolved: dict = {}
     if chosen.general:
         resolved["general"] = verified_leaf(db, "general", chosen.general, "shared")
-    for marketplace, name in (("ebay", "eBay"), ("etsy", "Etsy"), ("poshmark", "Poshmark"),
-                              ("mercari", "Mercari"), ("depop", "Depop")):
-        if marketplace == "ebay":
-            continue
+    for marketplace in ("etsy", "poshmark", "mercari", "depop"):
         category_id = getattr(chosen, marketplace)
         if category_id:
-            resolved[marketplace] = verified_leaf(db, marketplace, category_id, name)
+            resolved[marketplace] = verified_leaf(db, marketplace, category_id, MARKETPLACE_DISPLAY_NAMES[marketplace])
     if chosen.ebay:
         resolved["ebay"] = {"id": chosen.ebay.id, "path": chosen.ebay.path.strip()}
     return resolved
@@ -385,18 +383,6 @@ _MULTI_LEAVES = {
 }
 
 
-def _parse_bool(value):
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        folded = value.strip().casefold()
-        if folded in {"true", "yes", "1"}:
-            return True
-        if folded in {"false", "no", "0"}:
-            return False
-    return value
-
-
 def _resolve_key(container: dict, segment: str) -> str:
     want = _fold(segment)
     matches = [key for key in container if isinstance(key, str) and _fold(key) == want]
@@ -432,7 +418,7 @@ def _normalized_field_value(marketplace: str, leaf: str, value):
         if not value:
             return None
     folded_leaf = _fold(leaf)
-    if value is None or value == [] or (isinstance(value, str) and not value):
+    if value is None or value == []:
         return None
     if folded_leaf in {_fold(item) for item in _MULTI_LEAVES.get(marketplace, ())}:
         return _split_choices(value)
@@ -449,12 +435,12 @@ def _set_marketplace_field(listing: dict, path: str, raw) -> None:
     leaf = parts[-1]
     # Normalize multi-value and clear rules against the exact leaf key or its alias.
     value = _normalized_field_value(marketplace, leaf, raw)
-    from anteroom.services.seller_overrides import is_price_path, price_number
+    from anteroom.services.seller_overrides import is_price_path, parse_bool_value, price_number
 
     if is_price_path(path) and value is not None and not isinstance(value, list):
         value = price_number(value)
     if path.casefold() == "mercari_specifics.nobrand":
-        value = _parse_bool(raw)
+        value = parse_bool_value(raw)
         if value in ("", None):
             value = None
     if value is None:
@@ -598,7 +584,7 @@ def edited(
         # edit changed an unrelated General field.
         markets = {
             name: {}
-            for name in ("ebay", "etsy", "poshmark", "mercari", "depop")
+            for name in MARKETPLACES
             if isinstance(listing.get(f"{name}_specifics"), dict)
         }
         if markets:
@@ -642,7 +628,6 @@ def _changes(before: dict, after: dict) -> list[dict]:
             for field in sorted(before.keys() | after.keys()) if field != PRICE_FOLLOWERS and before.get(field) != after.get(field)]
 
 
-_MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 _CORE_SPECIFIC_FIELDS = frozenset(_fold(name) for name in (
     "brand", "condition", "conditionDescription", "size", "sizeType", "department", "price", "title",
     "description", "quantity", "quantityAvailable", "shippingLabel", "shippingMethod", "shippingPayerId",
@@ -735,9 +720,9 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
 
     static_forms = marketplace_dropdown_forms()
 
-    def changed_value_clear(path: str, field: str) -> bool:
-        if field in edits.fields:
-            raw = edits.fields[field]
+    def changed_value_clear(path: str) -> bool:
+        if path in edits.fields:
+            raw = edits.fields[path]
             value = get_path(after, path)
             return raw is None or raw == "" or raw == [] or value in (None, "", [])
         dumped = edits.values.model_dump(exclude_unset=True)
@@ -748,7 +733,7 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
 
     for path in edits.fields:
         parts = path.split(".")
-        market = parts[0][: -len("_specifics")]
+        market = cast(DirectMarketplace, parts[0][: -len("_specifics")])
         leaf_path = parts[1:]
         if market == "etsy" and len(leaf_path) >= 2 and _fold(leaf_path[0]) == "categoryspecifics":
             property_key = leaf_path[1]
@@ -812,7 +797,7 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
         saved = isinstance(saved_block, dict) and any(_fold(name) == key_fold for name in saved_block)
         has_schema = bool(specs or live_rows)
         if has_schema and not (spec or live_row or static_key or saved or key_fold in _CORE_SPECIFIC_FIELDS):
-            add(path, f"This item's {_MARKET_NAMES[market]} category does not have a {_humanize_field(key)} field.")
+            add(path, f"This item's {MARKETPLACE_DISPLAY_NAMES[market]} category does not have a {_humanize_field(key)} field.")
             continue
         label = str(
             getattr(spec, "display", None)
@@ -851,7 +836,7 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
                         if text:
                             allowed.append(text)
         if allowed and any(not _option_allowed(str(item), allowed) for item in values if str(item).strip()):
-            add(path, f"Choose a {_MARKET_NAMES[market]} {_humanize_field(label)} value from the list.")
+            add(path, f"Choose a {MARKETPLACE_DISPLAY_NAMES[market]} {_humanize_field(label)} value from the list.")
 
     if changed_paths:
         try:
@@ -870,7 +855,7 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
                     original for candidate, original in changed_folds
                     if folded == candidate or folded.startswith(candidate + ".") or candidate.startswith(folded + ".")
                 ]
-                if not related or all(changed_value_clear(original, original) for original in related):
+                if not related or all(changed_value_clear(original) for original in related):
                     continue
                 add(field, message)
     return issues

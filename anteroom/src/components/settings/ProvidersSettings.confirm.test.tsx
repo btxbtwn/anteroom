@@ -24,6 +24,8 @@ function mountProviders(primary: "openai" | "chatgpt" | "mimo" | "cursor") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
   });
+  // Removal invalidates cached provider reads. Keep this fixture entirely offline.
+  vi.spyOn(client, "invalidateQueries").mockResolvedValue(undefined);
   client.setQueryData(["settings-provider"], {
     provider: primary,
     primary,
@@ -49,8 +51,8 @@ function mountProviders(primary: "openai" | "chatgpt" | "mimo" | "cursor") {
   });
   client.setQueryData(["settings-brave"], { configured: true, masked_key: "BSA…1111" });
   client.setQueryData(["settings-photoroom"], { configured: true, masked_key: "sk_pr_…2222", source: "keychain", available: true });
-  client.setQueryData(["settings-chatgpt-models"], { models: ["gpt-5"], vision_model: "gpt-5", listing_model: "gpt-5", reasoning_effort: "low" });
-  client.setQueryData(["settings-cursor-models"], { models: ["auto"], vision_model: "auto", listing_model: "auto", reasoning: null });
+  client.setQueryData(["chatgpt-models"], { models: ["gpt-5"], vision_model: "gpt-5", listing_model: "gpt-5", reasoning_effort: "low" });
+  client.setQueryData(["cursor-models"], { models: ["auto"], vision_model: "auto", listing_model: "auto", reasoning: null });
   client.setQueryData(["ai-key-models", "openai"], { models: ["gpt-5"], labels: {}, vision_model: "gpt-5", listing_model: "gpt-5", reasoning: null });
 
   const unregister = registerConfirmDialogHost();
@@ -112,6 +114,14 @@ async function confirmAndVerify(
   });
 }
 
+function providerRemoveButton(host: HTMLElement) {
+  const removeButtons = [...host.querySelectorAll<HTMLButtonElement>("button")].filter(
+    (b) => b.textContent?.trim() === "Remove" && !b.closest("#brave") && !b.closest("#photoroom"),
+  );
+  expect(removeButtons.length).toBeGreaterThan(0);
+  return removeButtons[0]!;
+}
+
 describe("ProvidersSettings removal confirmations", () => {
   it("confirms before removing Brave Search, Photoroom, and OpenAI API keys", async () => {
     const deleteBrave = vi.spyOn(api.settings, "deleteBrave").mockResolvedValue({
@@ -136,11 +146,7 @@ describe("ProvidersSettings removal confirmations", () => {
       expect(photoroomBtn?.textContent).toContain("Remove");
       await confirmAndVerify(photoroomBtn!, "Remove key", deletePhotoroom);
 
-      const removeButtons = [...view.host.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (b) => b.textContent?.trim() === "Remove" && !b.closest("#brave") && !b.closest("#photoroom"),
-      );
-      expect(removeButtons.length).toBeGreaterThan(0);
-      await confirmAndVerify(removeButtons[0]!, "Remove key", deleteAiKey);
+      await confirmAndVerify(providerRemoveButton(view.host), "Remove key", deleteAiKey);
     } finally {
       await view.unmount();
     }
@@ -164,11 +170,7 @@ describe("ProvidersSettings removal confirmations", () => {
     const deleteMimo = vi.spyOn(api.settings, "deleteKey").mockResolvedValue({ ok: true });
     const view = mountProviders("mimo");
     try {
-      const removeButtons = [...view.host.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (b) => b.textContent?.trim() === "Remove" && !b.closest("#brave") && !b.closest("#photoroom"),
-      );
-      expect(removeButtons.length).toBeGreaterThan(0);
-      await confirmAndVerify(removeButtons[0]!, "Remove key", deleteMimo);
+      await confirmAndVerify(providerRemoveButton(view.host), "Remove key", deleteMimo);
     } finally {
       await view.unmount();
     }
@@ -182,13 +184,21 @@ describe("ProvidersSettings removal confirmations", () => {
     });
     const view = mountProviders("cursor");
     try {
-      const removeButtons = [...view.host.querySelectorAll<HTMLButtonElement>("button")].filter(
-        (b) => b.textContent?.trim() === "Remove" && !b.closest("#brave") && !b.closest("#photoroom"),
-      );
-      expect(removeButtons.length).toBeGreaterThan(0);
-      await confirmAndVerify(removeButtons[0]!, "Remove key", deleteCursor);
+      await confirmAndVerify(providerRemoveButton(view.host), "Remove key", deleteCursor);
     } finally {
       await view.unmount();
     }
   });
+});
+
+it("shows a failed test even if the error contains successful", async () => {
+  vi.spyOn(api.settings, "testBrave").mockResolvedValue({ ok: false, error: "Test unsuccessful" });
+  const { host, unmount } = mountProviders("openai");
+  try {
+    const test = Array.from(host.querySelectorAll("#brave button")).find(el => el.textContent === "Test") as HTMLButtonElement;
+    await act(async () => test.click());
+    expect(host.querySelector("#brave .text-destructive-foreground")?.textContent).toContain("Test unsuccessful");
+  } finally {
+    await unmount();
+  }
 });

@@ -24,7 +24,6 @@ from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.services.sku_guard import typed_verbatim
 
-CHANGES_FENCE = "```changes"
 # Listings one proposal may touch.
 MAX_CHANGES = 300
 # What a proposal may set, by the names the brief's listing rows use.
@@ -35,31 +34,6 @@ SHOWN = ("asking", "cost", "title", "description", "brand", "size", "sku", "labe
 MAX_LABELS = 30
 # How much of an earlier proposal is repeated to the model with the conversation.
 HISTORY_CHARS = 4000
-
-
-def visible_text(reply: str) -> str:
-    """What of a reply still being written the seller may read: nothing of a changes block.
-
-    A tail that could be the start of the block's fence is held until the next piece settles it.
-    """
-    lowered = reply.lower()
-    at = lowered.find(CHANGES_FENCE)
-    if at >= 0:
-        return reply[:at]
-    for size in range(min(len(CHANGES_FENCE) - 1, len(reply)), 0, -1):
-        if CHANGES_FENCE.startswith(lowered[-size:]):
-            return reply[:-size]
-    return reply
-
-
-def split_reply(reply: str) -> tuple[str, str | None]:
-    """A finished reply as the words for the seller and the changes block, when it has one."""
-    at = reply.lower().find(CHANGES_FENCE)
-    if at < 0:
-        return reply, None
-    block = reply[at + len(CHANGES_FENCE):]
-    end = block.find("```")
-    return reply[:at], (block if end < 0 else block[:end]).strip()
 
 
 def propose(db: Session, block: str, question: str) -> dict[str, Any] | None:

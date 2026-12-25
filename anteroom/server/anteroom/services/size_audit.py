@@ -22,7 +22,6 @@ from anteroom.services.listing_generate import (
     ebay_size_choices_from_specs,
     sanitize_listing_sizes,
     sanitize_size_value,
-    using_ebay_size_choices,
 )
 
 _TAG_SIZE_LINE = re.compile(r"(?im)^-\s*size:\s*(.+?)\s*$")
@@ -74,9 +73,6 @@ def prefetch_ebay_size_choices(db: Session, listings: Iterable[dict]) -> dict[st
         rows = rows_by_key.get(("ebay", cid))
         choices[cid] = ebay_size_choices_from_specs(specs_from_rows(rows)) if rows else []
     return choices
-
-
-with_ebay_size_choices = using_ebay_size_choices
 
 
 def aligned(listing: dict, *, previous_size: str | None = None) -> dict:

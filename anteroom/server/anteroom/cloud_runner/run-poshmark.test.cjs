@@ -165,10 +165,8 @@ test('confirmation gates refuse unconfirmed mutations with zero network calls', 
 test('seller isolation and Set-Cookie persistence across operations', async () => {
   const sellerA = '111111111111111111111111';
   const sellerB = '222222222222222222222222';
-  const cookiesSeen = [];
 
   const httpFetch = async (url, init) => {
-    cookiesSeen.push({ url, cookie: init.headers.Cookie || '' });
     if (url.includes('/create-listing')) {
       const uid = init.headers.Cookie.includes(sellerA) ? sellerA : sellerB;
       return mockResponse({

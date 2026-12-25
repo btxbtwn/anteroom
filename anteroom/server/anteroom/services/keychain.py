@@ -377,12 +377,7 @@ def delete_cursor_api_key():
 
 
 def get_chatgpt_tokens() -> dict | None:
-    raw = _get(CHATGPT_ACCOUNT)
-    try:
-        tokens = json.loads(raw) if raw else None
-    except Exception:
-        return None
-    return tokens if isinstance(tokens, dict) else None
+    return _get_json(CHATGPT_ACCOUNT)
 
 
 def set_chatgpt_tokens(tokens: dict):
@@ -513,7 +508,6 @@ def delete_ai_key(provider_id: str):
 
 
 REASONING_LADDER = ("none", "low", "medium", "high", "xhigh", "max")
-DEFAULT_REASONING_EFFORT = "low"
 
 
 def _clean_reasoning_effort(value: object) -> str | None:
@@ -539,11 +533,7 @@ def _clean_model_slug(value: object) -> str | None:
 
 
 def get_chatgpt_models() -> dict[str, str]:
-    raw = _get(CHATGPT_MODELS_ACCOUNT)
-    try:
-        payload = json.loads(raw) if raw else None
-    except Exception:
-        payload = None
+    payload = _get_json(CHATGPT_MODELS_ACCOUNT)
     models: dict[str, str] = {}
     if isinstance(payload, dict):
         vision = _clean_model_slug(payload.get("vision_model"))

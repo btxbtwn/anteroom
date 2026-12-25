@@ -193,11 +193,15 @@ export function setInventoryTableScrollTop(value: number): void {
   }, 120);
 }
 
-export function flushInventoryTableScroll(): void {
+function cancelScrollTimer() {
   if (scrollTimer !== undefined) {
     clearTimeout(scrollTimer);
     scrollTimer = undefined;
   }
+}
+
+export function flushInventoryTableScroll(): void {
+  cancelScrollTimer();
   persistScroll();
 }
 
@@ -213,23 +217,19 @@ export function useInventoryTableView(initialTab: InventoryTableTab = "overview"
   return useSyncExternalStore(subscribe, getInventoryTableView, getInventoryTableView);
 }
 
-onInventoryViewScopeChange(() => {
-  if (scrollTimer !== undefined) {
-    clearTimeout(scrollTimer);
-    scrollTimer = undefined;
-  }
+onInventoryViewScopeChange(reloadInventoryTable);
+
+function reloadInventoryTable() {
+  cancelScrollTimer();
   const saved = loadView();
   state = saved ?? DEFAULT_INVENTORY_TABLE_VIEW;
   initialized = saved !== null;
   scrollTop = loadScroll();
   listeners.forEach((listener) => listener());
-});
+}
 
 export function resetInventoryTableForTest(): void {
-  if (scrollTimer !== undefined) {
-    clearTimeout(scrollTimer);
-    scrollTimer = undefined;
-  }
+  cancelScrollTimer();
   writeStored(VIEW_STORAGE_KEY, null);
   writeStored(SCROLL_STORAGE_KEY, null);
   state = DEFAULT_INVENTORY_TABLE_VIEW;
@@ -238,14 +238,4 @@ export function resetInventoryTableForTest(): void {
   listeners.forEach((listener) => listener());
 }
 
-export function reloadInventoryTableForTest(): void {
-  if (scrollTimer !== undefined) {
-    clearTimeout(scrollTimer);
-    scrollTimer = undefined;
-  }
-  const saved = loadView();
-  state = saved ?? DEFAULT_INVENTORY_TABLE_VIEW;
-  initialized = saved !== null;
-  scrollTop = loadScroll();
-  listeners.forEach((listener) => listener());
-}
+export { reloadInventoryTable as reloadInventoryTableForTest };

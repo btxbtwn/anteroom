@@ -1,4 +1,5 @@
-import { createListing, expect, openForm, openListing, test, titleBox } from "./fixtures";
+import { test } from "./draftWithPhoto";
+import { createListing, expect, openForm, openListing, titleBox } from "./fixtures";
 
 const SAMPLES = [
   "Levi's M Blue Cotton Crew Neck T-Shirt",
@@ -30,18 +31,18 @@ test("a saved listing opens in the editor", async ({ page, phone }) => {
   await expect(await titleBox(page, phone)).toHaveValue(SAMPLES[0]);
 });
 
-test("generating from photos fills the listing", async ({ page, phone, request }, info) => {
+test("generating from photos fills the listing", async ({ page, phone, draftWithPhoto }, info) => {
   // Generation runs every real pass (evidence, category, repair, required fields); only the model is fake.
   test.setTimeout(150_000);
   const title = `E2E generate ${info.project.name} ${Date.now()}`;
-  await createListing(request, title);
+  await draftWithPhoto(title);
   await openListing(page, phone, title);
   await page.getByRole("button", { name: "Generate listing", exact: true }).click();
   await expect(await titleBox(page, phone)).toHaveValue(/Sandbox Levi's M Blue/, { timeout: 120_000 });
 });
 
-test("the sandbox refuses to publish or delist", async ({ request }, info) => {
-  const id = await createListing(request, `E2E publish ${info.project.name} ${Date.now()}`);
+test("the sandbox refuses to publish or delist", async ({ request, draftWithPhoto }, info) => {
+  const id = await draftWithPhoto(`E2E publish ${info.project.name} ${Date.now()}`);
   for (const path of [
     `/api/conversations/${id}/marketplace-listings/delist`,
     `/api/conversations/${id}/native-marketplaces/ebay/list`,

@@ -232,6 +232,17 @@ def _default_name(marketplace: str, action: str) -> str:
     return f"{NAMES[marketplace]} {labels.get(action, action)}"
 
 
+def _schedule_times(body: dict) -> tuple[list[str], str]:
+    try:
+        raw_times = body.get("times") or []
+        times = sorted({normalize_schedule({"kind": "daily", "time": str(value)})["time"] for value in raw_times})
+        timezone = str(body.get("timezone") or "UTC")
+        require_timezone(timezone)
+    except ScheduleError as exc:
+        raise PromotionError(400, str(exc)) from exc
+    return times, timezone
+
+
 def _validate(body: dict) -> dict:
     marketplace, action = body.get("marketplace") or "", body.get("action")
     if action not in promotions.SUPPORTED.get(marketplace, frozenset()):
@@ -264,12 +275,7 @@ def _validate(body: dict) -> dict:
             raise PromotionError(400, f"The daily cap is 1 to {MAX_DAILY_SHARES:,} shares.")
         share_modes = _normalize_share_modes(body.get("share_modes"))
         hourly_schedule = _normalize_hourly_schedule(body.get("hourly_schedule"))
-        try:
-            times = sorted({normalize_schedule({"kind": "daily", "time": str(value)})["time"] for value in body.get("times") or []})
-            timezone = str(body.get("timezone") or "UTC")
-            require_timezone(timezone)
-        except ScheduleError as exc:
-            raise PromotionError(400, str(exc)) from exc
+        times, timezone = _schedule_times(body)
         if hourly_schedule is None and not 1 <= len(times) <= MAX_TIMES:
             raise PromotionError(400, f"Choose 1 to {MAX_TIMES} round times.")
         if hourly_schedule is not None and not any(v != "none" for v in hourly_schedule.values()):
@@ -280,13 +286,7 @@ def _validate(body: dict) -> dict:
         )
     elif action == "follow":
         follow_cfg = _normalize_follow_config(body.get("follow_config"))
-        try:
-            raw_times = body.get("times") or []
-            times = sorted({normalize_schedule({"kind": "daily", "time": str(value)})["time"] for value in raw_times})
-            timezone = str(body.get("timezone") or "UTC")
-            require_timezone(timezone)
-        except ScheduleError as exc:
-            raise PromotionError(400, str(exc)) from exc
+        times, timezone = _schedule_times(body)
         if len(times) > MAX_TIMES:
             raise PromotionError(400, f"Choose at most {MAX_TIMES} follow round times.")
         fields.update(
@@ -306,7 +306,7 @@ def _validate(body: dict) -> dict:
         if not isinstance(likes, int) or not 1 <= likes <= 1000:
             raise PromotionError(400, "Minimum likes is 1 to 1,000.")
         label = str(body.get("shipping_label") or "").strip()[:80] or None
-        if label and marketplace not in promotions.SHIPPING_DISCOUNTS:
+        if marketplace not in promotions.SHIPPING_DISCOUNTS and (label or any(step.get("shipping_label") for step in waterfall_steps or [])):
             raise PromotionError(400, f"{NAMES[marketplace]} offers carry no shipping discount.")
         try:
             minimum = money_cents(body["minimum_price"]) if body.get("minimum_price") not in (None, "") else None
@@ -1036,7 +1036,8 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                         and int(chosen_step.get("delay_minutes") or 0) > 0
                     ):
                         raise PromotionError(409, f"waiting {int(chosen_step['delay_minutes'])}m before waterfall step 1")
-                    shipping = _shipping_choice_for(marketplace, rule["shipping_label"], send)
+                    label = (chosen_step or {}).get("shipping_label") or rule["shipping_label"]
+                    shipping = _shipping_choice_for(marketplace, label, send)
             except PromotionError as exc:
                 # Review only reads, but its refusal still belongs in the
                 # per-listing activity journal. No send timestamp; a recognized
@@ -1127,20 +1128,24 @@ async def run_round(automation_id: str, *, expected_next_run_at: datetime | None
                 )
                 if community_result["state"] == "done":
                     counts["sent"] += max(int(community_result.get("recipient_count") or 1), 1)
-                elif community_result["state"] == "unknown":
-                    stop_note = await in_worker_session(
-                        _pause_by_id, automation_id, community_result.get("note") or "The marketplace asked Anteroom to stop.",
-                        False, "unconfirmed",
-                    )
-                elif community_result.get("stop"):
-                    reason = community_result.get("note") or "The marketplace asked Anteroom to stop."
-                    signed_out = community_result.get("error_code") == "signed_out"
-                    if signed_out and community_result.get("executor") == "cloud":
-                        stop_note = f"Stopped: {reason}"
-                    else:
+                else:
+                    counts["failed"] += 1
+                    if community_result["state"] == "unknown":
                         stop_note = await in_worker_session(
-                            _pause_by_id, automation_id, reason, signed_out, community_result.get("error_code"),
+                            _pause_by_id, automation_id, community_result.get("note") or "The marketplace asked Anteroom to stop.",
+                            False, "unconfirmed",
                         )
+                    elif community_result.get("stop"):
+                        reason = community_result.get("note") or "The marketplace asked Anteroom to stop."
+                        signed_out = community_result.get("error_code") == "signed_out"
+                        if signed_out and community_result.get("executor") == "cloud":
+                            stop_note = f"Stopped: {reason}"
+                        else:
+                            stop_note = await in_worker_session(
+                                _pause_by_id, automation_id, reason, signed_out, community_result.get("error_code"),
+                            )
+                    else:
+                        reasons[str(community_result.get("note") or "refused")[:120]] += 1
     except PromotionError as exc:
         stop_note = str(exc)
         log.warning("%s automation %s could not finish its round: %s", marketplace, automation_id, scrub(str(exc)))

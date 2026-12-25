@@ -65,5 +65,5 @@ def test_mac_sale_still_shows_the_desktop_notification(sold, commands, monkeypat
     assert capfd.readouterr().out == message + "\n"
     [command] = commands
     assert command[:2] == ["osascript", "-e"]
-    assert message in command[2]
-    assert command[2].startswith("display notification ")
+    assert "display notification (item 1 of argv) with title (item 2 of argv)" in command[2]
+    assert command[3:] == [message, "Anteroom"]

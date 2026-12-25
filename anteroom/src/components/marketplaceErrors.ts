@@ -106,10 +106,6 @@ export function depopParcelChoice(value: string | null | undefined): DepopParcel
   if (!raw) return null;
   const exactLabel = DEPOP_PARCEL_BY_LABEL.get(raw);
   if (exactLabel) return exactLabel;
-  if (/^[a-z0-9_]+$/.test(raw)) {
-    const byId = DEPOP_PARCEL_BY_ID.get(raw);
-    if (byId) return byId;
-  }
   const folded = raw.toLowerCase();
   const byId = DEPOP_PARCEL_BY_ID.get(folded);
   if (byId && !/^[A-Z]/.test(raw)) return byId;

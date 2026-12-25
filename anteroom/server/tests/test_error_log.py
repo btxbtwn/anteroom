@@ -125,7 +125,7 @@ def test_hosted_assistant_timings_keep_individual_samples(tmp_path, monkeypatch)
     assert reports[0]['message'] != reports[1]['message']
 
 
-def test_timing_handler_preserves_assistant_stderr_fallback(monkeypatch):
+def test_timing_handler_preserves_assistant_stderr_fallback():
     assistant_logger = logging.getLogger('anteroom.assistant')
     timing_logger = logging.getLogger('anteroom.assistant.timing')
     captured = []
@@ -145,8 +145,6 @@ def test_timing_handler_preserves_assistant_stderr_fallback(monkeypatch):
 
 
 def test_dsn_redacted_before_message_or_detail_truncation(monkeypatch):
-    from anteroom.services import error_log
-    import logging
 
     monkeypatch.setattr(error_log, 'MAX_MESSAGE_CHARS', 32)
     monkeypatch.setattr(error_log, 'MAX_DETAIL_CHARS', 32)

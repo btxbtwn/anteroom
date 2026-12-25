@@ -61,8 +61,7 @@ const onlyPage = [...pageCategories].filter(name => !ourCategories.has(name));
 if (onlyPage.length) problems.push({ problem: 'category list', onlyDepop: onlyPage });
 
 // Choices that do not depend on category.
-const byLabel = Object.fromEntries(build({ direct_category_ids: { depop: sweep.find(page => page.found)?.dept + '_' + sweep.find(page => page.found)?.pt } })
-  .fields.map(field => [field.label, field]));
+const byLabel = Object.fromEntries((forms[0] ?? base).fields.map(field => [field.label, field]));
 for (const [id, label] of [['condition', 'Condition'], ['colour', 'Color'], ['source', 'Source'], ['age', 'Age'], ['style', 'Style']]) {
   if (fixed[id] && !same(byLabel[label]?.options, fixed[id])) problems.push({ problem: `choices: ${label}`, anteroom: byLabel[label]?.options, depop: fixed[id] });
 }

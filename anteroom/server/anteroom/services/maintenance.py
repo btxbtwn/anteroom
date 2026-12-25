@@ -17,6 +17,7 @@ from sqlalchemy.exc import DatabaseError
 from sqlalchemy.orm import Session
 
 from anteroom.config import DATABASE_PATH
+from anteroom.services.backups import database_bytes
 
 log = logging.getLogger("anteroom.maintenance")
 
@@ -66,16 +67,6 @@ def _count(db: Session, table: str) -> int:
     return int(db.execute(text(f'SELECT COUNT(*) FROM "{table}"')).scalar() or 0)  # noqa: S608 - schema table name allowlisted by caller
 
 
-def database_path() -> Path:
-    return Path(DATABASE_PATH)
-
-
-def database_bytes() -> int:
-    from anteroom.services.backups import database_bytes as size_on_disk
-
-    return size_on_disk()
-
-
 def prune_event_bloat(db: Session) -> dict:
     """Remove job events later builds stopped writing, and duplicate upserts."""
     from anteroom.repositories.queries import JobRepo
@@ -107,7 +98,7 @@ def vacuum_database() -> int:
 def maintenance_report(db: Session) -> dict:
     """What Settings shows: how big the database is and what is filling it."""
     return {
-        "path": str(database_path()),
+        "path": str(Path(DATABASE_PATH)),
         "database_bytes": database_bytes(),
         "tables": table_sizes(db),
     }

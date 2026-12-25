@@ -188,13 +188,13 @@ def build_sourcing_profile(
     if len(window_sourced) >= MIN_SOURCED_SAMPLE_FOR_WINDOW:
         sourced_sold = window_sourced
         period_used = f"{days}d"
-        excluded_zero = sum(1 for r in window_sold if r.cost is not None and r.cost <= 0)
-        excluded_unknown = sum(1 for r in window_sold if r.cost is None)
+        paid = window_sold
     else:
         sourced_sold = all_sourced
         period_used = "all_time_fallback"
-        excluded_zero = sum(1 for r in all_paid_sold if r.cost is not None and r.cost <= 0)
-        excluded_unknown = sum(1 for r in all_paid_sold if r.cost is None)
+        paid = all_paid_sold
+    excluded_zero = sum(1 for r in paid if r.cost is not None and r.cost <= 0)
+    excluded_unknown = sum(1 for r in paid if r.cost is None)
 
     overall = _summarize_group(sourced_sold, len(active_items))
     fee_rates = [rate for r in sourced_sold if (rate := _fee_rate(r)) is not None]

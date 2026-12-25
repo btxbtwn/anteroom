@@ -121,28 +121,6 @@ ETSY_OPTIONAL_DNA_KEYS = frozenset({
     "occasion",
     "sustainability",
 })
-ETSY_OPTIONAL_MUST_FILL_LOOKUPS = frozenset({
-    "clothing style",
-    "sleeve length",
-    "neckline",
-    "closure",
-    "graphic",
-    "collar style",
-    "holiday",
-    "occasion",
-    "pattern",
-    "fabric pattern",
-    "sustainability",
-})
-ETSY_OPTIONAL_DNA_LOOKUPS = frozenset({
-    "graphic",
-    "collar style",
-    "holiday",
-    "occasion",
-    "sustainability",
-})
-
-# Mirrors anteroom/src/marketplaceFields.ts DEPOP_CATEGORY_OPTIONALS.
 
 VALID_ETSY_WHO = frozenset({
     "Another company or person",

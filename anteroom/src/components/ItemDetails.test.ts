@@ -72,6 +72,9 @@ describe("the garment measured", () => {
   it("uses the title when there is no category", () => {
     expect(parseNotes(null, undefined, { title: "Levi's 505 jeans" }).garment).toBe("pants");
   });
+  it("uses typed pants measurements over an implicit legacy top", () => {
+    expect(parseNotes(JSON.stringify({ garment: "top", measurements: { pants: { waist: "16" } } })).garment).toBe("pants");
+  });
   it("keeps a category that names a top, whatever the title says", () => {
     expect(parseNotes(null, undefined, { category: "Women > Tops & Blouses > Blouses", title: "Blouse to wear with jeans" }).garment).toBe("top");
   });

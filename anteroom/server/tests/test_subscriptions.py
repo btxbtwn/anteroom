@@ -252,6 +252,47 @@ def test_ai_listing_credits_refund_when_a_generation_never_ran_or_failed(db):
             assert used() == 5
 
 
+def _studio_context(tmp_path, monkeypatch, *filenames):
+    from anteroom.database import SessionLocal
+
+    jpeg = _jpeg_bytes()
+    for filename in filenames:
+        (tmp_path / filename).write_bytes(jpeg)
+
+    class FakePhotos:
+        def read(self, key: str) -> bytes:
+            return (tmp_path / key).read_bytes()
+
+        def local_path(self, key: str):
+            path = tmp_path / key
+            if not path.exists():
+                raise FileNotFoundError(key)
+            return path
+
+        def edited_key(self, source: str) -> str:
+            return f"edited-{source}"
+
+        def put(self, key: str, data: bytes) -> None:
+            (tmp_path / key).write_bytes(data)
+
+        def delete(self, key: str) -> None:
+            (tmp_path / key).unlink(missing_ok=True)
+
+    ctx = service_context.ServiceContext(
+        seller_id=SELLER_A,
+        session_factory=SessionLocal,
+        settings=SimpleNamespace(),
+        secrets=SimpleNamespace(),
+        photos=FakePhotos(),
+        seller_email="seller@example.com",
+    )
+
+    monkeypatch.setattr(photoroom, "available", lambda: True)
+    png_buf = BytesIO()
+    Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(png_buf, "PNG")
+    return ctx, png_buf.getvalue()
+
+
 def test_photo_studio_meters_and_refunds_past_free_threshold_when_limits_off(db, monkeypatch, tmp_path):
     from anteroom.database import SessionLocal
 
@@ -290,42 +331,7 @@ def test_photo_studio_meters_and_refunds_past_free_threshold_when_limits_off(db,
     )
     db.commit()
 
-    jpeg = _jpeg_bytes()
-    (tmp_path / "p1.jpg").write_bytes(jpeg)
-    (tmp_path / "p2.jpg").write_bytes(jpeg)
-
-    class FakePhotos:
-        def read(self, key: str) -> bytes:
-            return (tmp_path / key).read_bytes()
-
-        def local_path(self, key: str):
-            path = tmp_path / key
-            if not path.exists():
-                raise FileNotFoundError(key)
-            return path
-
-        def edited_key(self, source: str) -> str:
-            return f"edited-{source}"
-
-        def put(self, key: str, data: bytes) -> None:
-            (tmp_path / key).write_bytes(data)
-
-        def delete(self, key: str) -> None:
-            (tmp_path / key).unlink(missing_ok=True)
-
-    ctx = service_context.ServiceContext(
-        seller_id=SELLER_A,
-        session_factory=SessionLocal,
-        settings=SimpleNamespace(),
-        secrets=SimpleNamespace(),
-        photos=FakePhotos(),
-        seller_email="seller@example.com",
-    )
-
-    monkeypatch.setattr(photoroom, "available", lambda: True)
-    png_buf = BytesIO()
-    Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(png_buf, "PNG")
-    png_bytes = png_buf.getvalue()
+    ctx, png_bytes = _studio_context(tmp_path, monkeypatch, "p1.jpg", "p2.jpg")
 
     async def run_db(fn, *args):
         with SessionLocal() as session:
@@ -391,43 +397,7 @@ def test_photo_studio_charges_cutouts_and_refunds_on_failure_when_enabled(db, mo
     db.add_all([conv, p1, p2])
     db.commit()
 
-    jpeg = _jpeg_bytes()
-    (tmp_path / "p1.jpg").write_bytes(jpeg)
-    (tmp_path / "p2.jpg").write_bytes(jpeg)
-
-    class FakePhotos:
-        def read(self, key: str) -> bytes:
-            return (tmp_path / key).read_bytes()
-
-        def local_path(self, key: str):
-            path = tmp_path / key
-            if not path.exists():
-                raise FileNotFoundError(key)
-            return path
-
-        def edited_key(self, source: str) -> str:
-            return f"edited-{source}"
-
-        def put(self, key: str, data: bytes) -> None:
-            (tmp_path / key).write_bytes(data)
-
-        def delete(self, key: str) -> None:
-            (tmp_path / key).unlink(missing_ok=True)
-
-    ctx = service_context.ServiceContext(
-        seller_id=SELLER_A,
-        session_factory=SessionLocal,
-        settings=SimpleNamespace(),
-        secrets=SimpleNamespace(),
-        photos=FakePhotos(),
-        seller_email="seller@example.com",
-    )
-
-    monkeypatch.setattr(photoroom, "available", lambda: True)
-
-    png_buf = BytesIO()
-    Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(png_buf, "PNG")
-    png_bytes = png_buf.getvalue()
+    ctx, png_bytes = _studio_context(tmp_path, monkeypatch, "p1.jpg", "p2.jpg")
 
     async def run_db(fn, *args):
         with SessionLocal() as session:
@@ -913,40 +883,7 @@ def test_photo_studio_http_route_meters_past_threshold_while_limits_off(db, monk
         )
     )
     db.commit()
-    (tmp_path / "http-p1.jpg").write_bytes(_jpeg_bytes())
-
-    class FakePhotos:
-        def read(self, key: str) -> bytes:
-            return (tmp_path / key).read_bytes()
-
-        def local_path(self, key: str):
-            path = tmp_path / key
-            if not path.exists():
-                raise FileNotFoundError(key)
-            return path
-
-        def edited_key(self, source: str) -> str:
-            return f"edited-{source}"
-
-        def put(self, key: str, data: bytes) -> None:
-            (tmp_path / key).write_bytes(data)
-
-        def delete(self, key: str) -> None:
-            (tmp_path / key).unlink(missing_ok=True)
-
-    ctx = service_context.ServiceContext(
-        seller_id=SELLER_A,
-        session_factory=SessionLocal,
-        settings=SimpleNamespace(),
-        secrets=SimpleNamespace(),
-        photos=FakePhotos(),
-        seller_email="seller@example.com",
-    )
-
-    monkeypatch.setattr(photoroom, "available", lambda: True)
-    png_buf = BytesIO()
-    Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(png_buf, "PNG")
-    png_bytes = png_buf.getvalue()
+    ctx, png_bytes = _studio_context(tmp_path, monkeypatch, "http-p1.jpg")
 
     async def fake_edit(_data, _options):
         return png_bytes

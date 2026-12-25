@@ -328,11 +328,11 @@ def editor_form(listing: dict, market: str, *, values: dict | None = None) -> di
         name = path.rsplit(".", 1)[-1]
         if value is None and path.startswith(f"{market}_specifics.") and name in {"title", "description", "brand"}:
             value = _followed_text(values, market, name)
-        if value in (None, "", [], {}) and not is_locked(listing, path):
+        if _row_is_empty(row, value) and not is_locked(listing, path):
             value = _first_answer(_row_values(values, market, path, definitions))
-            if value in (None, "", [], {}):
+            if _row_is_empty(row, value):
                 value = shared_answer(values, row, market, path)
-            if value in (None, "", [], {}):
+            if _row_is_empty(row, value):
                 value = settings_answer(values, path)
         row["value"] = copy.deepcopy(value) if value is not None else ""
         rows.append(row)
@@ -410,8 +410,6 @@ def value_error(row: dict, value) -> str | None:
         if all(isinstance(item, dict) for item in value) and not inventory_has_size(value):
             return "Required field is empty." if row.get("required") else None
     if row.get("input_type") == "inventory" and "inventory_groups" in row:
-        if not isinstance(value, list):
-            return "Use a list of sizes and quantities."
         groups = {str(group["id"]): group for group in row.get("inventory_groups") or []}
         seen = set()
         for item in value:
@@ -855,19 +853,19 @@ def gaps(listing: dict, market: str) -> list[dict]:
         name = path.rsplit(".", 1)[-1]
         if value is None and name in {"title", "description", "brand"}:
             value = _followed_text(listing, market, name)
-        if value in (None, "", [], {}) and not is_locked(listing, path):
+        if _row_is_empty(row, value) and not is_locked(listing, path):
             value = _first_answer(_row_values(listing, market, path, rows))
-        if value in (None, "", [], {}) and not is_locked(listing, path):
+        if _row_is_empty(row, value) and not is_locked(listing, path):
             value = shared_answer(listing, row, market, path)
-        if value in (None, "", [], {}) and not is_locked(listing, path):
+        if _row_is_empty(row, value) and not is_locked(listing, path):
             value = settings_answer(listing, path)
-        if value in (None, "", [], {}) and not is_locked(listing, path) and market == "mercari":
+        if _row_is_empty(row, value) and not is_locked(listing, path) and market == "mercari":
             note, blocking, value = _mercari_label(listing, row, path, value)
             if note:
                 found.append(gap(path, note, blocking=blocking, label=row.get("label")))
             if note and blocking:
                 continue
-        if account_resolved(row) and value in (None, "", [], {}):
+        if account_resolved(row) and _row_is_empty(row, value):
             # List picks this from the seller's account, so the row is not
             # empty in any way that stops the listing.
             found.append(gap(path, f"{row.get('label') or path}: Uses the account's own choice.", blocking=False))
@@ -897,8 +895,8 @@ def account_resolved(row: dict) -> bool:
 
 
 def _row_is_empty(row: dict, value: Any) -> bool:
-    if row.get("input_type") == "inventory":
-        return not inventory_has_size(value)
+    if row.get("input_type") == "inventory" and isinstance(value, list):
+        return all(isinstance(item, dict) for item in value) and not inventory_has_size(value)
     return value in (None, "", [], {})
 
 
@@ -990,7 +988,7 @@ def resolve_form_row(
     error = value_error(applicable_row(row, listing, fields), value)
     blocking = bool(error and not account_resolved(row))
     filled_by_list = bool(row_empty and not _row_is_empty(row, value) and not blocking)
-    missing_required = bool(effective_required and row_empty and (_row_is_empty(row, value) or blocking))
+    missing_required = bool(effective_required and (_row_is_empty(row, value) or blocking))
     return {
         "required": effective_required,
         "effective_value": value if not _row_is_empty(row, value) else None,
@@ -1179,7 +1177,7 @@ def shared_answer(listing: dict, row: dict, market: str, path: str) -> Any:
             from anteroom.services.poshmark_form import general_condition
 
             return general_condition(listing) or None
-        if path == "poshmark_specifics.inventoryRows" and "inventoryRows" not in specifics:
+        if path == "poshmark_specifics.inventoryRows" and _row_is_empty(row, specifics.get("inventoryRows")):
             groups = row.get("inventory_groups")
             if groups:
                 from anteroom.services.poshmark_form import initial_inventory

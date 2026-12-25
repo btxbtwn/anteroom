@@ -72,7 +72,7 @@ def duplicate(source, **changes):
     return source.client.post("/api/conversations/source/copy", json=body)
 
 
-def test_photos_are_independent_and_keep_their_order(source, monkeypatch):
+def test_photos_are_independent_and_keep_their_order(source):
     response = duplicate(source)
     assert response.status_code == 200, response.text
     key = response.json()["id"]
@@ -233,7 +233,7 @@ def test_bulk_edit_quantity_on_draft_without_native_forms_lists_only_quantity(so
     _quantity_bulk_edit(source, key, expect_specifics=specific)
 
 
-def test_removed_copy_is_not_recreated_by_replaying_its_request(source, monkeypatch):
+def test_removed_copy_is_not_recreated_by_replaying_its_request(source):
 
     request_id = uuid4().hex
     basis = preview(source)["expected_basis"]

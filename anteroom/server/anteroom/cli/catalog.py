@@ -172,10 +172,8 @@ def assign_actions(commands: list[dict[str, Any]]) -> None:
     """Fill ``group`` (already set) and ``action`` so every command name is unique."""
     buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for command in commands:
-        base, params = _action_base(command)
-        command["_base"] = base
-        command["_params"] = params
-        buckets.setdefault((command["group"], base), []).append(command)
+        command["_base"], command["_params"], command["_has_static"] = _action_base(command)
+        buckets.setdefault((command["group"], command["_base"]), []).append(command)
 
     for items in buckets.values():
         if len(items) == 1:
@@ -184,7 +182,7 @@ def assign_actions(commands: list[dict[str, Any]]) -> None:
         methods = {item["method"] for item in items}
         if len(methods) == len(items):
             for item in items:
-                if item["_base"] in _VERBS.values() and not _static_tokens(item):
+                if item["_base"] in _VERBS.values() and not item["_has_static"]:
                     item["action"] = item["_base"]
                 else:
                     item["action"] = f"{item['_base']}-{_VERBS.get(item['method'], item['method'].lower())}"
@@ -201,6 +199,7 @@ def assign_actions(commands: list[dict[str, Any]]) -> None:
     for command in commands:
         command.pop("_base", None)
         command.pop("_params", None)
+        command.pop("_has_static", None)
         command["name"] = f"{command['group']} {command['action']}"
 
 
@@ -434,13 +433,12 @@ def _resolve(schema: Any, root: dict[str, Any], seen: set[str] | None = None) ->
         ref = schema["$ref"]
         if ref in seen:
             return {"type": "object", "description": ref}
-        seen.add(ref)
         node: Any = root
         for part in ref.lstrip("#/").split("/"):
             if not isinstance(node, dict) or part not in node:
                 return {"type": "object"}
             node = node[part]
-        resolved = _resolve(node, root, seen)
+        resolved = _resolve(node, root, seen | {ref})
         extra = {key: value for key, value in schema.items() if key != "$ref"}
         if extra:
             return {**resolved, **extra}
@@ -524,7 +522,7 @@ def _streams(endpoint: Any) -> bool:
     return any(marker in source for marker in markers)
 
 
-def _action_base(command: dict[str, Any]) -> tuple[str, list[str]]:
+def _action_base(command: dict[str, Any]) -> tuple[str, list[str], bool]:
     parts = [part for part in command["path"].strip("/").split("/") if part]
     if parts and parts[0] == "api":
         parts = parts[1:]
@@ -535,20 +533,8 @@ def _action_base(command: dict[str, Any]) -> tuple[str, list[str]]:
     params = [_param_label(part) for part in parts if _is_param(part)]
     ends_param = bool(parts) and _is_param(parts[-1])
     if static:
-        return "-".join(static), params
-    return _empty_action(command, ends_param), params
-
-
-def _static_tokens(command: dict[str, Any]) -> list[str]:
-    base, _params = _action_base(command)
-    if base in {"list", "get", "create", "replace", "update", "delete", "ws"}:
-        parts = [part for part in command["path"].strip("/").split("/") if part and not _is_param(part)]
-        if parts and parts[0] == "api":
-            parts = parts[1:]
-        if parts and parts[0].replace("_", "-") == command["group"]:
-            parts = parts[1:]
-        return [part for part in parts if part.replace("_", "-") != command["group"]]
-    return [base]
+        return "-".join(static), params, True
+    return _empty_action(command, ends_param), params, False
 
 
 def _empty_action(command: dict[str, Any], ends_param: bool) -> str:

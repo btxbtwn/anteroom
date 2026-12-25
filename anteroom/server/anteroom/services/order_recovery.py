@@ -278,8 +278,6 @@ def _save_page(
 
 
 def _ebay_line_alias(line_id: str, listing_id: str | None) -> str | None:
-    import re
-
     if not listing_id or not re.fullmatch(r"[0-9]{9,15}", listing_id):
         return None
     prefix = listing_id + "-"

@@ -13,8 +13,7 @@ import {
   DEFAULT_LISTING_FILTERS,
   activeFilterChips,
   emptyTabLabel,
-  labelCounts,
-  labelOptions,
+  labelFacets,
   inStatusTab,
   matchesSearch,
   marketplaceCounts,
@@ -33,7 +32,6 @@ import {
   missingSkuCount,
   staleCounts,
   statusCounts,
-  type ListingFilters as Filters,
 } from "./inventoryFilters";
 import { ArrowLeftIcon, PlusIcon, SearchIcon, Table2Icon, XIcon } from "lucide-react";
 import { cn } from "../lib/utils";
@@ -151,11 +149,10 @@ export function ListingSidebar({
     () => shownListings.map((listing) => listing.id),
     [shownListings],
   );
-  const eligibleIds = listingEligibleIds;
   const sidebarVisible = !hidden && mobileOpen !== false;
   const facetsActive = filtersOpen && sidebarVisible && !settingsMode;
   const selection = useListingSelection({
-    eligibleIds,
+    eligibleIds: listingEligibleIds,
     listingsById,
     bulk,
     active: sidebarVisible && !settingsMode,
@@ -208,11 +205,11 @@ export function ListingSidebar({
   // Label options still cover the whole inventory (so a search does not hide
   // labels), while each option's count follows the current tab/search source.
   const labels = useMemo(
-    () => (facetsActive ? labelOptions(conversations || []) : []),
+    () => (facetsActive ? labelFacets(conversations || []).labels : []),
     [facetsActive, conversations],
   );
   const filterLabelCounts = useMemo(
-    () => (facetsActive ? labelCounts(facetSource) : {}),
+    () => (facetsActive ? labelFacets(facetSource).counts : {}),
     [facetsActive, facetSource],
   );
   const filterNotListedCount = useMemo(() => (facetsActive ? notListedCount(facetSource) : 0), [facetsActive, facetSource]);
@@ -253,10 +250,6 @@ export function ListingSidebar({
   const handleSearchChange = (value: string) => {
     setListingSearch(value);
     onSearch?.();
-  };
-
-  const handleFiltersChange = (next: Filters) => {
-    setSidebarFilters(next);
   };
 
   const activeChips = useMemo(() => activeFilterChips(filters), [filters]);
@@ -438,7 +431,7 @@ export function ListingSidebar({
             atPriceFloorCount={filterAtPriceFloorCount}
             missingSkuCount={filterMissingSkuCount}
             staleCounts={filterStaleCounts}
-            onChange={handleFiltersChange}
+            onChange={setSidebarFilters}
             onOpenChange={setFiltersOpen}
           />
 
@@ -500,7 +493,7 @@ export function ListingSidebar({
       )}
 
       {!settingsMode && (selecting || bulk.running) && (
-        <BulkActionBar bulk={bulk} selection={selection} eligibleIds={eligibleIds} editPhotos={onEditPhotos && ((ids) => {
+        <BulkActionBar bulk={bulk} selection={selection} eligibleIds={listingEligibleIds} editPhotos={onEditPhotos && ((ids) => {
           onEditPhotos(ids.flatMap((id) => listingsById.get(id) ?? []));
           exitSelecting();
         })} />

@@ -80,6 +80,26 @@ struct EbayRemoteList: View {
     /// The first page as it loads, for totals drawn above the list.
     var onFirstPage: ((EbayPage) -> Void)? = nil
 
+    private struct Query: Hashable {
+        let section: String
+        let params: [String: String]
+    }
+
+    var body: some View {
+        EbayPages(api: api, section: section, params: params, link: link, onFirstPage: onFirstPage)
+            .id(Query(section: section, params: params))
+    }
+}
+
+/// A different query starts with fresh pagination, loading and error state.
+private struct EbayPages: View {
+    let api: AnteroomAPI
+    let section: String
+    let params: [String: String]
+    let link: ((EbayRow) -> EbayDestination?)?
+    let onFirstPage: ((EbayPage) -> Void)?
+
+    @State private var refresh = 0
     @State private var offset = 0
     @State private var page: EbayPage?
     @State private var loading = false
@@ -110,7 +130,7 @@ struct EbayRemoteList: View {
                 Text(page.map { EbayWorkspaceFormat.count(total: $0.total, shown: $0.rows.count) } ?? (loading ? "Loading…" : ""))
                     .font(.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
+                Button("Refresh", systemImage: "arrow.clockwise") { refresh += 1 }
                     .font(.footnote)
                     .disabled(loading)
                     .accessibilityLabel("Refresh \(sectionLabel)")
@@ -159,9 +179,7 @@ struct EbayRemoteList: View {
                 Color.clear.frame(height: 0).accessibilityLabel("Loading \(sectionLabel)")
             }
         }
-        .task(id: "\(section)|\(params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "&"))|\(offset)") {
-            await load()
-        }
+        .task(id: [offset, refresh]) { await load() }
     }
 
     private func load() async {
@@ -169,10 +187,11 @@ struct EbayRemoteList: View {
         defer { loading = false }
         do {
             let next = try await api.ebayRead(section, params: params, offset: offset)
+            try Task.checkCancellation()
             page = next
             error = nil
             if offset == 0 { onFirstPage?(next) }
-        } catch is CancellationError {
+        } catch let failure where failure.isCancellation {
         } catch {
             self.error = error.localizedDescription
         }

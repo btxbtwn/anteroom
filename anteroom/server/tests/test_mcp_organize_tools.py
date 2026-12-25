@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_mcp_http import _call_tool, _rpc
+from test_mcp_http import _call_tool, _tool_names
 from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
@@ -28,8 +28,7 @@ from anteroom.models.similar_item import SimilarItemReview
 from anteroom.services.vendoo_import import parse_notes
 
 
-@pytest.fixture(autouse=True)
-def _clean_tables():
+def _clear_tables():
     with SessionLocal() as db:
         for model in (
             McpAccessToken, SimilarItemReview, AttentionDismissal, BackgroundTask, ListingCorrection,
@@ -38,7 +37,13 @@ def _clean_tables():
         ):
             db.query(model).delete()
         db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _clean_tables():
+    _clear_tables()
     yield
+    _clear_tables()
 
 
 SENT = {
@@ -93,10 +98,6 @@ def _token(client: TestClient, permissions: dict, extra_headers: dict | None = N
                           json={"name": "Organizer", "permissions": permissions})
     assert created.status_code == 201, created.text
     return {"Authorization": f"Bearer {created.json()['token']}"}
-
-
-def _tool_names(client: TestClient, extra_headers: dict) -> set[str]:
-    return {tool["name"] for tool in _rpc(client, "tools/list", extra_headers=extra_headers).json()["result"]["tools"]}
 
 
 def test_tools_need_the_right_permission():

@@ -421,19 +421,22 @@ class CollectOutcomesCostTest(unittest.TestCase):
             _again, queries = self._count_selects(lambda: collect_outcomes(bob))
         self.assertGreater(queries, 0)
 
-    def test_hosted_seller_fingerprint_uses_the_change_feed(self):
-        from unittest.mock import MagicMock, patch
+    @staticmethod
+    def _seller_session(*, clean):
+        from unittest.mock import MagicMock
 
         from anteroom.services.hosted_database import SellerDatabaseSession
-
-        class Clean:
-            def scalar(self):
-                return True
 
         db = MagicMock(spec=SellerDatabaseSession)
         db.user_id = "alice"
         db.autoflush = False
-        db.execute = MagicMock(return_value=Clean())
+        db.execute.return_value.scalar.return_value = clean
+        return db
+
+    def test_hosted_seller_fingerprint_uses_the_change_feed(self):
+        from unittest.mock import patch
+
+        db = self._seller_session(clean=True)
         changes = (("listings", "2026-12-01T00:00:00"),)
         with patch("anteroom.services.hosted_read_snapshots.seller_changes", return_value=(changes, ())) as feed:
             fingerprint = sell_through._evidence_fingerprint(db)
@@ -443,18 +446,9 @@ class CollectOutcomesCostTest(unittest.TestCase):
         assert "seller_changes" not in str(db.execute.call_args_list)
 
     def test_hosted_uncommitted_changes_bypass_the_outcome_cache(self):
-        from unittest.mock import MagicMock, patch
+        from unittest.mock import patch
 
-        from anteroom.services.hosted_database import SellerDatabaseSession
-
-        class Dirty:
-            def scalar(self):
-                return False
-
-        db = MagicMock(spec=SellerDatabaseSession)
-        db.user_id = "alice"
-        db.autoflush = False
-        db.execute = MagicMock(return_value=Dirty())
+        db = self._seller_session(clean=False)
         assert sell_through._evidence_fingerprint(db) is None
 
         sell_through._outcome_cache.clear()

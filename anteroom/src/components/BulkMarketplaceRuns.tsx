@@ -1,10 +1,9 @@
 import { dismissBulkMarketplaceRun, stopBulkMarketplaceRun, useBulkMarketplaceRuns } from "../bulkMarketplaceRuns";
-import { outcomeText } from "../bulkMarketplace";
+import { BULK_ACTION_PAST_TENSE, outcomeText } from "../bulkMarketplace";
 import { marketplaceName } from "./marketplaceNames";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 
-const DONE: Record<string, string> = { list: "Listed", delist: "Delisted", relist: "Relisted", update: "Updated", not_listed: "Marked not listed" };
 const ACTIVE: Record<string, string> = { list: "Listing", delist: "Delisting", relist: "Relisting", update: "Updating", not_listed: "Marking not listed" };
 const VERB: Record<string, string> = { list: "List", delist: "Delist", relist: "Relist", update: "Update", not_listed: "Mark as not listed" };
 
@@ -45,7 +44,7 @@ export function BulkMarketplaceRuns() {
               <p className="font-medium text-xs">{task.title}</p>
               {active ? <p className="text-xs">{ACTIVE[task.request.action]} on {names(task.request.marketplaces)}…</p>
                 : task.state === "done" ? <>
-                  <p className="text-xs">{DONE[task.request.action]} on {names(task.request.marketplaces)}</p>
+                  <p className="text-xs">{BULK_ACTION_PAST_TENSE[task.request.action]} on {names(task.request.marketplaces)}</p>
                   {(task.outcomes || []).map((outcome) => <p key={outcome.marketplace} className="text-muted-foreground text-xs">{outcomeText(outcome, task.request.action)}</p>)}
                 </> : task.state === "pending" ? <p className="text-muted-foreground text-xs">Not started</p>
                 : <>

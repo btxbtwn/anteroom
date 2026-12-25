@@ -1,13 +1,6 @@
 /** T3 Code-style settings categories for Anteroom. */
 import type { ImportMarketplace } from "../api/inventoryImport";
 
-export type SettingsSectionId = "general" | "usage" | "listings" | "assistant" | "providers" | "connections" | "notifications" | "agents" | "data" | "logs" | "experimental" | "help";
-
-export type SettingsNavItem = {
-  id: SettingsSectionId;
-  label: string;
-};
-
 export type SettingsSearchItem = {
   id: string;
   title: string;
@@ -20,7 +13,7 @@ export type SettingsSearchItem = {
 };
 
 /** Sidebar order follows T3 Code: General first, then what the seller changes most. */
-export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
+export const SETTINGS_NAV_ITEMS = [
   { id: "general", label: "General" },
   { id: "usage", label: "Usage" },
   { id: "listings", label: "Listings" },
@@ -33,22 +26,13 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   { id: "logs", label: "Logs" },
   { id: "experimental", label: "Experimental" },
   { id: "help", label: "Help" },
-];
+] as const;
 
-export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsSectionId, string>> = {
-  general: "General",
-  usage: "Usage",
-  listings: "Listings",
-  assistant: "Assistant",
-  providers: "Providers",
-  connections: "Connections",
-  notifications: "Notifications",
-  agents: "Agents",
-  data: "Data",
-  logs: "Logs",
-  experimental: "Experimental",
-  help: "Help",
-};
+export type SettingsSectionId = typeof SETTINGS_NAV_ITEMS[number]["id"];
+
+export const SETTINGS_SECTION_LABELS = Object.fromEntries(
+  SETTINGS_NAV_ITEMS.map(({ id, label }) => [id, label]),
+) as Readonly<Record<SettingsSectionId, string>>;
 
 export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = "general";
 
@@ -92,7 +76,7 @@ export function settingsSearchItemsFor(hosted: boolean, managedAI = false, chrom
       item.section === "help" ||
       (!managedAI && item.section === "providers" && !["chatgpt", "claude", "cursor", "brave"].includes(item.id)) ||
       (item.section === "connections" && (Boolean(item.importMarketplace)
-        || ["accounts", "direct-ebay", "ebay-inventory-location", "direct-etsy", "chrome", "after-sale", "recover-orders"].includes(item.id))),
+        || ["accounts", "direct-ebay", "direct-etsy", "chrome", "after-sale", "recover-orders"].includes(item.id))),
   );
 }
 

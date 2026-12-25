@@ -197,25 +197,22 @@ jobs:
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           case "$GITHUB_EVENT_NAME" in
-            pull_request) range="$(git merge-base HEAD^1 HEAD^2)..HEAD^2" ;;
+            pull_request)
+              base="$(git merge-base HEAD^1 HEAD^2)"
+              range="$base..HEAD^2"
+              ;;
             merge_group)
-              if [ -n "$MERGE_GROUP_BASE" ] && git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
-                range="$MERGE_GROUP_BASE..HEAD"
-              else
-                range="HEAD^!"
-              fi
+              git cat-file -e "${MERGE_GROUP_BASE:?Missing merge group base}^{commit}"
+              range="$MERGE_GROUP_BASE..HEAD"
               ;;
             push)
-              if [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-                range="$BEFORE..$AFTER"
-              else
-                range="$AFTER^!"
-              fi
+              git cat-file -e "${BEFORE:?Missing push base}^{commit}"
+              range="$BEFORE..${AFTER:?Missing push head}"
               ;;
             *) echo "No pushed commits to scan for $GITHUB_EVENT_NAME."; exit 0 ;;
           esac
           echo "Scanning $range"
-          "$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --redact --verbose
+          "$RUNNER_TEMP/gitleaks" git . --log-opts="-m $range" --redact --verbose
       - name: Run repo checks and working tree scan in parallel
         timeout-minutes: 5
         run: |
@@ -243,6 +240,7 @@ jobs:
           start "merge-handoff" python3 .github/scripts/test-merge-handoff.py
           start "outcome-tracker" python3 .github/scripts/test_outcome_tracker.py
           start "ci-performance" python3 .github/scripts/test_ci_performance.py
+          start "workflow-guards" python3 .github/scripts/test_workflow_guards.py
           start "deploy-blocker-report" python3 .github/scripts/test_deploy_blocker_report.py
           start "review-eval" python3 scripts/test_review_eval.py
           start "eval-hillclimb" python3 scripts/test_eval_hillclimb.py
@@ -696,7 +694,9 @@ jobs:
           pairs=("basedpyright:$pid_types" "lint-imports:$pid_layers" "dead-code:$pid_dead" "design:$pid_design" "ruff:$pid_ruff" "ruff-format:$pid_ruff_format")
           if [ "$RUN_SOURCE_CONTRACTS" = "true" ]; then
             (
-              mapfile -t contract_tests < <(.venv/bin/python ../.github/scripts/source-contract-tests.py)
+              selection=$(.venv/bin/python ../.github/scripts/source-contract-tests.py) || exit $?
+              [ -n "$selection" ] || { echo "No source contract tests selected"; exit 1; }
+              mapfile -t contract_tests <<< "$selection"
               ANTEROOM_DATA_DIR="${{ runner.temp }}/anteroom-contract-data" .venv/bin/python -m pytest -q "${contract_tests[@]}"
             ) >"$RUNNER_TEMP/code-health-logs/source-contracts.log" 2>&1 &
             pairs+=("source-contracts:$!")
@@ -924,7 +924,6 @@ jobs:
           VERIFICATION_INVENTORY_PATH: ${{ runner.temp }}/inventory-postgres-${{ matrix.group }}.json
           ANTEROOM_DATA_DIR: ${{ runner.temp }}/anteroom-data
           ANTEROOM_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-          PYTHONPATH: ${{ github.workspace }}/.github/scripts
           PG_INVENTORY_PATH: ${{ runner.temp }}/pg-observations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}/inventory.json
           PG_DURATIONS_PATH: ${{ runner.temp }}/pg-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json
 
@@ -996,7 +995,7 @@ jobs:
           python -m json.tool anteroom-extension/sample-listing.json >/dev/null
       - name: Syntax-check JavaScript
         run: |
-          git ls-files 'anteroom-extension/*.js' 'anteroom-extension/background/*.js' 'anteroom-extension/content-scripts/*.js' \
+          git ls-files 'anteroom-extension/*.js' \
             | while IFS= read -r file; do
                 node --check "$file"
               done

@@ -21,6 +21,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic
 from typing import Any
+from zoneinfo import ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -665,10 +666,6 @@ def _handle_single(
             db.rollback()
             _audit("allowed", "timeout")
             raise
-        except KeyError:
-            db.rollback()
-            _audit("denied", "tool_error")
-            return _rpc_error(msg_id, -32602, f"Unknown tool: {name}"), None
         except (McpToolError, ValueError, RevisionConflict) as exc:
             db.rollback()
             _audit("allowed", "tool_error")
@@ -959,8 +956,20 @@ def _photo_placeholder(photo_id: str, key: str, max_side: int) -> dict[str, Any]
             _PHOTO_PLACEHOLDER: {"id": photo_id, "key": key, "max_side": max_side}}
 
 
-def pending_photos(body: Any) -> list[tuple[list[Any], int]]:
-    """Where a response still holds photo placeholders, as (content list, index) pairs."""
+def pending_results(body: Any, marker: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return each tool result and the payload needed to finish it."""
+    found = []
+    for response in body if isinstance(body, list) else [body]:
+        result = response.get("result") if isinstance(response, dict) else None
+        if isinstance(result, dict):
+            for item in result.get("content", []):
+                if isinstance(item, dict) and marker in item:
+                    found.append((result, item[marker]))
+    return found
+
+
+def pending_positions(body: Any, marker: str) -> list[tuple[list[Any], int]]:
+    """Return mutable content positions for in-place replacement."""
     responses = body if isinstance(body, list) else [body]
     found = []
     for response in responses:
@@ -969,9 +978,14 @@ def pending_photos(body: Any) -> list[tuple[list[Any], int]]:
         if isinstance(content, list):
             found.extend(
                 (content, index) for index, item in enumerate(content)
-                if isinstance(item, dict) and _PHOTO_PLACEHOLDER in item
+                if isinstance(item, dict) and marker in item
             )
     return found
+
+
+def pending_photos(body: Any) -> list[tuple[list[Any], int]]:
+    """Where a response still holds photo placeholders, as (content list, index) pairs."""
+    return pending_positions(body, _PHOTO_PLACEHOLDER)
 
 
 _PHOTO_FETCH_CONCURRENCY = 6
@@ -1091,9 +1105,9 @@ def _tool_get_offer_activity(db: Session, args: dict[str, Any], **_kw: Any) -> d
     limit = _bounded_int(args.get("limit"), default=25, minimum=1, maximum=100)
     try:
         summary = offer_analytics(db, start=start, end=end, timezone=tz)
-        log = offer_log(db, limit=limit)
-    except Exception as exc:
-        raise McpToolError(f"Could not read offer activity: {exc}") from exc
+    except ZoneInfoNotFoundError as exc:
+        raise McpToolError("Choose a valid IANA time zone.") from exc
+    log = offer_log(db, limit=limit)
     return {
         "summary": summary,
         "recent_offers": log,

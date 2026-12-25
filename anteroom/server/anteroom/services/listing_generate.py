@@ -11,7 +11,6 @@ from contextvars import ContextVar
 from typing import Any
 
 from anteroom.services import listing_persistence
-from anteroom.models.registry import FieldRegistry  # noqa: F401
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services.registry import RegistryService
 from anteroom.services.rn_lookup import apply_rn_brand
@@ -1355,18 +1354,19 @@ def dedupe_title_words(title: str, brand: str = "") -> str:
     if brand_tokens and len(tokens) >= len(brand_tokens):
         if [t.casefold() for t in tokens[: len(brand_tokens)]] == [t.casefold() for t in brand_tokens]:
             protected = len(brand_tokens)
+
+    def _norm(word: str) -> str:
+        return re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", word.casefold())
+
     kept = list(tokens[:protected])
     for token in tokens[protected:]:
-        norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", token.casefold())
-        prev_norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", kept[-1].casefold()) if len(kept) > protected else ""
+        norm = _norm(token)
+        prev_norm = _norm(kept[-1]) if len(kept) > protected else ""
         if norm and norm == prev_norm:
             continue
         kept.append(token)
     # Collapse a repeated adjacent multi-word size ("16 1/2-34 16 1/2-34")
     # that single-token deduplication cannot see.
-    def _norm(word: str) -> str:
-        return re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", word.casefold())
-
     def _size_like(words: list[str]) -> bool:
         joined = " ".join(_norm(word) for word in words)
         return any(char.isdigit() for char in joined) or joined in {"one size", "one-size", "os", "one size fits all"}
@@ -1386,10 +1386,10 @@ def dedupe_title_words(title: str, brand: str = "") -> str:
             index += 1
     # Drop trailing repeated style/keyword words (e.g. "... Western ... Western").
     while len(kept) > protected + 1:
-        last_norm = re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", kept[-1].casefold())
+        last_norm = _norm(kept[-1])
         if len(last_norm) < 3 or not last_norm.isalpha():
             break
-        earlier = {re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", t.casefold()) for t in kept[protected:-1]}
+        earlier = {_norm(t) for t in kept[protected:-1]}
         if last_norm in earlier:
             kept.pop()
         else:
@@ -1535,6 +1535,7 @@ async def fill_validation_gaps(provider, listing: dict, *, analysis: str = "", n
     """One model pass to clear remaining Send validation errors."""
     if provider is None or not isinstance(listing, dict):
         return None
+
     import copy
 
     from anteroom.services.listing_patch import apply_json_patch, extract_json_patch
@@ -1761,8 +1762,7 @@ def _apply_measured_generation_size(listing: dict, seed: dict, size: str, source
     from anteroom.services.poshmark_form import initial_inventory
     from anteroom.services.seller_overrides import fold_key, propagated_size
 
-    listing["size"] = size
-    size = sanitize_size_value(listing["size"])
+    size = sanitize_size_value(size)
     listing["size"] = size
     listing["_generation_size"] = {"value": size, "source": source}
     sync_title_size(listing, previous_size=previous_size, use_size_slot=True)
@@ -2156,16 +2156,13 @@ def persist_generated_listing(
     if not any(is_locked(seed, key) for key in ("weight_lb", "weight_oz")):
         _weight_from_mercari_package(listing)
     apply_send_readiness_fixes(listing)
-    if revisions:
-        selected = revisions[0].listing_json
-        if selected.get("marketplace_categories"):
-            listing["category_path"] = selected["category_path"]
-            listing["marketplace_categories"] = dict(selected["marketplace_categories"])
+    if seed.get("marketplace_categories"):
+        listing["category_path"] = seed["category_path"]
+        listing["marketplace_categories"] = dict(seed["marketplace_categories"])
     # Regenerate carries the seller's SKU, package size, confirmed price,
     # measurements and flaws into notes; keep them on the new listing even if
     # the model invents others. Every SKU is the seller's alone: none is made up.
-    trusted_skus = copy.deepcopy(revisions[0].listing_json) if revisions and isinstance(
-        revisions[0].listing_json, dict) else {}
+    trusted_skus = copy.deepcopy(seed)
     conv = repo.get(conv_id)
     measured_size = size_source = ""
     if conv:
@@ -2188,10 +2185,8 @@ def persist_generated_listing(
         # size slots that followed the model's size follow the seller's instead.
         # A Size the seller set in the editor (locked) wins over the tag everywhere,
         # not only on General after restore_locked.
-        from anteroom.services.seller_overrides import is_locked as _is_locked
-
         size = seller_size(seller)
-        if size and _is_locked(seed, "size"):
+        if size and is_locked(seed, "size"):
             size = ""
         model_size = None if listing.get("size") is None else str(listing.get("size"))
         if size and size != (model_size or "").strip():
@@ -2206,20 +2201,19 @@ def persist_generated_listing(
         package = str(seller.get("packageDimensions") or "").strip()
         if package:
             listing["package_dimensions_in"] = package
-        from anteroom.services.seller_overrides import materialize_prices
+        from anteroom.services.seller_overrides import sync_unlocked_prices
 
-        previous_listing = revisions[0].listing_json if revisions and isinstance(revisions[0].listing_json, dict) else {}
-        if previous_listing.get("seller_fields"):
-            listing["seller_fields"] = list(previous_listing["seller_fields"])
+        if seed.get("seller_fields"):
+            listing["seller_fields"] = list(seed["seller_fields"])
         from anteroom.services.marketplace_media import keep_media
 
-        keep_media(previous_listing, listing)
+        keep_media(seed, listing)
         asking = _asking_price(seller)
         if asking and not is_locked(listing, "price"):
             listing["price"] = asking
-        elif is_locked(listing, "price") and previous_listing.get("price") is not None:
-            listing["price"] = previous_listing.get("price")
-        materialize_prices(listing)
+        elif is_locked(listing, "price") and seed.get("price") is not None:
+            listing["price"] = seed.get("price")
+        sync_unlocked_prices(listing)
         specifics = listing.get("poshmark_specifics")
         if not isinstance(specifics, dict):
             specifics = {}
@@ -2288,10 +2282,10 @@ def persist_generated_listing(
     # native blocks are restored late, so correct Chest Size against the final copy.
     preserving_locks(listing, normalize_ebay_chest_size)
     if revisions:
-        from anteroom.services.seller_overrides import capture_locked, restore_locked, materialize_prices
+        from anteroom.services.seller_overrides import capture_locked, restore_locked, sync_unlocked_prices
 
         restore_locked(listing, capture_locked(seed))
-        materialize_prices(listing)
+        sync_unlocked_prices(listing)
     from anteroom.services.generation_defaults import apply_generation_defaults
 
     apply_generation_defaults(listing, shipping_preset=shipping_preset)
@@ -2304,13 +2298,7 @@ def persist_generated_listing(
     listing = revision.listing_json
 
     if announce:
-        repo.add_message(
-            conv_id,
-            "system",
-            _ready_note(repaired=repaired, finalized=False, blockers=_validation_blockers(listing)),
-            provider="system",
-            model="",
-        )
+        _ready_message(db, conv_id, repaired=repaired, finalized=False, listing=listing)
     return listing
 
 

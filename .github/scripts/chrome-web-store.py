@@ -57,6 +57,10 @@ class StoreError(RuntimeError):
     pass
 
 
+class CIUnavailable(StoreError):
+    """The request succeeded but the exact commit has no passing CI run."""
+
+
 def _is_packaged(relative: str) -> bool:
     return not any(part in SKIP or part.startswith(".") for part in relative.split("/"))
 
@@ -71,9 +75,9 @@ def tracked_files(root: Path = ROOT) -> list[str]:
 
 def extension_changed(sha: str, root: Path = ROOT) -> bool:
     """Whether ``sha`` changed any packaged file under anteroom-extension/ compared to its first parent."""
-    parent = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{sha}^1"], cwd=root,
-                            capture_output=True, text=True)
-    if parent.returncode != 0:
+    parents = subprocess.run(["git", "rev-list", "--parents", "-n", "1", sha], cwd=root,
+                             check=True, capture_output=True, text=True).stdout.split()
+    if len(parents) == 1:
         return True
     diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", f"{sha}^1", sha, "--", EXTENSION],
                           cwd=root, check=True, capture_output=True).stdout.decode().split("\0")
@@ -204,13 +208,13 @@ def verify_ci(repo: str, sha: str) -> None:
          "-f", "event=push", "-f", "per_page=100"],
         check=True, capture_output=True, text=True,
     )
-    runs = json.loads(result.stdout).get("workflow_runs", [])
+    runs = json.loads(result.stdout)["workflow_runs"]
     matching = [run for run in runs if run.get("head_sha") == sha
                 and run.get("head_branch") == "main" and run.get("event") == "push"
                 and run.get("path") == ".github/workflows/ci.yml"]
     latest = max(matching, key=lambda run: run["id"], default={})
     if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        raise StoreError(f"No successful completed main push CI for exact commit {sha}.")
+        raise CIUnavailable(f"No successful completed main push CI for exact commit {sha}.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -229,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             if extension_changed(args.sha):
                 return 0
             print(f"No packaged {EXTENSION}/ files changed in {args.sha}; skipping Chrome Web Store submission.")
-            return 1
+            return 3  # Intentional skip, distinct from a failed Git or API call.
         if args.command == "verify-ci":
             verify_ci(args.repo, args.sha)
             return 0
@@ -244,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
             raise StoreError("Set CHROME_WEB_STORE_SERVICE_ACCOUNT and CHROME_WEB_STORE_PUBLISHER_ID.")
         release(args.package, version, token=access_token(key), publisher=publisher)
         return 0
+    except CIUnavailable as error:
+        print(error, file=sys.stderr)
+        return 3
     except StoreError as error:
         print(f"::error::{error}", file=sys.stderr)
         return 1

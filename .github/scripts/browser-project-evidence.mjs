@@ -73,10 +73,10 @@ export function verifySingleVmEvidence(records, expected, dependencyResult) {
     || ["chromium", "webkit"].some((engine) => !/^[0-9]+(?:\.[0-9]+)+$/.test(execution.browsers?.[engine] ?? ""))) {
     throw new Error("Missing or invalid single-VM execution provenance");
   }
-  if (records.some(({ metadata }) => JSON.stringify(metadata?.execution) !== JSON.stringify(execution))) {
+  if (!Array.isArray(records) || records.some(({ metadata }) => JSON.stringify(metadata?.execution) !== JSON.stringify(execution))) {
     throw new Error("Mixed single-VM execution provenance");
   }
-  if (!Array.isArray(records) || records.some(({ metadata }) => metadata?.imageVersion !== records[0]?.metadata?.imageVersion)) {
+  if (records.some(({ metadata }) => metadata?.imageVersion !== records[0]?.metadata?.imageVersion)) {
     throw new Error("Mixed single-VM runner image provenance");
   }
   return verifyProjectEvidence(records, expected, dependencyResult);

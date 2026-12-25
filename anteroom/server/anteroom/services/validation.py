@@ -256,12 +256,6 @@ def ensure_poshmark_style_tags(listing: dict) -> bool:
                 filled.append(tag)
             if len(filled) >= 3:
                 break
-    while len(filled) < 3:
-        for fallback in ("Casual", "Minimalist", "Cotton"):
-            if fallback not in filled:
-                filled.append(fallback)
-            if len(filled) >= 3:
-                break
     posh = dict(raw)
     posh["styleTags"] = filled[:3]
     listing["poshmark_specifics"] = posh
@@ -278,15 +272,10 @@ def ensure_mercari_shipping_label(listing: dict) -> bool:
 KEY_CANONICAL_SKIP = frozenset({"category_specifics", "marketplace_specifics", "marketplaceSpecifics"})
 
 
-def _squash_key(text: str) -> str:
-    from anteroom.services.fill_log import squash_field_key
-
-    return squash_field_key(text)
-
-
 @lru_cache(maxsize=1)
 def _canonical_by_squash() -> dict[str, str]:
     """Known JSON keys indexed by their case/separator-free form."""
+    from anteroom.services.fill_log import squash_field_key
     from anteroom.services.registry import LABEL_TO_JSON_KEY
 
     known: list[str] = [
@@ -297,7 +286,7 @@ def _canonical_by_squash() -> dict[str, str]:
         *ETSY_CATEGORY_OPTIONAL_KEYS,
         *DEPOP_CATEGORY_OPTIONAL_KEYS,
     ]
-    return {_squash_key(key): key for key in known if _squash_key(key)}
+    return {squash_field_key(key): key for key in known if squash_field_key(key)}
 
 
 def _canonicalize_record_keys(record: dict, *, allowed: frozenset[str] | None = None) -> bool:
@@ -306,26 +295,26 @@ def _canonicalize_record_keys(record: dict, *, allowed: frozenset[str] | None = 
     Heals listings where a gap fill wrote `sizetype` instead of `sizeType`, which reads
     as an empty required field even though the value is sitting in the JSON.
     """
-    from anteroom.services.fill_log import field_lookup_key
+    from anteroom.services.fill_log import field_lookup_key, squash_field_key
     from anteroom.services.registry import label_to_json_key
 
     changed = False
     for key in list(record):
-        if key in KEY_CANONICAL_SKIP or _squash_key(key) == "chestsize":
+        if key in KEY_CANONICAL_SKIP or squash_field_key(key) == "chestsize":
             # Chest Size keeps its eBay label spelling; normalization rewrites
             # its value rather than moving it between key spellings.
             continue
         value = record[key]
         if isinstance(value, dict):
             continue
-        squashed = _squash_key(key)
+        squashed = squash_field_key(key)
         known = _canonical_by_squash()
         # Keys the app reads may be reached through label normalization; anything else
         # is only renamed when it differs from its JSON key by case or separators alone.
-        canonical = known.get(squashed) or known.get(_squash_key(field_lookup_key(key)))
+        canonical = known.get(squashed) or known.get(squash_field_key(field_lookup_key(key)))
         if not canonical:
             canonical = label_to_json_key(field_lookup_key(key))
-            if not canonical or _squash_key(canonical) != squashed:
+            if not canonical or squash_field_key(canonical) != squashed:
                 continue
         if canonical == key:
             continue
@@ -1152,15 +1141,11 @@ def validate_listing(
             if pounds <= 0 and ounces <= 0:
                 add_issue(result, "weight_oz", "Weight is required")
 
-        package = text_value(payload.get("package_dimensions_in"))
-        if package and not re.match(PACKAGE_DIMS_PATTERN, package, re.I):
-            add_issue(result, "package_dimensions_in", "Package dimensions must use LxWxH inches, such as 13x10x3")
-        elif not package:
-            add_issue(result, "package_dimensions_in", "Package dimensions are required")
-    else:
-        package = text_value(payload.get("package_dimensions_in"))
-        if package and not re.match(PACKAGE_DIMS_PATTERN, package, re.I):
-            add_issue(result, "package_dimensions_in", "Package dimensions must use LxWxH inches, such as 13x10x3")
+    package = text_value(payload.get("package_dimensions_in"))
+    if package and not re.match(PACKAGE_DIMS_PATTERN, package, re.I):
+        add_issue(result, "package_dimensions_in", "Package dimensions must use LxWxH inches, such as 13x10x3")
+    elif not package and not digital_listing:
+        add_issue(result, "package_dimensions_in", "Package dimensions are required")
 
     category_path = text_value(payload.get("category_path"))
     if not category_path:
@@ -1336,7 +1321,7 @@ def validate_listing(
             if grouping.casefold() in {DNA_VALUE.casefold(), "n/a", "na", "none"}:
                 pass
             elif grouping not in VALID_DEPOP_GROUPING:
-                add_issue(result, "depop_specifics.sizeGrouping", "Regular items must not use a Depop size grouping")
+                add_issue(result, "depop_specifics.sizeGrouping", "Depop size grouping is not a current dropdown value")
             elif size_type.lower() == "regular":
                 add_issue(result, "depop_specifics.sizeGrouping", "Regular items must not use a Depop size grouping")
         elif size_type.lower() in {"petite", "plus", "plus size", "tall", "maternity"}:

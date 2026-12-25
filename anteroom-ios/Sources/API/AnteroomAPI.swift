@@ -720,11 +720,6 @@ final class AnteroomAPI: Sendable {
         return url
     }
 
-    /// Starts eBay sign-in.
-    func connectEbay() async throws -> URL {
-        try await connectMarketplace("ebay")
-    }
-
     func cancelMarketplaceConnect(_ marketplace: String) async throws {
         _ = try await send(request("DELETE", "api/marketplace-accounts/\(marketplace)/connect"))
     }
@@ -1235,11 +1230,6 @@ final class AnteroomAPI: Sendable {
 
     func marketplaceAccounts() async throws -> DirectConnections {
         try await decode(request("GET", "api/marketplace-accounts"))
-    }
-
-    /// Start eBay sign-in for the chosen tool groups; returns the page the seller opens.
-    func connectEbay(features: [String]) async throws -> URL {
-        try await connectMarketplace("ebay", features: features)
     }
 
     /// One page of an eBay section, read with the seller's own eBay account.

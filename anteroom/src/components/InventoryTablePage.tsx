@@ -692,6 +692,38 @@ function RowWarnings({ listing, warnMissingSku }: { listing: Listing; warnMissin
   );
 }
 
+function marketplaceSummary(listing: Listing, marketplace: string, missing?: readonly MissingField[]) {
+  const cell = marketplaceCell(listing, marketplace, missing);
+  const variant: (typeof BADGE_VARIANT)[MarketplaceCellKind] = cell.inactive ? "outline" : BADGE_VARIANT[cell.kind];
+  const name = marketplaceName(marketplace);
+  const price = marketplacePrice(listing, marketplace);
+  const priceText = price ? marketplacePriceDescription(price, name, listing.price) : null;
+  const quantity = marketplaceQuantity(listing, marketplace);
+  const quantityText = quantity?.differs ? marketplaceQuantityDescription(quantity, name, listing.quantity) : null;
+  const values = quantity?.differs || price ? (
+    <span className="ms-auto flex shrink-0 items-center gap-1.5">
+      {quantity?.differs && quantity.label ? (
+        <span className="shrink-0 text-xs font-medium tabular-nums text-foreground" data-quantity-differs="true">
+          {quantity.label}
+        </span>
+      ) : null}
+      {price ? (
+        <span
+          className={cn(
+            "shrink-0 text-xs tabular-nums",
+            price.differs ? "font-medium text-foreground" : "text-muted-foreground",
+            price.amount == null && "text-muted-foreground/70",
+          )}
+          data-differs={price.differs || undefined}
+        >
+          {price.label}
+        </span>
+      ) : null}
+    </span>
+  ) : null;
+  return { cell, variant, name, priceText, quantityText, values };
+}
+
 function MarketplaceChipView({ listing, marketplace, title, onOpen, missing }: {
   listing: Listing;
   marketplace: string;
@@ -699,13 +731,7 @@ function MarketplaceChipView({ listing, marketplace, title, onOpen, missing }: {
   onOpen: () => void;
   missing?: readonly MissingField[];
 }) {
-  const cell = marketplaceCell(listing, marketplace, missing);
-  const variant = cell.inactive ? "outline" : BADGE_VARIANT[cell.kind];
-  const name = marketplaceName(marketplace);
-  const price = marketplacePrice(listing, marketplace);
-  const priceText = price ? marketplacePriceDescription(price, name, listing.price) : null;
-  const quantity = marketplaceQuantity(listing, marketplace);
-  const quantityText = quantity?.differs ? marketplaceQuantityDescription(quantity, name, listing.quantity) : null;
+  const { cell, variant, name, priceText, quantityText, values } = marketplaceSummary(listing, marketplace, missing);
   return (
     <span className="inline-flex max-w-full items-center gap-0.5">
       <button
@@ -720,27 +746,7 @@ function MarketplaceChipView({ listing, marketplace, title, onOpen, missing }: {
         ) : (
           <span className={cn("truncate text-xs text-muted-foreground", cell.kind === "not_listed" && "text-muted-foreground/70")}>{cell.label}</span>
         )}
-        {quantity?.differs || price ? (
-          <span className="ms-auto flex shrink-0 items-center gap-1.5">
-            {quantity?.differs && quantity.label ? (
-              <span className="shrink-0 text-xs font-medium tabular-nums text-foreground" data-quantity-differs="true">
-                {quantity.label}
-              </span>
-            ) : null}
-            {price ? (
-              <span
-                className={cn(
-                  "shrink-0 text-xs tabular-nums",
-                  price.differs ? "font-medium text-foreground" : "text-muted-foreground",
-                  price.amount == null && "text-muted-foreground/70",
-                )}
-                data-differs={price.differs || undefined}
-              >
-                {price.label}
-              </span>
-            ) : null}
-          </span>
-        ) : null}
+        {values}
       </button>
       {cell.url ? (
         <a
@@ -766,13 +772,7 @@ function MarketplaceCellView({ listing, marketplace, title, onOpen, missing }: {
   /** The fields this marketplace still needs, once read. */
   missing?: readonly MissingField[];
 }) {
-  const cell = marketplaceCell(listing, marketplace, missing);
-  const variant = cell.inactive ? "outline" : BADGE_VARIANT[cell.kind];
-  const name = marketplaceName(marketplace);
-  const price = marketplacePrice(listing, marketplace);
-  const priceText = price ? marketplacePriceDescription(price, name, listing.price) : null;
-  const quantity = marketplaceQuantity(listing, marketplace);
-  const quantityText = quantity?.differs ? marketplaceQuantityDescription(quantity, name, listing.quantity) : null;
+  const { cell, variant, name, priceText, quantityText, values } = marketplaceSummary(listing, marketplace, missing);
   return (
     <div role="cell" className="flex min-w-0 items-center gap-1 px-1.5 group-hover/row:bg-accent">
       <button
@@ -787,27 +787,7 @@ function MarketplaceCellView({ listing, marketplace, title, onOpen, missing }: {
         ) : (
           <span className={cn("truncate text-xs text-muted-foreground", cell.kind === "not_listed" && "text-muted-foreground/70")}>{cell.label}</span>
         )}
-        {quantity?.differs || price ? (
-          <span className="ms-auto flex shrink-0 items-center gap-1.5">
-            {quantity?.differs && quantity.label ? (
-              <span className="shrink-0 text-xs font-medium tabular-nums text-foreground" data-quantity-differs="true">
-                {quantity.label}
-              </span>
-            ) : null}
-            {price ? (
-              <span
-                className={cn(
-                  "shrink-0 text-xs tabular-nums",
-                  price.differs ? "font-medium text-foreground" : "text-muted-foreground",
-                  price.amount == null && "text-muted-foreground/70",
-                )}
-                data-differs={price.differs || undefined}
-              >
-                {price.label}
-              </span>
-            ) : null}
-          </span>
-        ) : null}
+        {values}
       </button>
       {cell.url ? (
         <a

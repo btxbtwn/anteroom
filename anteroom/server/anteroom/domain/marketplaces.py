@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal, TypedDict, TypeGuard
+from typing import Any, Literal, TypedDict
 
 DirectMarketplace = Literal["ebay", "etsy", "poshmark", "mercari", "depop"]
 DIRECT_MARKETPLACES: tuple[DirectMarketplace, ...] = (
@@ -26,13 +26,6 @@ ListingState = Literal[
     "pending_review",
 ]
 
-ACTIVE_LISTING_STATES: frozenset[ListingState] = frozenset(
-    {"published", "pending_review"}
-)
-IN_FLIGHT_LISTING_STATES: frozenset[ListingState] = frozenset(
-    {"saving", "publishing", "updating"}
-)
-
 MARKETPLACE_DISPLAY_NAMES: dict[DirectMarketplace, str] = {
     "ebay": "eBay",
     "etsy": "Etsy",
@@ -40,31 +33,6 @@ MARKETPLACE_DISPLAY_NAMES: dict[DirectMarketplace, str] = {
     "mercari": "Mercari",
     "depop": "Depop",
 }
-
-
-def is_direct_marketplace(value: object) -> TypeGuard[DirectMarketplace]:
-    """Return True when value is a canonical lowercase direct-marketplace slug."""
-    return isinstance(value, str) and value in DIRECT_MARKETPLACE_SET
-
-
-def normalize_direct_marketplace(value: object) -> DirectMarketplace | None:
-    """Normalize a marketplace slug (trim + lowercase) or return None if unsupported."""
-    if not isinstance(value, str):
-        return None
-    cleaned = value.strip().lower()
-    if is_direct_marketplace(cleaned):
-        return cleaned
-    return None
-
-
-def marketplace_display_name(marketplace: DirectMarketplace) -> str:
-    """Return the seller-facing display name for a canonical direct marketplace."""
-    return MARKETPLACE_DISPLAY_NAMES[marketplace]
-
-
-def is_active_listing_state(state: str | None) -> bool:
-    """Return True when a marketplace listing state represents a live/pending listing."""
-    return state in ACTIVE_LISTING_STATES
 
 
 class MarketplaceListingRecord(TypedDict, total=False):

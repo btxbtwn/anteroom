@@ -171,10 +171,12 @@ def _read_disk() -> list[dict[str, Any]]:
     import json
 
     path = _disk_path()
-    if not path.is_file():
-        return []
+    with _disk_lock:
+        if not path.is_file():
+            return []
+        contents = path.read_text(encoding="utf-8")
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in contents.splitlines():
         line = line.strip()
         if not line:
             continue

@@ -1,5 +1,6 @@
 /** Map a Forms editor field key onto static Vendoo dropdown lists. */
 
+import { squashFieldKey } from "./listingPaths";
 import type { MarketplaceForm } from "./api/types";
 
 export type DropdownForms = Record<string, Record<string, string[]>>;
@@ -20,7 +21,7 @@ export function withSchemaOptions(
       if (!field.options?.length) continue;
       // Replace every static spelling of the field, then add the schema's own.
       for (const key of Object.keys(bucket)) {
-        if (optionKey(key) === optionKey(field.key) || optionKey(key) === optionKey(field.label)) delete bucket[key];
+        if (squashFieldKey(key) === squashFieldKey(field.key) || squashFieldKey(key) === squashFieldKey(field.label)) delete bucket[key];
       }
       bucket[field.key] = field.options;
       bucket[field.label] = field.options;
@@ -47,10 +48,6 @@ const FIELD_ALIASES: Record<string, string> = {
   shippinglabel: "shippingLabel",
 };
 
-function optionKey(text: string): string {
-  return String(text || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
 function leafKey(fieldKey: string): string {
   const parts = fieldKey.split(".");
   return parts[parts.length - 1] || fieldKey;
@@ -63,13 +60,13 @@ function optionsFor(
 ): string[] | undefined {
   // This static scrape captured one men's category. Department options vary
   // by category; live schema options are supplied directly on editor fields.
-  if (marketplace === "ebay" && optionKey(fieldLeaf) === "department") return undefined;
+  if (marketplace === "ebay" && squashFieldKey(fieldLeaf) === "department") return undefined;
   const bucket = forms?.[marketplace];
   if (!bucket) return undefined;
   if (bucket[fieldLeaf]?.length) return bucket[fieldLeaf];
-  const folded = optionKey(FIELD_ALIASES[optionKey(fieldLeaf)] || fieldLeaf);
+  const folded = squashFieldKey(FIELD_ALIASES[squashFieldKey(fieldLeaf)] || fieldLeaf);
   for (const [key, values] of Object.entries(bucket)) {
-    if (optionKey(key) === folded && values.length) return values;
+    if (squashFieldKey(key) === folded && values.length) return values;
   }
   return undefined;
 }

@@ -75,16 +75,20 @@ describe("promotion automation form", () => {
       ...emptyPromotionForm("offer", "poshmark"),
       waterfallSteps: [
         { discount: "10", delayMinutes: "15", shippingLabel: "" },
-        { discount: "15", delayMinutes: "1440", shippingLabel: "" },
+        { discount: "15", delayMinutes: "1440", shippingLabel: "Free" },
         { discount: "20", delayMinutes: "2880", shippingLabel: "" },
       ],
     };
     const ok = bodyFromPromotionForm(wf, 8000);
     expect("body" in ok && ok.body.waterfall_steps).toEqual([
       { discount_percent: 10, delay_minutes: 15 },
-      { discount_percent: 15, delay_minutes: 1440 },
+      { discount_percent: 15, delay_minutes: 1440, shipping_label: "Free" },
       { discount_percent: 20, delay_minutes: 2880 },
     ]);
+    const rule = automation({ action: "offer", waterfall_steps: [{ discount_percent: 15, delay_minutes: 1440, shipping_label: "Free" }] });
+    expect(formFromAutomation(rule).waterfallSteps[0]?.shippingLabel).toBe("Free");
+    expect(describePromotionAutomation(rule)).toContain("15% after 24h, shipping discount “Free”");
+    expect(describePromotionAutomation(rule)).not.toContain("no shipping discount");
     // Non-increasing discount fails validation
     const bad = bodyFromPromotionForm({
       ...wf,

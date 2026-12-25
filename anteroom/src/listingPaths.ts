@@ -46,26 +46,7 @@ export function labelToJsonKey(fieldLabel: string): string {
     .replace(/\s+/g, " ")
     .trim();
   if (!label) return "";
-  const known: Record<string, string> = {
-    "size type": "sizeType",
-    "sleeve length": "sleeveLength",
-    "sleeve type": "sleeveType",
-    "country of origin": "countryOfOrigin",
-    "fabric type": "fabricType",
-    "fabric weight": "fabricWeight",
-    "garment care": "garmentCare",
-    "unit quantity": "unitQuantity",
-    "unit type": "unitType",
-    "character family": "characterFamily",
-    "performance activity": "performanceActivity",
-    "year manufactured": "yearManufactured",
-    "collar style": "collarStyle",
-    "strap type": "strapType",
-    "clothing style": "clothingStyle",
-  };
-  if (known[label]) return known[label];
-  const parts = label.split(" ").filter(Boolean);
-  if (!parts.length) return "";
+  const parts = label.split(" ");
   return parts[0] + parts.slice(1).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join("");
 }
 
@@ -190,7 +171,7 @@ export function marketplaceDisplayValue(
     const general = followedGeneralValue(listing, path);
     if (general !== undefined) return general;
   }
-  if ((options.native || options.locked) && options.defaultValue !== undefined) return options.defaultValue;
+  if (options.native && options.defaultValue !== undefined) return options.defaultValue;
   const direct = getListingEditorValue(listing, path);
   if (formFieldText(direct) !== "" || typeof direct === "boolean" || (Array.isArray(direct) && direct.length > 0)) return direct;
   if (options.tab !== "general") {

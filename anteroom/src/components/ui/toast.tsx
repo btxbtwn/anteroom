@@ -2,9 +2,10 @@
 // (c) 2026 T3 Tools Inc. Adapted: thread-scoped filtering, MorphIcon and the clipboard hook were
 // T3-specific and are replaced with plain equivalents.
 
+import { useCopyToClipboard } from "./useCopyToClipboard";
 import { Spinner } from "./spinner";
 
-import { Toast } from "@base-ui/react/toast";
+import { Toast, type ToastObject } from "@base-ui/react/toast";
 import {
   useEffect,
   useState,
@@ -107,22 +108,9 @@ function handleToastDismissClick(
   manager.close(toastId);
 }
 
-function useCopyToClipboard() {
-  const [isCopied, setIsCopied] = useState(false);
-  useEffect(() => {
-    if (!isCopied) return;
-    const timer = window.setTimeout(() => setIsCopied(false), 1500);
-    return () => window.clearTimeout(timer);
-  }, [isCopied]);
-  const copyToClipboard = (text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => setIsCopied(true));
-  };
-  return { copyToClipboard, isCopied };
-}
-
 function CopyErrorButton({ text }: { text: string }) {
-  const { copyToClipboard, isCopied } = useCopyToClipboard();
-  const label = isCopied ? "Copied error" : "Copy error";
+  const { copyToClipboard, isCopied, failed } = useCopyToClipboard();
+  const label = isCopied ? "Copied error" : failed ? "Could not copy error" : "Copy error";
 
   return (
     <Tooltip>
@@ -133,7 +121,7 @@ function CopyErrorButton({ text }: { text: string }) {
             variant="ghost-muted"
             aria-label={label}
             className="[--control-icon-color:currentColor] rounded-md text-muted-foreground/80 hover:bg-transparent hover:text-muted-foreground"
-            onClick={() => copyToClipboard(text)}
+            onClick={() => void copyToClipboard(text)}
           />
         }
       >
@@ -520,6 +508,54 @@ function ToastProvider({ children, position = "top-right", ...props }: ToastProv
   );
 }
 
+function ToastMessage({ toast, anchored = false, hideCollapsedContent = false }: {
+  toast: ToastObject<ThreadToastData>;
+  anchored?: boolean;
+  hideCollapsedContent?: boolean;
+}) {
+  const manager = anchored ? anchoredToastManager : toastManager;
+  const bodyDescriptor = deriveToastBodyDescriptor(toast);
+  const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
+  return (
+    <>
+      <div className={toastCornerDismissClass}>
+        <button
+          aria-label="Dismiss notification"
+          className={toastCornerOrbClass}
+          data-slot="toast-close"
+          onClick={() =>
+            handleToastDismissClick(manager, toast.id, toast.data?.onClose)
+          }
+          type="button"
+        >
+          <XIcon className="size-3" strokeWidth={2.25} />
+        </button>
+      </div>
+      <Toast.Content
+        className={cn(
+          // `overflow-x: clip` avoids the CSS quirk where pairing `hidden` + `y: visible`
+          // forces `y` to `auto`. Expandable detail panels can extend below without being cut off.
+          "pointer-events-auto min-h-0 overflow-y-visible pl-3.5 text-sm [overflow-x:clip]",
+          !anchored && "transition-opacity duration-250 data-expanded:opacity-100",
+          stackedActionLayout
+            ? "flex flex-col gap-2 py-2.5 pr-3.5"
+            : cn("py-3", "flex items-center justify-between gap-1.5", inlineContentEndPad),
+          hideCollapsedContent &&
+            "not-data-expanded:pointer-events-none not-data-expanded:opacity-0",
+        )}
+      >
+        <ToastBodyContent
+          {...bodyDescriptor}
+          actionProps={toast.actionProps}
+          toastData={toast.data}
+          toastDescription={toast.description}
+          toastType={toast.type}
+        />
+      </Toast.Content>
+    </>
+  );
+}
+
 function Toasts({ position }: { position: ToastPosition }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const isTop = position.startsWith("top");
@@ -558,8 +594,6 @@ function Toasts({ position }: { position: ToastPosition }) {
             visibleIndex,
             visibleToastLayout.items.length,
           );
-          const bodyDescriptor = deriveToastBodyDescriptor(toast);
-          const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
 
           return (
             <Toast.Root
@@ -625,39 +659,7 @@ function Toasts({ position }: { position: ToastPosition }) {
                 dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
                 toastId={toast.id}
               />
-              <div className={toastCornerDismissClass}>
-                <button
-                  aria-label="Dismiss notification"
-                  className={toastCornerOrbClass}
-                  data-slot="toast-close"
-                  onClick={() =>
-                    handleToastDismissClick(toastManager, toast.id, toast.data?.onClose)
-                  }
-                  type="button"
-                >
-                  <XIcon className="size-3" strokeWidth={2.25} />
-                </button>
-              </div>
-              <Toast.Content
-                className={cn(
-                  // `overflow-x: clip` avoids the CSS quirk where pairing `hidden` + `y: visible`
-                  // forces `y` to `auto`. Expandable detail panels can extend below without being cut off.
-                  "pointer-events-auto min-h-0 overflow-y-visible pl-3.5 text-sm transition-opacity duration-250 [overflow-x:clip] data-expanded:opacity-100",
-                  stackedActionLayout
-                    ? "flex flex-col gap-2 py-2.5 pr-3.5"
-                    : cn("py-3", "flex items-center justify-between gap-1.5", inlineContentEndPad),
-                  hideCollapsedContent &&
-                    "not-data-expanded:pointer-events-none not-data-expanded:opacity-0",
-                )}
-              >
-                <ToastBodyContent
-                  {...bodyDescriptor}
-                  actionProps={toast.actionProps}
-                  toastData={toast.data}
-                  toastDescription={toast.description}
-                  toastType={toast.type}
-                />
-              </Toast.Content>
+              <ToastMessage toast={toast} hideCollapsedContent={hideCollapsedContent} />
             </Toast.Root>
           );
         })}
@@ -685,8 +687,6 @@ function AnchoredToasts() {
           .map((toast) => {
             const tooltipStyle = toast.data?.tooltipStyle ?? false;
             const positionerProps = toast.positionerProps;
-            const bodyDescriptor = deriveToastBodyDescriptor(toast);
-            const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
 
             if (!positionerProps?.anchor) {
               return null;
@@ -713,45 +713,7 @@ function AnchoredToasts() {
                       <Toast.Title data-slot="toast-title" />
                     </Toast.Content>
                   ) : (
-                    <>
-                      <div className={toastCornerDismissClass}>
-                        <button
-                          aria-label="Dismiss notification"
-                          className={toastCornerOrbClass}
-                          data-slot="toast-close"
-                          onClick={() =>
-                            handleToastDismissClick(
-                              anchoredToastManager,
-                              toast.id,
-                              toast.data?.onClose,
-                            )
-                          }
-                          type="button"
-                        >
-                          <XIcon className="size-3" strokeWidth={2.25} />
-                        </button>
-                      </div>
-                      <Toast.Content
-                        className={cn(
-                          "pointer-events-auto min-h-0 overflow-y-visible pl-3.5 text-sm [overflow-x:clip]",
-                          stackedActionLayout
-                            ? "flex flex-col gap-2 py-2.5 pr-3.5"
-                            : cn(
-                                "py-3",
-                                "flex items-center justify-between gap-1.5",
-                                inlineContentEndPad,
-                              ),
-                        )}
-                      >
-                        <ToastBodyContent
-                          {...bodyDescriptor}
-                          actionProps={toast.actionProps}
-                          toastData={toast.data}
-                          toastDescription={toast.description}
-                          toastType={toast.type}
-                        />
-                      </Toast.Content>
-                    </>
+                    <ToastMessage toast={toast} anchored />
                   )}
                 </Toast.Root>
               </Toast.Positioner>
@@ -761,9 +723,6 @@ function AnchoredToasts() {
     </Toast.Portal>
   );
 }
-
-;
-;
 
 export {
   ToastProvider,

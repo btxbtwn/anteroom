@@ -31,6 +31,7 @@ class ItemDetailsEdits {
       ? { measurements: mergeMeasurements(this.state.patch?.measurements, patch.measurements) } : {}) }, saving: true, error: null });
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (this.flushing) return; // The active loop drains new edits or retains them for explicit retry.
     if (immediate) void this.flush();
     else this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, 500);
   };

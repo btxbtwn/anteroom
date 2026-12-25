@@ -1577,6 +1577,15 @@ class PersistListingTest(unittest.TestCase):
         self.assertTrue(any("Saved to the listing JSON" in (m.text or "") for m in messages))
 
 
+def _capture_finishing_tasks(finishing):
+    def spawn_finish(coro):
+        task = streaming.spawn(coro)
+        finishing.append(task)
+        return task
+
+    return patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish)
+
+
 class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         # A stream's worker threads and another request's query run at the
@@ -1655,14 +1664,9 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_generate_stream_includes_keepalive_and_listing(self):
         finishing = []
-        def spawn_finish(coro):
-            task = streaming.spawn(coro)
-            finishing.append(task)
-            return task
-
         transport = ASGITransport(app=app)
         body = ""
-        with patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish):
+        with _capture_finishing_tasks(finishing):
             async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
                 async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
                     self.assertEqual(resp.status_code, 200)
@@ -1819,12 +1823,7 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_generate_persists_listing_and_skips_repeat_analysis(self):
         transport = ASGITransport(app=app)
         finishing = []
-        def spawn_finish(coro):
-            task = streaming.spawn(coro)
-            finishing.append(task)
-            return task
-
-        with patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish):
+        with _capture_finishing_tasks(finishing):
             async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
                 async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
                     async for _ in resp.aiter_text():
@@ -1873,14 +1872,9 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
             self.patches[index] = provider_patch
 
         finishing = []
-        def spawn_finish(coro):
-            task = streaming.spawn(coro)
-            finishing.append(task)
-            return task
-
         transport = ASGITransport(app=app)
         body = ""
-        with patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish):
+        with _capture_finishing_tasks(finishing):
             async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
                 async with client.stream("POST", f"/api/conversations/{self.conv_id}/generate") as resp:
                     self.assertEqual(resp.status_code, 200)
@@ -1903,12 +1897,7 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
     async def test_generate_reads_photos_added_after_the_previous_analysis(self):
         transport = ASGITransport(app=app)
         finishing = []
-        def spawn_finish(coro):
-            task = streaming.spawn(coro)
-            finishing.append(task)
-            return task
-
-        with patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish):
+        with _capture_finishing_tasks(finishing):
             async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
                 first = await client.post(f"/api/conversations/{self.conv_id}/generate")
                 self.assertNotIn("Error:", first.text)
@@ -1965,14 +1954,8 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
             "- Similar tees sold $12-$18\n"
             "Use these live results to set market price, then listing price = market × 1.35 (whole dollars)."
         )
-        self.patches[2].stop()
-        self.patches[3].stop()
-        comps_patch = patch("anteroom.services.listing_generation.research_sold_comps", new=AsyncMock(return_value=comps))
-        key_patch = patch("anteroom.services.listing_generation.comps_search_available", return_value=True)
-        comps_patch.start()
-        key_patch.start()
-        self.patches[2] = comps_patch
-        self.patches[3] = key_patch
+        listing_generation.research_sold_comps.return_value = comps
+        listing_generation.comps_search_available.return_value = True
         user_settings.set_generation_comps(True)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://127.0.0.1:4318") as client:
@@ -2363,14 +2346,9 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
 
         finishing = []
 
-        def spawn_finish(coro):
-            task = streaming.spawn(coro)
-            finishing.append(task)
-            return task
-
         transport = ASGITransport(app=app)
         with (
-            patch("anteroom.services.listing_generation.spawn", side_effect=spawn_finish),
+            _capture_finishing_tasks(finishing),
             patch("anteroom.services.native_field_fill.fill_native_fields", new=fill_native_fields),
             patch("anteroom.services.marketplaces.get_selected_marketplaces", return_value=[]),
         ):

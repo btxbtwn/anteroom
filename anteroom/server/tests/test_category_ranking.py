@@ -109,73 +109,53 @@ class CategoryRankingTest(unittest.TestCase):
         self.assertNotIn(PATHS[0], paths)
         self.assertIn(PATHS[3], paths)
 
-    def test_tube_tops_stay_out_unless_listing_says_tube(self):
+    def _assert_search_contexts(self, *, marketplace, category_id, path, label, excluded, included):
         from anteroom.services.category_selection import _usable_search_node
 
-        tube = CategoryTreeNode(
-            marketplace="etsy", category_id="t", parent_id="",
-            path="Clothing > Women's Clothing > Tops & Tees > Crop & Tube Tops > Tube Tops",
-            label="Tube Tops", is_leaf=True, has_children=False,
+        node = CategoryTreeNode(
+            marketplace=marketplace, category_id=category_id, parent_id="",
+            path=path, label=label, is_leaf=True, has_children=False,
         )
-        self.assertFalse(_usable_search_node(
-            tube, apparel=True, women_tops=True,
-            context="Women scoop neck graphic tee",
-        ))
-        self.assertTrue(_usable_search_node(
-            tube, apparel=True, women_tops=True,
-            context="Women black tube top",
-        ))
+        with self.subTest(excluded=excluded):
+            self.assertFalse(_usable_search_node(node, apparel=True, women_tops=True, context=excluded))
+        with self.subTest(included=included):
+            self.assertTrue(_usable_search_node(node, apparel=True, women_tops=True, context=included))
+
+    def test_tube_tops_stay_out_unless_listing_says_tube(self):
+        self._assert_search_contexts(
+            marketplace="etsy", category_id="t",
+            path="Clothing > Women's Clothing > Tops & Tees > Crop & Tube Tops > Tube Tops",
+            label="Tube Tops",
+            excluded="Women scoop neck graphic tee",
+            included="Women black tube top",
+        )
 
     def test_jersey_fabric_does_not_offer_the_jerseys_leaf(self):
-        from anteroom.services.category_selection import _usable_search_node
-
-        jersey = CategoryTreeNode(
-            marketplace="depop", category_id="jersey", parent_id="",
+        self._assert_search_contexts(
+            marketplace="depop", category_id="jersey",
             path="Women > Tops > Jerseys",
-            label="Jerseys", is_leaf=True, has_children=False,
+            label="Jerseys",
+            excluded="Women cotton jersey graphic t-shirt",
+            included="Women vintage basketball jersey",
         )
-        self.assertFalse(_usable_search_node(
-            jersey, apparel=True, women_tops=True,
-            context="Women cotton jersey graphic t-shirt",
-        ))
-        self.assertTrue(_usable_search_node(
-            jersey, apparel=True, women_tops=True,
-            context="Women vintage basketball jersey",
-        ))
 
     def test_tank_tops_stay_out_unless_listing_says_tank(self):
-        from anteroom.services.category_selection import _usable_search_node
-
-        tank = CategoryTreeNode(
-            marketplace="poshmark", category_id="tank", parent_id="",
+        self._assert_search_contexts(
+            marketplace="poshmark", category_id="tank",
             path="Women > Tops > Tank Tops",
-            label="Tank Tops", is_leaf=True, has_children=False,
+            label="Tank Tops",
+            excluded="Women Faded Glory short sleeve graphic tee",
+            included="Women Faded Glory sleeveless tank",
         )
-        self.assertFalse(_usable_search_node(
-            tank, apparel=True, women_tops=True,
-            context="Women Faded Glory short sleeve graphic tee",
-        ))
-        self.assertTrue(_usable_search_node(
-            tank, apparel=True, women_tops=True,
-            context="Women Faded Glory sleeveless tank",
-        ))
 
     def test_tunics_stay_out_unless_listing_says_tunic(self):
-        from anteroom.services.category_selection import _usable_search_node
-
-        tunic = CategoryTreeNode(
-            marketplace="etsy", category_id="tunic", parent_id="",
+        self._assert_search_contexts(
+            marketplace="etsy", category_id="tunic",
             path="Clothing > Women's Clothing > Tops & Tees > Tunics",
-            label="Tunics", is_leaf=True, has_children=False,
+            label="Tunics",
+            excluded="Women notations floral button-up blouse short sleeve",
+            included="Women notations floral tunic top",
         )
-        self.assertFalse(_usable_search_node(
-            tunic, apparel=True, women_tops=True,
-            context="Women notations floral button-up blouse short sleeve",
-        ))
-        self.assertTrue(_usable_search_node(
-            tunic, apparel=True, women_tops=True,
-            context="Women notations floral tunic top",
-        ))
 
     def test_mens_item_drops_womens_category_candidates(self):
         """A keyword match must not override the explicitly stated department."""

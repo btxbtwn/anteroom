@@ -25,7 +25,6 @@ DOES_NOT_APPLY_RE = re.compile(
 MAX_ENTRIES = 200
 MAX_PREVIEW = 80
 MAX_PATCH_FIELDS = 50
-MAX_FILL_FIELDS = 200
 # Marketplace descriptions (esp. Etsy ~10k) routinely exceed a few hundred chars.
 MAX_PATCH_VALUE = 10_000
 # Dropdowns up to this size go to the model whole; larger ones are narrowed by relevance.
@@ -59,22 +58,6 @@ def prompt_options(options: list[str] | None, context: str = "") -> tuple[list[s
         keep.update(ranked[: RANKED_OPTION_LIMIT - len(keep)])
     return [labels[index] for index in sorted(keep)], False
 
-
-def canonical_option(value: Any, options: list[str] | None) -> str | None:
-    """Exact allowed label for value (case and punctuation insensitive), or None."""
-    text = str(value or "").strip()
-    if not text or not options:
-        return None
-    squashed = squash_field_key(text)
-    for option in options:
-        label = str(option or "").strip()
-        if label == text:
-            return label
-    for option in options:
-        label = str(option or "").strip()
-        if label and squash_field_key(label) == squashed:
-            return label
-    return None
 
 GENERAL_LISTING_KEYS = {
     "title": "title",
@@ -260,10 +243,6 @@ def _value_from_record(record: dict | None, key: str) -> Any:
         if not matched or _is_blank_listing_value(value):
             continue
         return value
-    if json_key and json_key in record and not _is_blank_listing_value(record.get(json_key)):
-        return record.get(json_key)
-    if mapped and mapped in record and not _is_blank_listing_value(record.get(mapped)):
-        return record.get(mapped)
     nested = record.get("category_specifics")
     if isinstance(nested, dict) and nested is not record:
         found = _value_from_record(nested, key)
@@ -497,13 +476,6 @@ def _is_clear(value: Any) -> bool:
     return str(value).strip() == ""
 
 
-def _says_not_applicable(value: Any) -> bool:
-    """A model's "Does Not Apply": the listing stores an empty field instead."""
-    from anteroom.services.vendoo_specifics import is_not_applicable
-
-    return is_not_applicable(value)
-
-
 def field_intentionally_empty(listing: dict, marketplace: str, field: str) -> bool:
     """A saved chat clear was reviewed; it is not an unanswered optional field."""
     key = (str(marketplace or "general").strip().lower(), field_lookup_key(field))
@@ -518,6 +490,8 @@ def field_intentionally_empty(listing: dict, marketplace: str, field: str) -> bo
 
 def remember_chat_clears(listing: dict, patches: list[dict]) -> dict:
     """Remember explicit blank answers, "Does Not Apply" included, as reviewed."""
+    from anteroom.services.vendoo_specifics import is_not_applicable
+
     updated = dict(listing)
     rows = [dict(row) for row in listing.get("reviewed_empty_fields", []) if isinstance(row, dict)]
     for patch in patches:
@@ -530,7 +504,7 @@ def remember_chat_clears(listing: dict, patches: list[dict]) -> dict:
             str(row.get("marketplace") or "general").strip().lower(),
             field_lookup_key(row.get("field") or ""),
         ) != (marketplace, field_lookup_key(field))]
-        if _is_clear(value) or _says_not_applicable(value):
+        if _is_clear(value) or is_not_applicable(value):
             rows.append({"marketplace": marketplace, "field": field})
     if rows:
         updated["reviewed_empty_fields"] = rows
@@ -543,8 +517,9 @@ def write_values_into_listing(listing: dict, patches: list[dict]) -> dict:
     """Write patches into the listing. "Does Not Apply" empties the field and
     records it as reviewed, so the phrase never lands in the listing."""
     from anteroom.services.registry import label_to_json_key
+    from anteroom.services.vendoo_specifics import is_not_applicable
 
-    not_applicable = [patch for patch in patches if _says_not_applicable(patch.get("value"))]
+    not_applicable = [patch for patch in patches if is_not_applicable(patch.get("value"))]
     patches = [{**patch, "value": ""} if patch in not_applicable else patch for patch in patches]
     updated = remember_chat_clears(dict(listing or {}), not_applicable) if not_applicable else dict(listing or {})
     dimensions = re.split(r"\s*[x×]\s*", str(updated.get("package_dimensions_in") or ""), flags=re.I)

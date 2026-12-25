@@ -48,8 +48,8 @@ def test_upgrade_backfills_activity_and_pause_state(engine_at_revision):
         connection.execute(text(
             "INSERT INTO listing_promotions (id, batch_id, conversation_id, marketplace, action, listing_id, "
             "state, created_at, expires_at, sent_at) VALUES "
-            "('p1', 'b1', 'c2', 'poshmark', 'share', 'posh-b', 'done', '2026-10-01', '2026-10-01', '2026-10-01')"
-        ))
+            "('p1', 'b1', 'c2', 'poshmark', 'share', 'posh-b', 'done', '2026-10-01', '2026-10-01', :sent_at)"
+        ), {"sent_at": "2026-09-30T20:00:00-05:00" if engine.dialect.name == "sqlite" else "2026-10-01 01:00:00"})
         connection.execute(text(
             "INSERT INTO listing_promotions (id, batch_id, conversation_id, marketplace, action, listing_id, "
             "state, created_at, expires_at, sent_at) VALUES "
@@ -87,7 +87,7 @@ def test_upgrade_backfills_activity_and_pause_state(engine_at_revision):
         }
         baseline = datetime.fromisoformat(str(listings["ml1"]["last_activity_at"]))
         assert baseline >= before
-        assert listings["ml2"]["last_activity_at"] and str(listings["ml2"]["last_activity_at"]).startswith("2026-10-01")
+        assert datetime.fromisoformat(str(listings["ml2"]["last_activity_at"])) == datetime(2026, 10, 1, 1)
         assert listings["ml2"]["last_shared_at"] and str(listings["ml2"]["last_shared_at"]).startswith("2026-10-01")
         assert listings["ml3"]["last_activity_at"] and str(listings["ml3"]["last_activity_at"]).startswith("2026-11-01")
         assert listings["ml4"]["last_activity_at"] and str(listings["ml4"]["last_activity_at"]).startswith("2026-10-20")

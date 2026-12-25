@@ -1,5 +1,6 @@
+import { test } from "./draftWithPhoto";
 import type { Locator, Page } from "@playwright/test";
-import { createListing, expect, showStatusTab, test } from "./fixtures";
+import { expect, showStatusTab } from "./fixtures";
 
 /** Layout checks from the UI audit: text never runs under controls or gets cut short with room to spare. */
 
@@ -23,13 +24,14 @@ async function textWidth(locator: Locator, text: string): Promise<number> {
 test.describe("layout", () => {
   test.skip(({ phone }) => phone, "Desktop layout: hover actions, the side-by-side table and the chats panel");
 
-  test("a hovered sidebar row ends its title before the row's actions", async ({ page, request }, info) => {
-    await createListing(request, LONG_TITLE);
+  test("a hovered sidebar row ends its title before the row's actions", async ({ page, draftWithPhoto }, info) => {
+    const title = `${LONG_TITLE} ${crypto.randomUUID().slice(0, 6)}`;
+    await draftWithPhoto(title);
     await page.goto("/");
     await showStatusTab(page, "Draft");
-    const link = page.getByRole("list", { name: "Listings" }).getByRole("link", { name: LONG_TITLE, exact: true });
+    const link = page.getByRole("list", { name: "Listings" }).getByRole("link", { name: title, exact: true });
     await link.hover();
-    const rename = page.getByRole("button", { name: `Rename ${LONG_TITLE}` });
+    const rename = page.getByRole("button", { name: `Rename ${title}` });
     await expect(rename).toBeVisible();
     // Let the padding settle before measuring.
     await expect.poll(() => link.evaluate((element) => getComputedStyle(element.parentElement!).paddingRight)).not.toBe("0px");
@@ -39,9 +41,9 @@ test.describe("layout", () => {
     await page.screenshot({ path: info.outputPath("sidebar-row-hover-desktop.png"), clip: { x: 0, y: 0, width: 360, height: 900 } });
   });
 
-  test("the inventory table gives titles the free width and leaves search to the sidebar", async ({ page, request }, info) => {
+  test("the inventory table gives titles the free width and leaves search to the sidebar", async ({ page, draftWithPhoto }, info) => {
     const titleText = `${LONG_TITLE} ${crypto.randomUUID().slice(0, 6)}`;
-    await createListing(request, titleText);
+    await draftWithPhoto(titleText);
     await page.goto("/");
     await page.getByRole("button", { name: "Inventory table" }).click();
     // The table opens on Active; a new listing is a draft.

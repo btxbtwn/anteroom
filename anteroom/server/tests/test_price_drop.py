@@ -240,8 +240,8 @@ class CompsFormulaTest(unittest.TestCase):
         self.assertEqual(target, 12)
 
 
-class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
-    async def test_preview_without_comps(self):
+class BuildPreviewTest(unittest.TestCase):
+    def test_preview_without_comps(self):
         listing = {"price": 48, "brand": "Nike", "category_path": "Tops > T-Shirts"}
         revisions = [_rev(48, "generation", rev_id="r1")]
         with (
@@ -254,7 +254,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview["prices_by_percent"]["10"], 43)
         self.assertFalse(preview["comps"]["available"])
 
-    async def test_preview_without_comps_text_when_they_are_available(self):
+    def test_preview_without_comps_text_when_they_are_available(self):
         listing = {"price": 48, "brand": "Nike", "category_path": "Tops > T-Shirts"}
         revisions = [_rev(48, "generation", rev_id="r1")]
         with (
@@ -265,7 +265,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(preview["comps"]["available"])
         self.assertEqual(preview["comps"]["text"], "")
 
-    async def test_preview_prefers_deeper_comps_target(self):
+    def test_preview_prefers_deeper_comps_target(self):
         listing = {"price": 48, "brand": "Nike", "category_path": "Tops > T-Shirts"}
         revisions = [_rev(48, "generation", rev_id="r1")]
         comps = (
@@ -294,7 +294,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("markdown", preview["suggested_reason"])
         self.assertTrue(preview["suggested_reason"].startswith("Live comps target $27"))
 
-    async def test_preview_names_the_live_ceiling_when_it_sets_the_price(self):
+    def test_preview_names_the_live_ceiling_when_it_sets_the_price(self):
         listing = {"price": 20, "brand": "Paper Crane", "category_path": "Tops"}
         revisions = [_rev(20, "generation", rev_id="r1")]
         comps = (
@@ -313,7 +313,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview["suggested_price"], 13)
         self.assertTrue(preview["suggested_reason"].startswith("Similar listings for sale ask a median of $13"))
 
-    async def test_preview_reason_never_states_a_percent(self):
+    def test_preview_reason_never_states_a_percent(self):
         """The chip shows the cut it really makes; the note must not claim another."""
         listing = {"price": 9, "brand": "Nike", "category_path": "Tops > T-Shirts"}
         revisions = [_rev(9, "generation", rev_id="r1")]
@@ -329,7 +329,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
             "Not enough of your sales to price from — standard markdown.",
         )
 
-    async def test_preview_reason_is_the_same_when_the_percent_lands_exactly(self):
+    def test_preview_reason_is_the_same_when_the_percent_lands_exactly(self):
         listing = {"price": 100, "brand": "Nike", "category_path": "Tops > T-Shirts"}
         revisions = [_rev(100, "generation", rev_id="r1")]
         with (
@@ -343,7 +343,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
             "Not enough of your sales to price from — standard markdown.",
         )
 
-    async def test_preview_keeps_percent_when_comps_are_thin(self):
+    def test_preview_keeps_percent_when_comps_are_thin(self):
         listing = {"price": 48, "brand": "Nike", "category_path": "Tops > T-Shirts"}
         revisions = [_rev(48, "generation", rev_id="r1")]
         comps = (
@@ -366,7 +366,7 @@ class BuildPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("$20 · eBay", preview["comps"]["text"])
 
 
-class PreviewSellThroughTest(unittest.IsolatedAsyncioTestCase):
+class PreviewSellThroughTest(unittest.TestCase):
     """The seller's own closed sales outrank the round percentage."""
 
     def _outcomes(self, count=8, first=100.0, sold=70.0, days=30):
@@ -383,7 +383,7 @@ class PreviewSellThroughTest(unittest.IsolatedAsyncioTestCase):
             for _ in range(count)
         ]
 
-    async def test_suggestion_comes_from_the_sellers_sales(self):
+    def test_suggestion_comes_from_the_sellers_sales(self):
         listing = {"price": 48, "brand": "Levi's", "category_path": "Women > Jeans"}
         revisions = [_rev(48, "generation", rev_id="r1")]
         with (
@@ -401,7 +401,7 @@ class PreviewSellThroughTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview["sell_through"]["median_days"], 30)
         self.assertEqual(preview["age_days"], 30)
 
-    async def test_comps_do_not_raise_a_deeper_suggestion_from_your_sales(self):
+    def test_comps_do_not_raise_a_deeper_suggestion_from_your_sales(self):
         """Comps override only when they ask for *more* than the price in hand."""
         listing = {"price": 48, "brand": "Levi's", "category_path": "Women > Jeans"}
         revisions = [_rev(48, "generation", rev_id="r1")]
@@ -429,7 +429,7 @@ class PreviewSellThroughTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview["suggested_mode"], "sell_through")
         self.assertEqual(preview["suggested_price"], 33)
 
-    async def test_too_few_sales_falls_back_to_the_percentage(self):
+    def test_too_few_sales_falls_back_to_the_percentage(self):
         listing = {"price": 48, "brand": "Levi's", "category_path": "Women > Jeans"}
         revisions = [_rev(48, "generation", rev_id="r1")]
         with (
@@ -443,7 +443,7 @@ class PreviewSellThroughTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(preview["sell_through"])
         self.assertIn("Not enough of your sales to price from", preview["suggested_reason"])
 
-    async def test_sales_that_ask_for_no_cut_say_so(self):
+    def test_sales_that_ask_for_no_cut_say_so(self):
         """A cohort that sells at full ask leaves the standard step — with a reason."""
         listing = {"price": 48, "brand": "Levi's", "category_path": "Women > Jeans"}
         revisions = [_rev(48, "generation", rev_id="r1")]

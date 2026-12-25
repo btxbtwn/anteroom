@@ -7,11 +7,9 @@ import {
   activeFilterChips,
   activeFilterCount,
   filterListings,
-  labelOptions,
   labelFacets,
   listingStatusTab,
   listingTab,
-  marketplaceOptions,
   marketplaceOptionSets,
   matchesSearch,
   noMatchingListingsMessage,
@@ -21,7 +19,6 @@ import {
   statusCounts,
   visibleInInventory,
   isStale,
-  labelCounts,
   listedDaysAgo,
   marketplaceCounts,
   notListedCount,
@@ -378,13 +375,13 @@ describe("filter options", () => {
   });
 
   it("lists every label once, sorted", () => {
-    expect(labelOptions([tee, boots, { vendoo_labels: ["a19"] }])).toEqual(["A19", "To List", "Vintage"]);
+    expect(labelFacets([tee, boots, { vendoo_labels: ["a19"] }]).labels).toEqual(["A19", "To List", "Vintage"]);
   });
 
   it("keeps Settings' marketplace order and appends the rest", () => {
-    expect(marketplaceOptions(inventory, ["poshmark", "ebay", "mercari"])).toEqual(["poshmark", "ebay", "depop"]);
-    // Asking what is missing from a marketplace needs the ones nothing sits on yet.
-    expect(marketplaceOptions(inventory, ["poshmark", "ebay", "mercari"], true)).toEqual([
+    const { listed, missing } = marketplaceOptionSets(inventory, ["poshmark", "ebay", "mercari"]);
+    expect(listed).toEqual(["poshmark", "ebay", "depop"]);
+    expect(missing).toEqual([
       "poshmark",
       "ebay",
       "mercari",
@@ -397,8 +394,9 @@ describe("filter options", () => {
       ...inventory,
       { ...tee, id: "wild", vendoo_marketplaces: ["ebay", "sellwild"] },
     ];
-    expect(marketplaceOptions(withSellwild, ["ebay", "poshmark"])).toEqual(["ebay", "poshmark", "depop"]);
-    expect(marketplaceOptions(withSellwild, ["ebay", "poshmark"])).not.toContain("sellwild");
+    const { listed, missing } = marketplaceOptionSets(withSellwild, ["ebay", "poshmark"]);
+    expect(listed).toEqual(["ebay", "poshmark", "depop"]);
+    expect(missing).not.toContain("sellwild");
   });
 
   it("counts what is filtering the list", () => {
@@ -413,7 +411,7 @@ describe("filter options", () => {
 
   it("counts what each marketplace and label row would keep", () => {
     expect(marketplaceCounts(inventory)).toEqual({ ebay: 1, poshmark: 1, depop: 1 });
-    expect(labelCounts(inventory)).toEqual({ a19: 1, "to list": 1, vintage: 1 });
+    expect(labelFacets(inventory).counts).toEqual({ a19: 1, "to list": 1, vintage: 1 });
     // The draft carries no marketplaces, so it is already one of the unlisted.
     expect(notListedCount([...inventory, { title: "Nothing yet" }])).toBe(2);
     expect(notListedOnCounts(inventory, ["ebay", "depop"])).toEqual({ ebay: 2, depop: 2 });
@@ -689,13 +687,8 @@ describe("sort and facet passes", () => {
     }
   });
 
-  it("computes marketplace options and label facets in one pass with the same output", () => {
+  it("uses precomputed marketplace counts for missing listings", () => {
     const preferred = ["ebay", "poshmark", "mercari"];
-    expect(marketplaceOptionSets(inventory, preferred)).toEqual({
-      listed: marketplaceOptions(inventory, preferred, false),
-      missing: marketplaceOptions(inventory, preferred, true),
-    });
-    expect(labelFacets(inventory)).toEqual({ labels: labelOptions(inventory), counts: labelCounts(inventory) });
     const carried = marketplaceCounts(inventory);
     expect(notListedOnCounts(inventory, preferred, carried)).toEqual(notListedOnCounts(inventory, preferred));
   });

@@ -111,12 +111,6 @@ async def stream_with_fallback(
     except Exception:
         if yielded:
             raise
-        if fallback_is_stream:
-            async for item in fallback():  # type: ignore[union-attr]
-                yield item
-        else:
-            yield await fallback()  # type: ignore[misc]
-        return
     if not yielded:
         if fallback_is_stream:
             async for item in fallback():  # type: ignore[union-attr]
@@ -144,7 +138,3 @@ async def collect_stream_text(
     if empty_error and not text:
         raise RuntimeError(empty_error)
     return text
-
-
-class BaseProvider:
-    _parse_json_response = staticmethod(parse_json_response)

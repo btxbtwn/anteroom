@@ -121,7 +121,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         cause = {"summary": "s", "fingerprints": ["f"], "correction": "c"}
         self.failure_records = [
             {"sha": self.hist, "pull_request": 1, "run_id": 501, "attempt": 1, "conclusion": "failure",
-             "causes": ["A", "D"], "jobs": [{"id": 5011, "name": "Studio backend Postgres (2/2)", "conclusion": "failure"},
+             "causes": ["A", "D"], "jobs": [{"id": 5011, "name": "Studio backend Postgres (2/4)", "conclusion": "failure"},
                                              {"id": 5012, "name": "CI", "conclusion": "failure"}]},
             {"sha": self.second_hist, "pull_request": 2, "run_id": 502, "attempt": 1, "conclusion": "failure",
              "causes": ["B", "C"], "jobs": [{"id": 5021, "name": "Studio code health", "conclusion": "failure"},
@@ -366,7 +366,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         self.assertEqual(verification.HISTORICAL, "0818154ea8329f0ab3569de1db5cb4f9b40f0e41")
         self.assertEqual(verification.CORRECTED, manifest["final_correction"])
         self.assertEqual(verification.CORRECTED, "82e9e90fe094a9686b028e2a98d1e44fa62dd22d")
-        self.assertEqual(manifest["production_base"], "3804f48e" + manifest["production_base"][8:])
+        self.assertEqual(manifest["production_base"], "3804f48e9da24fbcb6c5473b257a5287285359db")
         self.assertEqual(
             self.gate.HISTORICAL_BASE_IMAGE_DIGEST,
             "sha256:c91731ce811ff476e0a52552dad4b532ba3141be592e2665120a4eaad8c5d381",
@@ -404,18 +404,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
                 )
                 self.assertEqual(eligible, not cheaply_refused)
                 with self.assertRaises(ValueError):
-                    self.gate.verify_historical_checkpoint(
-                        self.repo,
-                        self.head,
-                        self.prod,
-                        self.hist,
-                        pin=bad_pin,
-                        health_url="https://myanteroom.com/api/health",
-                        fetch=self.fake_fetch,
-                        download=self.downloads.__getitem__,
-                        git_fn=self.fake_git,
-                        live_version_fn=lambda _: "0.1.1011",
-                    )
+                    self._verify(pin=bad_pin)
 
         # A skipped or retried corrected browser case must also fail closed end-to-end.
         for mutation in (
@@ -436,18 +425,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
             browser_art["size_in_bytes"] = len(raw)
             browser_art["digest"] = "sha256:" + hashlib.sha256(raw).hexdigest()
             with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, "first attempt"):
-                self.gate.verify_historical_checkpoint(
-                    self.repo,
-                    self.head,
-                    self.prod,
-                    self.hist,
-                    pin=self.pin,
-                    health_url="https://myanteroom.com/api/health",
-                    fetch=self.fake_fetch,
-                    download=self.downloads.__getitem__,
-                    git_fn=self.fake_git,
-                    live_version_fn=lambda _: "0.1.1011",
-                )
+                self._verify()
 
     def test_valid_checkpoint_passes_when_base_live_version_and_receipt_match(self):
         report = self.gate.verify_historical_checkpoint(
@@ -537,12 +515,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         # Cannot apply receipt to a different target SHA (e.g. post_merge or head).
         bad_pin = replace(self.pin, target=self.post_merge)
         with self.assertRaises(ValueError):
-            self.gate.verify_historical_checkpoint(
-                self.repo, self.head, self.prod, self.hist, pin=bad_pin,
-                health_url="https://myanteroom.com/api/health",
-                fetch=self.fake_fetch, download=self.downloads.__getitem__,
-                git_fn=self.fake_git, live_version_fn=lambda _: "0.1.1011",
-            )
+            self._verify(pin=bad_pin)
         # Cannot deploy a head earlier than the verified checkpoint.
         with self.assertRaises(ValueError):
             self.gate.verify_historical_checkpoint(
@@ -562,12 +535,7 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         # Cannot supersede any other failed commit (before or after checkpoint).
         for other_sha in (self.before_hist, self.corr, self.post_merge):
             with self.subTest(other_sha=other_sha), self.assertRaises(ValueError):
-                self.gate.verify_historical_checkpoint(
-                    self.repo, self.head, self.prod, other_sha, pin=self.pin,
-                    health_url="https://myanteroom.com/api/health",
-                    fetch=self.fake_fetch, download=self.downloads.__getitem__,
-                    git_fn=self.fake_git, live_version_fn=lambda _: "0.1.1011",
-                )
+                self._verify(failed_sha=other_sha)
         # Wrong repository fails closed.
         with self.assertRaises(ValueError):
             self.gate.verify_historical_checkpoint(
@@ -594,23 +562,13 @@ class WaitForTestedCodeRecoveryTests(unittest.TestCase):
         # Expired receipt artifact fails closed.
         self.artifacts[0]["expired"] = True
         with self.assertRaises(ValueError):
-            self.gate.verify_historical_checkpoint(
-                self.repo, self.head, self.prod, self.hist, pin=self.pin,
-                health_url="https://myanteroom.com/api/health",
-                fetch=self.fake_fetch, download=self.downloads.__getitem__,
-                git_fn=self.fake_git, live_version_fn=lambda _: "0.1.1011",
-            )
+            self._verify()
         self.artifacts[0]["expired"] = False
 
         # Newer attempt on verification run fails closed.
         self.run["run_attempt"] = 2
         with self.assertRaises(ValueError):
-            self.gate.verify_historical_checkpoint(
-                self.repo, self.head, self.prod, self.hist, pin=self.pin,
-                health_url="https://myanteroom.com/api/health",
-                fetch=self.fake_fetch, download=self.downloads.__getitem__,
-                git_fn=self.fake_git, live_version_fn=lambda _: "0.1.1011",
-            )
+            self._verify()
         self.run["run_attempt"] = 1
 
         # Live production version drift (e.g. partial prior rollout) fails closed.
@@ -1390,7 +1348,7 @@ class WaitForTestedCodePushCoverageTests(unittest.TestCase):
         steps = job.split("\n      - name: ")
         scans = [step for step in steps if step.splitlines()[0] == self.gate.COMMIT_SCOPED_GITLEAKS_STEP]
         self.assertEqual(len(scans), 1)
-        self.assertTrue(scans[0].rstrip().endswith('"$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --redact --verbose'))
+        self.assertTrue(scans[0].rstrip().endswith('"$RUNNER_TEMP/gitleaks" git . --log-opts="-m $range" --redact --verbose'))
         self.assertLess(job.index(scans[0]), job.index('start "validate-skills"'))
 
 
@@ -2286,14 +2244,14 @@ class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
         self.assertEqual(state, "failed")
         self.assertIn("Cross-component backend contract tests", detail)
 
-        # Later run passed both backend shards: supersedes cleanly.
+        # Later run passed all four backend shards: supersedes cleanly.
         routes_backend = dict(routes_skipped)
         routes_backend["actions/runs/102/attempts/1/jobs?per_page=100&page=1"] = {
-            "total_count": 4,
+            "total_count": 6,
             "jobs": [
                 self._job(run_id=102, sha=self.later, name="Studio code health", conclusion="success", steps=[]),
-                self._job(run_id=102, sha=self.later, name="Studio backend (1/2)", conclusion="success"),
-                self._job(run_id=102, sha=self.later, name="Studio backend (2/2)", conclusion="success"),
+                *(self._job(run_id=102, sha=self.later, name=f"Studio backend ({group}/4)", conclusion="success")
+                  for group in range(1, 5)),
                 self._job(run_id=102, sha=self.later, name="CI", conclusion="success"),
             ],
         }
@@ -2302,6 +2260,31 @@ class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
             fetch=lambda path: routes_backend[path], git_fn=self._fake_git,
         )
         self.assertEqual(state, "superseded", detail)
+
+        routes_backend["actions/runs/102/attempts/1/jobs?per_page=100&page=1"]["jobs"][-2]["conclusion"] = "skipped"
+        state, detail = self.gate.verify_later_ci_supersedes_failure(
+            self.repo, self.failed, self.full_span, self.prod, self.later,
+            fetch=lambda path: routes_backend[path], git_fn=self._fake_git,
+        )
+        self.assertEqual(state, "failed", detail)
+
+    def test_skipped_inventory_after_another_failure_requires_pg_evidence(self):
+        run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
+        jobs = [
+            self._job(run_id=101, sha=self.failed, name="Studio backend Postgres (4/4)", conclusion="success"),
+            self._job(run_id=101, sha=self.failed, name="Extension", conclusion="failure"),
+            self._job(run_id=101, sha=self.failed, name="CI", conclusion="failure", steps=[
+                {"name": self.gate.PG_INVENTORY_VERIFY_STEP, "status": "completed", "conclusion": "skipped"},
+            ]),
+        ]
+        routes = {
+            f"actions/workflows/ci.yml/runs?head_sha={self.failed}&event=push&per_page=1": {"workflow_runs": [run]},
+            "actions/runs/101/attempts/1/jobs?per_page=100&page=1": {"total_count": len(jobs), "jobs": jobs},
+        }
+        _, _, failures = self.gate._inspect_failed_push_jobs(
+            self.repo, self.failed, fetch=routes.__getitem__, run_git=self._fake_git,
+        )
+        self.assertIn(self.gate.PG_INVENTORY_VERIFY_TOKEN, failures)
 
     def test_returns_waiting_and_defers_when_later_push_ci_is_still_running(self):
         failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
@@ -2416,10 +2399,10 @@ class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
         failed_run = self._run_payload(run_id=101, sha=self.failed, conclusion="failure", suite_id=901)
         later_run = self._run_payload(run_id=102, sha=self.later, conclusion="success", suite_id=902)
         failed_jobs_payload = {
-            "total_count": 3,
+            "total_count": 5,
             "jobs": [
-                self._job(run_id=101, sha=self.failed, name="Studio backend Postgres (1/2)", conclusion="success"),
-                self._job(run_id=101, sha=self.failed, name="Studio backend Postgres (2/2)", conclusion="success"),
+                *(self._job(run_id=101, sha=self.failed, name=f"Studio backend Postgres ({group}/4)", conclusion="success")
+                  for group in range(1, 5)),
                 self._job(
                     run_id=101,
                     sha=self.failed,
@@ -2464,10 +2447,10 @@ class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
         # Later backend run actually executes and passes Postgres shard verification: supersedes cleanly.
         routes_backend = dict(routes_docs_only)
         routes_backend["actions/runs/102/attempts/1/jobs?per_page=100&page=1"] = {
-            "total_count": 3,
+            "total_count": 5,
             "jobs": [
-                self._job(run_id=102, sha=self.later, name="Studio backend Postgres (1/2)", conclusion="success"),
-                self._job(run_id=102, sha=self.later, name="Studio backend Postgres (2/2)", conclusion="success"),
+                *(self._job(run_id=102, sha=self.later, name=f"Studio backend Postgres ({group}/4)", conclusion="success")
+                  for group in range(1, 5)),
                 self._job(
                     run_id=102,
                     sha=self.later,
@@ -2489,7 +2472,7 @@ class WaitForTestedCodeSupersedingFailureTests(unittest.TestCase):
     def test_deploy_hosted_notify_deduplicates_open_alert_issues(self):
         text = (SCRIPTS_DIR.parent / "workflows" / "deploy-hosted.yml").read_text(encoding="utf-8")
         notify = text[text.index("\n  notify:\n"):]
-        self.assertIn("gh issue list --repo \"$GITHUB_REPOSITORY\" --state open", notify)
+        self.assertIn('gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100"', notify)
         self.assertIn("gh issue comment \"$existing\" --repo \"$GITHUB_REPOSITORY\"", notify)
         self.assertIn("gh issue create --repo \"$GITHUB_REPOSITORY\"", notify)
 

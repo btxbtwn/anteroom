@@ -82,6 +82,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRai
   const [prevConvId, setPrevConvId] = useState(convId);
   if (prevConvId !== convId) {
     setPrevConvId(convId);
+    setSaveError(null);
     setTagSizeShown(false);
   }
 
@@ -145,6 +146,7 @@ export function ItemDetails({ convId, part, garmentHint, manualCost, labelsInRai
   const chooseLocation = async (locationId: string) => {
     try {
       const updated = await api.conversations.update(convId, { stock_location_id: locationId || null });
+      setSaveError(null);
       queryClient.setQueryData(["conversation", convId], updated);
       void queryClient.invalidateQueries({ queryKey: STOCK_LOCATIONS_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });

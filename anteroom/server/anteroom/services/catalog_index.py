@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from anteroom.config import extension_source_dir, skills_dir, user_data_root
 from anteroom.models.catalog import CategorySchema, CategoryTree, CategoryTreeNode
+from anteroom.services.category_lookup import SEARCH_STOPWORDS
 from anteroom.services.category_tree import MARKETPLACES
 from anteroom.services.category_tree_seed import bundled_trees
 
@@ -101,8 +102,7 @@ _META_RE = re.compile(
     r"|^general_path:\s*(?P<general_path>.+?)\s*$"
     r"|^field:\s*(?P<field>.+?)\s*$"
     r"|^symbol:\s*(?P<symbol>.+?)\s*$"
-    r"|^line:\s*(?P<line>\d+)\s*$"
-    r"|^title:\s*(?P<title>.+?)\s*$",
+    r"|^line:\s*(?P<line>\d+)\s*$",
     re.M,
 )
 _HEADING_RE = re.compile(r"(?m)^#{1,3}\s+.+$")
@@ -364,9 +364,7 @@ def _chunk_markdown(text: str) -> list[tuple[str, str]]:
 
 def _marketplace_from_script(path: Path) -> str:
     name = path.stem.casefold().split("-")[0]
-    if name in MARKETPLACES or name == "vendoo":
-        return "general" if name == "vendoo" else name
-    return "extension"
+    return _FORM_MARKETPLACE.get(name, "extension")
 
 
 def _materialize_fill_helpers(root: Path) -> int:
@@ -876,7 +874,7 @@ def ensure_catalog_index(db: Session) -> dict[str, Any]:
 def _parse_doc(content: str) -> dict[str, str]:
     parsed = {
         "kind": "", "marketplace": "", "id": "", "path": "", "general_path": "",
-        "field": "", "symbol": "", "line": "", "title": "",
+        "field": "", "symbol": "", "line": "",
     }
     for match in _META_RE.finditer(content or ""):
         for key, value in match.groupdict().items():
@@ -1086,14 +1084,9 @@ def _lexical_docs(
 
 
 # Tokens that pollute category search when the query is a raw photo-analysis dump.
-_LEXICAL_STOPWORDS = frozenset({
-    "photo", "photos", "photograph", "photographed", "photography", "analysis", "detailed",
-    "images", "image", "background", "visible", "appears", "appear", "seller", "details",
-    "json", "condition", "notes", "please", "classify", "product", "type", "across",
-    "marketplaces", "additional", "observations", "lighting", "wrinkles", "removed",
-    "pair", "flat", "white", "show", "shows", "shown", "item", "based", "about",
+_LEXICAL_STOPWORDS = SEARCH_STOPWORDS | {
     "the", "and", "with", "from", "this", "that", "for", "are", "was", "were", "have",
-})
+}
 
 
 def _lexical_tokens(query: str) -> list[str]:

@@ -178,6 +178,14 @@ struct MarketplaceAutomationTests {
         precondition(PromotionFormat.confirmOn(row, name: name).hasPrefix(
             "Anteroom will share these Poshmark listings to your followers on its own at 09:00, 20:30 (UTC), up to 1,200 a day."))
 
+        var saved = row
+        var selection = edit
+        selection.set("y", included: false)
+        let body = try selection.body(maxDailyCap: 6000).get()
+        saved.recordListings(body)
+        precondition(saved.excludedIDs == selection.excludedIDs)
+        precondition(PromotionFormat.describe(saved, name: name).contains("2 excluded"))
+
         let coverage = try JSONDecoder().decode(PromotionCoverage.self, from: Data(#"""
         {"items":[{"conversation_id":"c1","title":"Coat","listing_id":"p1","listed_days":4,"floor":"20.00","included":true,"too_new":false}],"included":1}
         """#.utf8))

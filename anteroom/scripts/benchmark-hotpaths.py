@@ -83,7 +83,7 @@ MARKETPLACES = ("ebay", "poshmark", "mercari", "depop")
 LABELS = ("Fall Thrift", "Bin A", "Winter Drop", "Premium", "Estate Lot", "Clearance")
 
 
-def _make_heavy_native_forms(title: str, brand: str, size: str, price: float, idx: int) -> dict[str, Any]:
+def _make_heavy_native_forms(brand: str, size: str, idx: int) -> dict[str, Any]:
     """Realistic ~16 KB `_native_forms` payload mirroring cached marketplace schemas."""
     # Realistic option lists & cached form fields that trigger Postgres TOAST compression.
     fields = [
@@ -185,7 +185,7 @@ def _make_listing_json(
             "colour": [color.lower()],
             "price": price,
         },
-        "_native_forms": _make_heavy_native_forms(title, brand, size, price, idx),
+        "_native_forms": _make_heavy_native_forms(brand, size, idx),
     }
 
 
@@ -320,11 +320,9 @@ def seed_shop(db, *, num_items: int = 1000) -> dict[str, Any]:
             generated_specs.append((title, brand, size, color, cat, dept))
 
     active_ids: list[str] = []
-    all_conv_ids: list[str] = []
 
     for i in range(num_items):
         conv_id = f"conv-{i:04d}"
-        all_conv_ids.append(conv_id)
         status = statuses[i]
         if status == "active":
             active_ids.append(conv_id)
@@ -535,7 +533,6 @@ def seed_shop(db, *, num_items: int = 1000) -> dict[str, Any]:
     return {
         "num_items": num_items,
         "active_ids": active_ids,
-        "all_conv_ids": all_conv_ids,
         "auto_id": auto_id,
     }
 
@@ -543,11 +540,6 @@ def seed_shop(db, *, num_items: int = 1000) -> dict[str, Any]:
 def _canonical_hash(payload: Any) -> str:
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _normalize_for_parity(name: str, payload: Any) -> Any:
-    """Strip only inherently clock-varying fields if any remain (clock is pinned anyway)."""
-    return payload
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -761,7 +753,6 @@ def run_benchmark(
         ]
 
         results: dict[str, dict[str, Any]] = {}
-        payloads_for_parity: dict[str, str] = {}
 
         with (
             patch("anteroom.services.photo_store._store", store),
@@ -773,8 +764,7 @@ def run_benchmark(
                 # 1 warm-up run (also captures parity digest)
                 with SessionLocal() as db:
                     sample_out = fn(db)
-                digest = _canonical_hash(_normalize_for_parity(name, sample_out))
-                payloads_for_parity[name] = digest
+                digest = _canonical_hash(sample_out)
 
                 times_ms: list[float] = []
                 query_counts: list[int] = []

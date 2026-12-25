@@ -1189,10 +1189,7 @@ def test_cancelled_sale_keeps_seller_finished_item_settled(env):
 
 
 def test_cancelled_sale_reconcile_preserves_concurrent_seller_finish(env):
-    import json
-
     from sqlalchemy import update as sa_update
-    from anteroom.services.item_status import statuses
 
     item(env.db, "coat", notes={"vendooStatus": "active"})
     sale = line(env.db, "coat", "ebay", order="o1")

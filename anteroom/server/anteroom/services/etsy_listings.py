@@ -22,6 +22,7 @@ from weakref import WeakKeyDictionary
 
 import httpx
 
+from anteroom.services.fill_log import squash_field_key as _key
 from anteroom.services.photo_store import photo_store
 from anteroom.services.etsy_fields import (
     DEFAULT_ETSY_RENEWAL, sanitize_etsy_tags, etsy_eligible, etsy_renewal_raw, etsy_when_made_code, etsy_when_options,
@@ -427,10 +428,6 @@ def _cached_property_gaps(snapshot: dict, context: Context) -> list[dict]:
 
 
 # --- category properties ----------------------------------------------------------
-
-def _key(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
-
 
 # Listing keys that are never category properties.
 _NOT_PROPERTIES = frozenset(_key(key) for key in (

@@ -1,12 +1,13 @@
+import { CopyableSettingsCode } from "./CopyableSettingsCode";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import { backupSummary, formatBytes } from "../backupSummary";
-import { CheckIcon, CopyIcon, TriangleAlertIcon } from "lucide-react";
+import { TriangleAlertIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
-import { SettingsCode, SettingsNote, SettingsRow, SettingsSection } from "./SettingsLayout";
+import { SettingsNote, SettingsRow, SettingsSection } from "./SettingsLayout";
 
 function BackupsSection() {
   const queryClient = useQueryClient();
@@ -190,15 +191,7 @@ function DataFolderRow() {
     queryKey: ["settings-data-folder"],
     queryFn: api.settings.dataFolder,
   });
-  const [copied, setCopied] = useState(false);
   const path = data?.path || "";
-
-  const copy = async () => {
-    if (!path) return;
-    await navigator.clipboard.writeText(path);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
 
   return (
     <SettingsRow
@@ -214,13 +207,7 @@ function DataFolderRow() {
       ) : error ? (
         <SettingsNote tone="error">{(error as Error).message || "Could not load data folder"}</SettingsNote>
       ) : (
-        <div className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 pr-0.5 pl-2">
-          <SettingsCode className="min-w-0 flex-1 truncate bg-transparent px-0">{path}</SettingsCode>
-          <Button size="xs" variant="ghost-muted" onClick={() => void copy()}>
-            {copied ? <CheckIcon /> : <CopyIcon />}
-            {copied ? "Copied" : "Copy path"}
-          </Button>
-        </div>
+        <CopyableSettingsCode value={path} label="Copy path" failureLabel="Could not copy" />
       )}
     </SettingsRow>
   );

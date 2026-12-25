@@ -448,18 +448,24 @@ async function responseError(res: Response): Promise<string> {
 }
 
 export function parseGenerationSse(text: string): { content: string; sawDone: boolean; error: string } {
+  const parser = generationParser();
+  for (const line of text.split("\n")) parser.consume(line);
+  return parser.result();
+}
+
+function generationParser() {
   let content = "";
   let error = "";
   let sawDone = false;
   let eventType = "message";
-  for (const line of text.split("\n")) {
+  function consume(line: string) {
     const next = applyGenerationSseLine(line, eventType);
     eventType = next.eventType;
     if (next.done) sawDone = true;
     if (next.text) content += next.text;
     if (next.error) error += next.error;
   }
-  return { content, sawDone, error };
+  return { consume, result: () => ({ content, sawDone, error }) };
 }
 
 async function readGenerationSse(res: Response): Promise<ReturnType<typeof parseGenerationSse>> {
@@ -467,31 +473,17 @@ async function readGenerationSse(res: Response): Promise<ReturnType<typeof parse
   if (!reader) return parseGenerationSse(await res.text());
   const decoder = new TextDecoder();
   let buffer = "";
-  let content = "";
-  let error = "";
-  let sawDone = false;
-  let eventType = "message";
+  const parser = generationParser();
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() || "";
-    for (const line of lines) {
-      const next = applyGenerationSseLine(line, eventType);
-      eventType = next.eventType;
-      if (next.done) sawDone = true;
-      if (next.text) content += next.text;
-      if (next.error) error += next.error;
-    }
+    for (const line of lines) parser.consume(line);
   }
-  if (buffer) {
-    const next = applyGenerationSseLine(buffer, eventType);
-    if (next.done) sawDone = true;
-    if (next.text) content += next.text;
-    if (next.error) error += next.error;
-  }
-  return { content, sawDone, error };
+  if (buffer) parser.consume(buffer);
+  return parser.result();
 }
 
 function applyGenerationSseLine(

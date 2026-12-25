@@ -59,7 +59,7 @@ final class SellerInputSandboxTests: XCTestCase {
         enter("seller-notes", text: "Found at a local estate sale", app: app)
         enter("seller-flaws", text: "Small mark near hem", app: app)
         enter("seller-labels", text: "Spring, Ready", app: app)
-        attach(app, name: "Seller notes flaws and labels")
+        keep(app, "Seller notes flaws and labels")
         enter("measurement-top-pitToPit", text: "22.5", app: app)
         let picker = app.segmentedControls["seller-garment"]
         XCTAssertTrue(picker.exists)
@@ -68,7 +68,7 @@ final class SellerInputSandboxTests: XCTestCase {
         reveal(picker, app: app)
         picker.buttons["Top"].tap()
         XCTAssertEqual(field("measurement-top-pitToPit", app: app).value as? String, "22.5")
-        attach(app, name: "Seller inputs before save")
+        keep(app, "Seller inputs before save")
         let done = app.toolbars.buttons["Done"].firstMatch
         if done.exists { done.tap() }
         app.navigationBars[name].buttons["Save"].tap()
@@ -92,7 +92,7 @@ final class SellerInputSandboxTests: XCTestCase {
         reveal(app.segmentedControls["seller-garment"], app: app)
         app.segmentedControls["seller-garment"].buttons["Pants"].tap()
         XCTAssertEqual(field("measurement-pants-waist", app: app).value as? String, "16")
-        attach(app, name: "Reopened garment measurements")
+        keep(app, "Reopened garment measurements")
     }
 
     private func expectValue(_ id: String, _ text: String, app: XCUIApplication) {
@@ -147,12 +147,6 @@ final class SellerInputSandboxTests: XCTestCase {
         XCTAssertTrue(control.isHittable)
     }
 
-    private func attach(_ app: XCUIApplication, name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 @MainActor
@@ -169,10 +163,7 @@ final class AppearanceSandboxTests: XCTestCase {
             picker.tap()
             app.buttons[choice].tap()
             waitForValue(choice, picker: picker)
-            let screenshot = XCTAttachment(screenshot: app.screenshot())
-            screenshot.name = "Appearance \(choice)"
-            screenshot.lifetime = .keepAlways
-            add(screenshot)
+            keep(app, "Appearance \(choice)")
             app.terminate()
             launchSandbox(app)
             openSettings(app)
@@ -261,12 +252,6 @@ final class DestinationSandboxTests: XCTestCase {
         keep(app, "Settings Providers")
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// Settings → Account → Delete account explains what goes and what stays
@@ -287,10 +272,7 @@ final class AccountDeletionSandboxTests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'stay there'")).firstMatch.exists,
                       "The confirmation says live marketplace listings stay")
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Delete account confirmation"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        keep(app, "Delete account confirmation")
         alert.buttons["Cancel"].tap()
         XCTAssertTrue(delete.waitForExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.firstMatch.exists, "Cancelling keeps the seller signed in")
@@ -318,12 +300,6 @@ final class AnalyticsSandboxTests: XCTestCase {
         keep(app, "Analytics weekly chart")
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// The business assistant answers a starter question on the sandbox's fake
@@ -367,12 +343,6 @@ final class AssistantSandboxTests: XCTestCase {
         XCTAssertTrue(answer.waitForExistence(timeout: 20), "Reopening the conversation shows the saved answer")
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// The eBay tab draws eBay's own form: links that open more fields, offer
@@ -415,12 +385,6 @@ final class EbayFormSandboxTests: XCTestCase {
         app.buttons["Cancel"].firstMatch.tap()
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// Actual automation views with sandbox-only terminal history. These tests
@@ -450,10 +414,7 @@ final class AutomationOffersSandboxTests: XCTestCase {
         let throughValue = through.value as? String
         XCTAssertNotNil(fromValue)
         XCTAssertNotNil(throughValue)
-        let before = XCTAttachment(screenshot: app.screenshot())
-        before.name = "Offer activity custom dates before refresh"
-        before.lifetime = .keepAlways
-        add(before)
+        keep(app, "Offer activity custom dates before refresh")
         // Drag from the top of the list to trigger the page's actual refresh.
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 10))
@@ -464,10 +425,7 @@ final class AutomationOffersSandboxTests: XCTestCase {
         XCTAssertEqual(from.value as? String, fromValue)
         XCTAssertEqual(through.value as? String, throughValue)
         XCTAssertTrue(period.exists)
-        let after = XCTAttachment(screenshot: app.screenshot())
-        after.name = "Offer activity custom dates after refresh"
-        after.lifetime = .keepAlways
-        add(after)
+        keep(app, "Offer activity custom dates after refresh")
     }
 
     func testOfferOverviewAndEvidence() {
@@ -551,12 +509,6 @@ final class AutomationOffersSandboxTests: XCTestCase {
                       "Expected offer content must be fully visible without horizontal scrolling")
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// iPad only: the inventory list stays beside the open listing, and unsaved
@@ -601,10 +553,7 @@ final class IPadSandboxTests: XCTestCase {
         let edited = "\(name) edited"
         enterListingTitle(edited, app: app)
         XCTAssertTrue(app.navigationBars[edited].waitForExistence(timeout: 15))
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "iPad editor beside the list"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        keep(app, "iPad editor beside the list")
         openNewListing(app)
 
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
@@ -618,6 +567,14 @@ final class IPadSandboxTests: XCTestCase {
 }
 
 fileprivate extension XCTestCase {
+    @MainActor
+    func keep(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     @MainActor
     func enterListingTitle(_ text: String, app: XCUIApplication) {
         // The editor's Title field sits below photos and seller inputs.
@@ -725,7 +682,7 @@ final class PolishScreenshotTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Median days to sell"].waitForExistence(timeout: 30))
             keep(app, "\(theme): Inventory analytics")
             openMorePage("Automations", app: app)
-            _ = app.staticTexts["Your automations"].waitForExistence(timeout: 30)
+            XCTAssertTrue(app.staticTexts["Your automations"].waitForExistence(timeout: 30))
             keep(app, "\(theme): Automations")
             openMorePage("Settings", app: app)
             // About is below the first screen now that Notifications is in
@@ -755,12 +712,6 @@ final class PolishScreenshotTests: XCTestCase {
         waitForExpectations(timeout: 15)
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// The listing's core flows: a new draft left untouched leaves nothing behind,
@@ -872,13 +823,13 @@ final class CoreFlowSandboxTests: XCTestCase {
         let list = app.buttons["List on eBay"]
         XCTAssertTrue(list.waitForExistence(timeout: 60), "The marketplace tab has its own List button")
         keep(app, "eBay tab action")
-        if list.isEnabled {
-            list.tap()
-            // The confirmation names the marketplace; Cancel leaves everything as it was.
-            let cancel = app.buttons["Cancel"].firstMatch
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'on eBay?'")).firstMatch.waitForExistence(timeout: 10))
-            cancel.tap()
-        }
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: list)
+        waitForExpectations(timeout: 30)
+        list.tap()
+        // The confirmation names the marketplace; Cancel leaves everything as it was.
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'on eBay?'")).firstMatch.waitForExistence(timeout: 10))
+        cancel.tap()
 
         app.buttons["More actions…"].tap()
         XCTAssertTrue(app.navigationBars["Marketplaces"].waitForExistence(timeout: 15))
@@ -887,12 +838,6 @@ final class CoreFlowSandboxTests: XCTestCase {
         keep(app, "Manage marketplaces")
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// Today comes first in the tab bar, badged with the alerts that need
@@ -953,12 +898,6 @@ final class TodaySandboxTests: XCTestCase {
         waitForExpectations(timeout: 30)
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// Mark as sold records the sale only and offers Delist for the rest behind
@@ -1052,12 +991,6 @@ final class SoldAndScheduleSandboxTests: XCTestCase {
         XCTAssertTrue(markSold.isHittable, "Mark as sold is offered")
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// The camera stays open between shots. On the sandbox the simulator has no
@@ -1119,12 +1052,6 @@ final class CameraSandboxTests: XCTestCase {
         }
     }
 
-    private func keep(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
 }
 
 /// Opening history (like the assistant and marketplaces) with unsaved edits
@@ -1151,10 +1078,7 @@ final class EditorAutosaveSandboxTests: XCTestCase {
         }
         history.tap()
         XCTAssertTrue(app.navigationBars["Listing history"].waitForExistence(timeout: 30), "History opens after saving")
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "History opened after saving"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        keep(app, "History opened after saving")
         app.buttons["Done"].firstMatch.tap()
         expectation(for: NSPredicate(format: "enabled == false"), evaluatedWith: app.navigationBars[name].buttons["Save"])
         waitForExpectations(timeout: 30)

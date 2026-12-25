@@ -53,7 +53,6 @@ STOP_BEFORE_BUILD = (
     "Before build and migrations (the gate checks CI at `Wait for CI on the code being shipped`, "
     "before `Build the image` and `Apply pending migrations`; nothing was built or migrated for this candidate)."
 )
-CI_GATE_STOP = STOP_BEFORE_BUILD
 
 _MERGE_PR_RE = re.compile(r"Merge pull request #(\d+)\b")
 _SUBJECT_PR_RE = re.compile(r"\(#(\d+)\)\s*$")
@@ -105,7 +104,6 @@ class BlockerReport:
     failed_checks: tuple[FailedCheck, ...]
     failed_tests: tuple[str, ...]
     gate_stop: str
-    gate_stop_known: bool
     owner: str = ""
     fingerprint: str = ""
     notes: tuple[str, ...] = field(default_factory=tuple)
@@ -348,11 +346,10 @@ def analyze(
             continue
 
         # queued, in_progress, waiting, requested, or any other non-completed state
-        shown = conclusion if status == "completed" else status
         span.append(
             SpanCommit(
                 sha, "pending", conclusion, pr, subject, run_id, attempt, url,
-                note=f"CI is {shown}.",
+                note=f"CI is {status}.",
             )
         )
         if first_pending is None:
@@ -407,8 +404,6 @@ def analyze(
             p_id, p_attempt, _, _ = _run_identity(pending_run)
             pending_run_id = p_id
             pending_run_url = direct_run_url(repo, p_id, p_attempt, server_url=server_url)
-        elif pending_status == "missing":
-            pending_run_url = ""
 
     if state in ("failed_current_candidate", "failed_ancestor"):
         stop = None
@@ -425,8 +420,7 @@ def analyze(
                 json.JSONDecodeError,
             ) as error:
                 notes.append(f"Could not read the latest Deploy hosted stop point: {error}")
-        gate_stop = stop or CI_GATE_STOP
-        gate_stop_known = True
+        gate_stop = stop or STOP_BEFORE_BUILD
     elif state == "pending_ci":
         stop = None
         if deploy_stop_fn is not None:
@@ -442,11 +436,9 @@ def analyze(
                 json.JSONDecodeError,
             ) as error:
                 notes.append(f"Could not read the latest Deploy hosted stop point: {error}")
-        gate_stop = stop or CI_GATE_STOP
-        gate_stop_known = True
+        gate_stop = stop or STOP_BEFORE_BUILD
     else:
         gate_stop = "Not applicable: no blocking CI in the current span."
-        gate_stop_known = False
 
     blocking_run_id = failed_run_id if state in FAILED_STATES else pending_run_id
     fingerprint = _fingerprint(
@@ -481,7 +473,6 @@ def analyze(
         failed_checks=failed_checks,
         failed_tests=failed_tests_tuple,
         gate_stop=gate_stop,
-        gate_stop_known=gate_stop_known,
         owner=owner,
         fingerprint=fingerprint,
         notes=tuple(notes),
@@ -816,9 +807,6 @@ def _default_supersede_fn(repo: str) -> Callable[[str, list[str], str | None, st
     def fetch(path: str):
         return default_api_json(f"repos/{repo}/{path}")
 
-    def show_git(*args: str) -> str:
-        return default_git(*args)
-
     def supersede(sha: str, all_checked: list[str], production: str | None, head: str):
         return gate.verify_later_ci_supersedes_failure(
             repo,
@@ -827,7 +815,7 @@ def _default_supersede_fn(repo: str) -> Callable[[str, list[str], str | None, st
             production,
             head,
             fetch=fetch,
-            git_fn=show_git,
+            git_fn=default_git,
         )
 
     return supersede

@@ -1040,6 +1040,31 @@ class PromotionAutomationsTest(unittest.TestCase):
         self.assertEqual(len(body["items"]), 203)
         self.assertEqual(many, few)
 
+    def test_waterfall_shipping_takes_precedence_at_send(self):
+        saved = self.create({**OFFER, "minimum_price": "30", "shipping_label": None,
+                             "waterfall_steps": [{"discount_percent": 20, "delay_minutes": 0, "shipping_label": "-$1.50"}]})
+        self.enable(saved["id"])
+        self.due(saved["id"])
+        self.tick()
+        self.assertEqual([payload["shipping_discount_id"] for payload in self.promoted()], [DISCOUNT] * len(self.items))
+
+    def test_changed_waterfall_shipping_blocks_the_reviewed_offer(self):
+        step = {"discount_percent": 20, "delay_minutes": 0, "shipping_label": "-$1.50"}
+        saved = self.create({**OFFER, "minimum_price": "30", "waterfall_steps": [step]})
+        self.enable(saved["id"])
+        self.due(saved["id"])
+
+        def change_step():
+            self.db.query(PromotionAutomation).filter_by(id=saved["id"]).update({
+                "waterfall_steps": [{**step, "step": 1, "shipping_label": "Free"}],
+            })
+            self.db.commit()
+
+        self.on_check = change_step
+        self.tick()
+        self.assertEqual(self.promoted(), [])
+        self.assertIn("changed", self.db.query(PromotionRun).one().note)
+
     def test_offers_go_only_above_the_floor_to_new_likers_with_the_chosen_shipping(self):
         (first, first_post), (second, second_post), (third, _post) = self.items
         for conv, post, cents in ((first, first_post, 3000), (second, second_post, 4500)):

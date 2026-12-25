@@ -428,29 +428,23 @@ async def _run_subprocess(
             if not isinstance(msg, dict):
                 raise ValueError("Invalid runner frame")
             msg_type = msg.get("type")
-            if msg_type == "journal_set":
+            if msg_type in ("journal_set", "journal_remove"):
                 seq = msg.get("seq")
-                entries = msg.get("entries")
+                saving = msg_type == "journal_set"
                 try:
-                    if isinstance(entries, dict):
-                        await in_worker_session(cloud_sessions.upsert_journals, marketplace, entries)
+                    if saving:
+                        entries = msg.get("entries")
+                        if isinstance(entries, dict):
+                            await in_worker_session(cloud_sessions.upsert_journals, marketplace, entries)
+                    else:
+                        keys = msg.get("keys")
+                        if isinstance(keys, list):
+                            await in_worker_session(cloud_sessions.delete_journals, marketplace, keys)
                     ack = {"type": "journal_ack", "seq": seq, "ok": True}
                 except Exception as exc:
-                    log.warning("Failed to persist cloud journal: %s", type(exc).__name__)
-                    ack = {"type": "journal_ack", "seq": seq, "ok": False, "error": "Could not save operation journal."}
-                if not proc.stdin.is_closing():
-                    proc.stdin.write((json.dumps(ack) + "\n").encode("utf-8"))
-                    await proc.stdin.drain()
-            elif msg_type == "journal_remove":
-                seq = msg.get("seq")
-                keys = msg.get("keys")
-                try:
-                    if isinstance(keys, list):
-                        await in_worker_session(cloud_sessions.delete_journals, marketplace, keys)
-                    ack = {"type": "journal_ack", "seq": seq, "ok": True}
-                except Exception as exc:
-                    log.warning("Failed to prune cloud journal: %s", type(exc).__name__)
-                    ack = {"type": "journal_ack", "seq": seq, "ok": False, "error": "Could not prune operation journal."}
+                    log.warning("Failed to %s cloud journal: %s", "persist" if saving else "prune", type(exc).__name__)
+                    error = "Could not save operation journal." if saving else "Could not prune operation journal."
+                    ack = {"type": "journal_ack", "seq": seq, "ok": False, "error": error}
                 if not proc.stdin.is_closing():
                     proc.stdin.write((json.dumps(ack) + "\n").encode("utf-8"))
                     await proc.stdin.drain()
