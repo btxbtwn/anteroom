@@ -167,3 +167,53 @@ def test_each_catch_up_also_fills_older_sale_amounts_even_after_a_failed_read(se
     recover.side_effect = RuntimeError("private provider response")
     asyncio.run(sync.refresh())
     sync.order_amounts.backfill.assert_awaited_once_with("ebay", factory)
+
+
+def test_cooldown_ticks_skip_sale_detection_lookup(setup_sync, monkeypatch):
+    recover, _factory, clock = setup_sync
+    accounts = {
+        "ebay": {"accountId": "seller", "connectedAt": 123},
+        "etsy": {"accountId": "shop", "connectedAt": 456},
+    }
+    monkeypatch.setattr("anteroom.services.keychain.get_marketplace_accounts", lambda: accounts)
+    detection = MagicMock(return_value=True)
+    monkeypatch.setattr(sync, "sale_detection_enabled", detection)
+
+    asyncio.run(sync.refresh())
+    assert recover.await_count == 2
+    assert detection.call_count == 2
+    detection.reset_mock()
+
+    for _ in range(10):
+        clock[0] += 25  # stays within INTERVAL_S = 300
+        asyncio.run(sync.refresh())
+
+    assert detection.call_count == 0
+    assert recover.await_count == 2
+
+
+def test_due_tick_respects_disabled_detection_and_reconnect_triggers_immediately(setup_sync, monkeypatch):
+    recover, _factory, clock = setup_sync
+    accounts = {"ebay": {"accountId": "seller", "connectedAt": 123}}
+    monkeypatch.setattr("anteroom.services.keychain.get_marketplace_accounts", lambda: accounts)
+    detection = MagicMock(return_value=True)
+    monkeypatch.setattr(sync, "sale_detection_enabled", detection)
+
+    asyncio.run(sync.refresh())
+    assert recover.await_count == 1
+    detection.reset_mock()
+
+    # Reconnecting (connectedAt changes) bypasses the old cooldown immediately.
+    accounts["ebay"] = {"accountId": "seller", "connectedAt": 999}
+    clock[0] += 30
+    asyncio.run(sync.refresh())
+    assert detection.call_count == 1
+    assert recover.await_count == 2
+    detection.reset_mock()
+
+    # Once the new cooldown expires, sale_detection_enabled=False still blocks recovery.
+    detection.return_value = False
+    clock[0] += sync.INTERVAL_S
+    asyncio.run(sync.refresh())
+    assert detection.call_count == 1
+    assert recover.await_count == 2
