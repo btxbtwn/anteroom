@@ -782,3 +782,201 @@ def test_send_registers_marketplace_work_and_draining_stops_new_sends(offers, mo
         assert len(offers.remote.sends) == 1
     finally:
         process_handoff.reset()
+
+
+def test_preview_batches_db_work_into_two_worker_sessions_and_constant_queries(offers, monkeypatch):
+    for index in range(10):
+        listing_id = str(200000000000 + index)
+        offers.db.add(Conversation(
+            id=f"batch-{index}",
+            title=f"Jacket {index}",
+            status="active",
+            notes=merge_notes(None, {"vendooListingUrls": {"ebay": f"https://www.ebay.com/itm/{listing_id}"}}),
+        ))
+        offers.remote.eligible_ids.append(listing_id)
+    offers.db.commit()
+
+    def measure(count: int) -> tuple[int, int, int]:
+        worker_sessions = 0
+        orig_in_worker = ebay_offers.in_worker_session
+
+        async def counted_worker(*args, **kwargs):
+            nonlocal worker_sessions
+            worker_sessions += 1
+            return await orig_in_worker(*args, **kwargs)
+
+        statements: list[str] = []
+        selects: list[str] = []
+
+        def on_exec(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        engine = offers.db.get_bind()
+        with monkeypatch.context() as patcher:
+            patcher.setattr(ebay_offers, "in_worker_session", counted_worker)
+            event.listen(engine, "before_cursor_execute", on_exec)
+            try:
+                response = offers.client.post("/api/ebay-offers/preview", json={
+                    "selections": [
+                        {"conversation_id": f"batch-{index}", "minimum_price": "30.00"}
+                        for index in range(count)
+                    ],
+                    "discount_percent": 10,
+                })
+            finally:
+                event.remove(engine, "before_cursor_execute", on_exec)
+        assert response.status_code == 200, response.text
+        rows = response.json()["offers"]
+        assert len(rows) == count
+        assert all(row["state"] == "preview" and row["eligible"] for row in rows)
+        return worker_sessions, len(statements), len(selects)
+
+    sessions_2, total_2, selects_2 = measure(2)
+    # Clear attempts/rules between measurements so both runs exercise the exact same insert path.
+    offers.db.query(EbayOfferAttempt).delete()
+    offers.db.query(EbayOfferRule).delete()
+    offers.db.commit()
+    sessions_10, total_10, selects_10 = measure(10)
+
+    assert sessions_2 == 2
+    assert sessions_10 == 2
+    assert total_10 == total_2
+    assert selects_10 == selects_2
+    assert total_10 <= 14
+
+
+def test_preview_duplicate_listing_id_marks_seen_before_local_check(offers):
+    # Put the first item on 24-hour cooldown so its _local_check fails.
+    offers.db.add(EbayOfferRule(
+        id="rule-cooldown",
+        account_id="seller-1",
+        listing_id=ITEM_ID,
+        conversation_id="coat",
+        discount_percent=10,
+        minimum_price_cents=3000,
+        enabled=False,
+        last_attempt_at=ebay_offers.now(),
+    ))
+    offers.db.add(Conversation(
+        id="coat-dup",
+        title="Duplicate coat",
+        status="active",
+        notes=merge_notes(None, {"vendooListingUrls": {"ebay": f"https://www.ebay.com/itm/{ITEM_ID}"}}),
+    ))
+    offers.db.commit()
+
+    response = offers.client.post("/api/ebay-offers/preview", json={
+        "selections": [
+            {"conversation_id": "coat", "minimum_price": "30.00"},
+            {"conversation_id": "coat-dup", "minimum_price": "30.00"},
+        ],
+        "discount_percent": 10,
+    })
+    assert response.status_code == 200, response.text
+    rows = response.json()["offers"]
+    assert len(rows) == 2
+    assert rows[0]["state"] == "skipped"
+    assert "last 24 hours" in rows[0]["note"]
+    assert rows[1]["state"] == "skipped"
+    assert rows[1]["note"] == "Select a distinct listing with a linked eBay listing."
+
+
+def test_preview_phase3_error_isolation_and_ordering_parity(offers, monkeypatch):
+    # Prepare multiple items for a mixed-outcome batch.
+    for cid, lid, title in [
+        ("item-a", "200000000001", "Item A"),
+        ("item-floor", "200000000002", "Item Floor"),
+        ("item-b", "200000000003", "Item B"),
+        ("item-race", "200000000004", "Item Race"),
+        ("item-c", "200000000005", "Item C"),
+    ]:
+        offers.db.add(Conversation(
+            id=cid,
+            title=title,
+            status="active",
+            notes=merge_notes(None, {"vendooListingUrls": {"ebay": f"https://www.ebay.com/itm/{lid}"}}),
+        ))
+        offers.remote.eligible_ids.append(lid)
+    # Existing rule for item-race pointing at a different conversation so we can verify
+    # a Phase 3 failure does NOT mutate conversation_id, enabled, or waterfall_steps.
+    offers.db.add(EbayOfferRule(
+        id="rule-race",
+        account_id="seller-1",
+        listing_id="200000000004",
+        conversation_id="coat",
+        discount_percent=10,
+        minimum_price_cents=3000,
+        enabled=True,
+        waterfall_steps=None,
+    ))
+    offers.db.commit()
+
+    orig_listing_price = ebay_api.listing_price
+
+    def record_midflight_sale() -> None:
+        with offers.sessions() as session:
+            session.add(MarketplaceSale(
+                marketplace="etsy",
+                order_id="race-order",
+                line_id="race-line",
+                conversation_id="item-race",
+            ))
+            session.commit()
+
+    async def price_with_midflight_sale(listing_id: str) -> int:
+        price = await orig_listing_price(listing_id)
+        if listing_id == "200000000004":
+            # Simulate a sale arriving between Phase 1 and Phase 3 off the event loop.
+            await asyncio.to_thread(record_midflight_sale)
+        return price
+
+    monkeypatch.setattr(ebay_api, "listing_price", price_with_midflight_sale)
+
+    selections = [
+        {"conversation_id": "missing-id", "minimum_price": "30.00"},
+        {"conversation_id": "item-a", "minimum_price": "30.00"},
+        {"conversation_id": "item-floor", "minimum_price": "49.00"},
+        {"conversation_id": "item-a", "minimum_price": "30.00"},
+        {"conversation_id": "item-b", "minimum_price": "30.00"},
+        {"conversation_id": "item-race", "minimum_price": "30.00"},
+        {"conversation_id": "item-c", "minimum_price": "30.00"},
+    ]
+    response = offers.client.post("/api/ebay-offers/preview", json={
+        "selections": selections,
+        "discount_percent": 10,
+        "waterfall_steps": [{"discount_percent": 10, "delay_minutes": 0}],
+    })
+    assert response.status_code == 200, response.text
+    rows = response.json()["offers"]
+
+    # Ordering parity: output order matches selections order 1:1.
+    assert [row["conversationId"] for row in rows] == [s["conversation_id"] for s in selections]
+    assert [row["state"] for row in rows] == [
+        "skipped",  # missing-id (Phase 1)
+        "preview",  # item-a
+        "skipped",  # item-floor (Phase 2: offer $45 < floor $49)
+        "skipped",  # duplicate item-a (Phase 1)
+        "preview",  # item-b
+        "skipped",  # item-race (Phase 3: sold mid-flight)
+        "preview",  # item-c
+    ]
+    # Skipped items omit 'eligible'; saved previews include 'eligible'.
+    for row in rows:
+        if row["state"] == "skipped":
+            assert "eligible" not in row
+        else:
+            assert row["eligible"] is True
+            assert row["offerPrice"] == "45.00"
+    assert "reported this item sold" in rows[5]["note"]
+
+    # Sibling items were saved cleanly and the failed item's rule was not mutated.
+    offers.db.expire_all()
+    race_rule = offers.db.get(EbayOfferRule, "rule-race")
+    assert race_rule is not None
+    assert race_rule.conversation_id == "coat"
+    assert race_rule.enabled is True
+    assert race_rule.waterfall_steps is None
+    assert offers.db.query(EbayOfferAttempt).filter_by(rule_id="rule-race").count() == 0
+    assert offers.db.query(EbayOfferAttempt).filter_by(state="preview").count() == 3

@@ -2,13 +2,17 @@ import { test, expect } from "@playwright/test";
 
 test.setTimeout(60_000);
 
+// Vite serves the source entry in development and a hashed ES module in preview.
+const applicationEntry = (url: URL) => url.pathname === "/src/cloud/main.tsx"
+  || /^\/assets\/cloud-[\w-]+\.js$/.test(url.pathname);
+
 for (const theme of ["light", "dark"]) {
   test(`startup is visible before JavaScript loads in ${theme} mode`, async ({ page }, info) => {
     if (info.project.name === "desktop") await page.setViewportSize({ width: 1440, height: 900 });
     await page.addInitScript(value => localStorage.setItem("anteroom:theme", value), theme);
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    await page.route("**/src/cloud/main.tsx", async route => { await gate; await route.continue(); });
+    await page.route(applicationEntry, async route => { await gate; await route.continue(); });
     try {
       await page.goto("/?sign-in", { waitUntil: "commit" });
       await expect(page.getByRole("heading", { name: "Anteroom", exact: true })).toBeVisible();
@@ -23,7 +27,7 @@ for (const theme of ["light", "dark"]) {
 }
 
 test("a failed application download shows how to reload before React starts", async ({ page }, info) => {
-  await page.route("**/src/cloud/main.tsx", route => route.abort("failed"), { times: 1 });
+  await page.route(applicationEntry, route => route.abort("failed"), { times: 1 });
   await page.goto("/?sign-in");
   await expect(page.getByRole("alert")).toHaveText("Could not load Anteroom. Reload to try again.");
   await expect(page.locator(".startup-spinner")).toBeHidden();
@@ -38,7 +42,7 @@ test("a slow application download offers a reload while the browser waits", asyn
   await page.clock.install();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/src/cloud/main.tsx", async route => { await gate; await route.continue(); });
+  await page.route(applicationEntry, async route => { await gate; await route.continue(); });
   try {
     await page.goto("/?sign-in", { waitUntil: "commit" });
     await expect(page.getByRole("status")).toHaveText("Getting things ready…");

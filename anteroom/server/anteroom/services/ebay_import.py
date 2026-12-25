@@ -36,14 +36,20 @@ async def active_listings(client: EbayClient, page_number: int) -> dict:
 
 
 def _candidate_page(db: Session, active: ET.Element, page_number: int) -> dict:
+    from anteroom.services import import_reviews
     from anteroom.services.chrome_import import match_candidates, suggested_match
 
     items = match_candidates(db)
+    parsed_items = [
+        (identifier, item)
+        for item in active.findall("e:ItemArray/e:Item", NS)
+        if (identifier := item.findtext("e:ItemID", namespaces=NS) or "").isdigit()
+    ]
+    listing_ids = [identifier for identifier, _ in parsed_items]
+    owners_by_id = inventory_import.owners_for_listings(db, "ebay", listing_ids)
+    rejected_by_id = import_reviews.rejected_items_for_listings(db, "ebay", listing_ids)
     rows = []
-    for item in active.findall("e:ItemArray/e:Item", NS):
-        identifier = item.findtext("e:ItemID", namespaces=NS) or ""
-        if not identifier.isdigit():
-            continue
+    for identifier, item in parsed_items:
         price = item.find("e:SellingStatus/e:CurrentPrice", NS)
         total = _number(item.findtext("e:Quantity", namespaces=NS))
         sold = _number(item.findtext("e:SellingStatus/e:QuantitySold", namespaces=NS))
@@ -54,17 +60,26 @@ def _candidate_page(db: Session, active: ET.Element, page_number: int) -> dict:
             reason = "This import supports fixed-price listings."
         elif price is None or price.get("currencyID") != "USD":
             reason = "This import supports listings priced in USD."
-        try:
-            existing = inventory_import.owner(db, "ebay", identifier)
-        except inventory_import.ImportConflict as exc:
-            existing, reason = None, str(exc)
+        existing_id = None
+        owner_ids = owners_by_id.get(identifier) or []
+        if len(owner_ids) > 1:
+            reason = "This listing matches more than one Anteroom item. Resolve the duplicate inventory first."
+        elif len(owner_ids) == 1:
+            existing_id = owner_ids[0]
         title = item.findtext("e:Title", namespaces=NS) or identifier
         usd = price.text if price is not None and price.get("currencyID") == "USD" else None
         # An existing item can be linked to even a listing this import cannot copy.
-        match = None if existing or "more than one" in (reason or "") else suggested_match(db, "ebay", identifier, title, _float(usd), items)
+        match = (
+            None
+            if existing_id or "more than one" in (reason or "")
+            else suggested_match(
+                db, "ebay", identifier, title, _float(usd), items,
+                rejected=rejected_by_id.get(identifier, set()),
+            )
+        )
         rows.append({"id": identifier, "title": title, "price": usd,
                      "quantity": max(0, total - sold) if total is not None and sold is not None else None,
-                     "reason": reason, "conversation_id": existing.id if existing else None, "match": match})
+                     "reason": reason, "conversation_id": existing_id, "match": match})
     pages = _number(active.findtext("e:PaginationResult/e:TotalNumberOfPages", namespaces=NS))
     total = _number(active.findtext("e:PaginationResult/e:TotalNumberOfEntries", namespaces=NS))
     return {"rows": rows, "page": page_number, "total": total,

@@ -640,6 +640,7 @@ struct MultiOptionSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var index: OptionIndex?
 
     init(title: String, selection: [String], options: [String], allowsCustom: Bool, maxValues: Int?,
          onDone: @escaping ([String]) -> Void) {
@@ -654,33 +655,27 @@ struct MultiOptionSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Group {
-                    if allowsCustom, !needle.isEmpty, !all.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }) {
+                if let index {
+                    if allowsCustom, !needle.isEmpty, !index.hasName(needle),
+                       !custom.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }) {
                         Button("Add \"\(needle)\"") {
                             toggle(needle)
                             search = ""
                         }
                         .disabled(full)
                     }
-                    ForEach(filtered, id: \.self) { option in
-                        Button { toggle(option) } label: {
-                            HStack {
-                                Text(option).foregroundStyle(.primary)
-                                Spacer()
-                                if selection.contains(option) {
-                                    Image(systemName: "checkmark").foregroundStyle(WorkspaceStyle.accent)
-                                }
-                            }
-                            .frame(minHeight: 32)
-                            .contentShape(Rectangle())
-                        }
-                        .disabled(full && !selection.contains(option))
-                        .accessibilityAddTraits(selection.contains(option) ? .isSelected : [])
+                    ForEach(custom.filter { needle.isEmpty || $0.localizedCaseInsensitiveContains(needle) }, id: \.self) {
+                        row($0)
                     }
+                    OptionRows(index: index, search: search, showEmpty: false, row: row)
                 }
-                .listRowBackground(WorkspaceStyle.surface)
             }
             .workspaceGroupedList()
+            .task(id: options) {
+                index = nil
+                let built = await OptionIndex.build(options)
+                if !Task.isCancelled { index = built }
+            }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .navigationTitle(maxValues.map { "\(title) (\(selection.count)/\($0))" } ?? title)
             .navigationBarTitleDisplayMode(.inline)
@@ -700,9 +695,22 @@ struct MultiOptionSheet: View {
     private var needle: String { search.trimmingCharacters(in: .whitespaces) }
     private var full: Bool { maxValues.map { selection.count >= $0 } ?? false }
     /// Saved custom values stay listed so they can be removed.
-    private var all: [String] { options + selection.filter { !options.contains($0) } }
-    private var filtered: [String] {
-        needle.isEmpty ? all : all.filter { $0.localizedCaseInsensitiveContains(needle) }
+    private var custom: [String] { selection.filter { index?.contains($0) == false } }
+
+    private func row(_ option: String) -> some View {
+        Button { toggle(option) } label: {
+            HStack {
+                Text(option).foregroundStyle(.primary)
+                Spacer()
+                if selection.contains(option) {
+                    Image(systemName: "checkmark").foregroundStyle(WorkspaceStyle.accent)
+                }
+            }
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .disabled(full && !selection.contains(option))
+        .accessibilityAddTraits(selection.contains(option) ? .isSelected : [])
     }
 
     private func toggle(_ option: String) {

@@ -45,7 +45,12 @@ async function runCloudMarketplaceCommand(command, photos) {
     return { ok: true };
   }
   if (photos.length) {
-    relayedPhotos.set(jobId, new Map(photos.map(photo => [photo.id, { base64: photo.base64, mime_type: photo.mime_type }])));
+    relayedPhotos.set(jobId, new Map(photos.map(photo => [
+      photo.id,
+      photo.bytes instanceof Uint8Array
+        ? { bytes: photo.bytes, mime_type: photo.mime_type }
+        : { base64: photo.base64, mime_type: photo.mime_type },
+    ])));
   }
   let result = null;
   const reply = value => { result = value; };

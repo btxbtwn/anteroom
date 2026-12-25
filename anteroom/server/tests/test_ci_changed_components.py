@@ -116,7 +116,15 @@ def test_without_a_known_base_everything_runs(repository: tuple[Path, str]) -> N
          flags("frontend", "backend", "browser", "health", "extension")),
         # The web app shows the extension's version from its manifest.
         ("anteroom-extension/manifest.json\n", flags("frontend", "browser", "health", "extension", "source_contracts")),
-        # test_xcodegen_installer.py reads the installer and the iPhone workflow.
+        # The cloud setup tests stub the standalone model runner.
+        ("anteroom-ios/tools/test-models.sh\n", flags()),
+        ("anteroom-ios/tools/build-layout-review.sh\n", flags()),
+        ("anteroom-ios/tools/verify-release.sh\n", flags()),
+        ("anteroom-ios/tools/test-models.sh\nanteroom/server/tests/test_listing.py\n", flags("backend", "health")),
+        # test_xcodegen_installer.py also runs test_cloud_setup.py.
+        ("anteroom-ios/tools/test_cloud_setup.py\n", flags("backend", "health")),
+        ("anteroom-ios/tools/after-xcodegen.sh\n", flags("backend", "health")),
+        ("anteroom-ios/tools/new-tool.sh\n", flags("backend", "health")),
         ("anteroom-ios/tools/install-xcodegen.sh\n", flags("backend", "health")),
         ("anteroom-ios/ci_scripts/ci_post_clone.sh\n", flags("backend", "health")),
         (".github/workflows/ci.yml\n", flags("frontend", "backend", "browser", "health", "audit", "extension", "relay")),
