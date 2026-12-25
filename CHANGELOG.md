@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1685 — 2026-12-25
+
+- Batch per-rule database preloads in Auto-Relist floor-refresh discovery to reduce lock hold time and query round-trips.
+
 ## 0.1.1684 — 2026-12-25
 
 - Sped up scheduled Auto-Relist cadence passes by reusing eligible candidates computed during schedule sync instead of re-querying each due listing individually.
