@@ -1,1 +1,0 @@
-- Faster response to hosted reliability issues via optional operator error-alert webhooks.
