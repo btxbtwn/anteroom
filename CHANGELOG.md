@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1683 — 2026-12-25
+
+- Speed up order sync, order recovery, and unmatched sale reconciliation by batching marketplace listing lookups instead of querying per sale line.
+
+## 0.1.1682 — 2026-12-25
+
+- Sped up bundle preview, creation, viewing, and component edits by batching per-item database queries.
+
 ## 0.1.1681 — 2026-12-25
 
 - Made bulk scheduling and bulk unscheduling drafts much faster by batching database lookups and cadence reflow into a single transaction.
