@@ -6,6 +6,18 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1673 — 2026-12-25
+
+- Speed up local and automated code-quality verification checks.
+
+## 0.1.1672 — 2026-12-25
+
+- Speed up automated backend test startup by caching migrated SQLite templates across runs and deferring unused app imports.
+
+## 0.1.1671 — 2026-12-25
+
+- Speed up batch photo crops and local multi-photo uploads through MCP while keeping hosted uploads within seller limits.
+
 ## 0.1.1670 — 2026-12-25
 
 - Fetch and decode multiple listing photos concurrently in MCP `get_listing_photos` calls instead of sequentially.

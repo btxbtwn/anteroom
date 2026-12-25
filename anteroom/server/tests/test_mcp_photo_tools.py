@@ -929,3 +929,65 @@ def test_create_photo_upload_url_ignores_forged_host_on_hosted(monkeypatch):
     monkeypatch.setattr(local_requests, "_private_origin", "https://mac.tailnet.ts.net")
     assert mcp_photo_tools.origin_for(fake_request("evil.example", tailnet=True), hosted=False) == "https://mac.tailnet.ts.net"
 
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_interrupted_upload_drains_pending_writes_and_discards_unsaved_files(monkeypatch, cancel):
+    import asyncio
+
+    removed = []
+    photos = [{"data": b"", "filename": name, "mime": "image/jpeg"} for name in ("first", "second")]
+
+    async def exercise():
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def store(_conv, _data, filename, _mime):
+            if filename == "first":
+                await asyncio.wait_for(started.wait(), timeout=5)
+                if not cancel:
+                    raise OSError("write failed")
+            started.set()
+            await finish.wait()
+            return {"stored_filename": filename}
+
+        monkeypatch.setattr(mcp_photo_tools, "_store", store)
+        monkeypatch.setattr(mcp_photo_tools, "_discard", removed.extend)
+        task = asyncio.create_task(mcp_photo_tools._store_and_save(
+            "draft", photos, expired=lambda: False, request=None,
+        ))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        if cancel:
+            task.cancel()
+        await asyncio.sleep(0)
+        finish.set()
+        with pytest.raises(asyncio.CancelledError if cancel else OSError):
+            await task
+
+    asyncio.run(exercise())
+    assert removed == (["first", "second"] if cancel else ["second"])
+
+
+def test_hosted_batch_keeps_one_active_upload_per_seller(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(upload_slots=object())))
+    active = 0
+
+    async def store(_conv, _data, filename, _mime):
+        nonlocal active
+        active += 1
+        assert active == 1
+        await asyncio.sleep(0)
+        active -= 1
+        return {"stored_filename": filename}
+
+    async def save(_conv, metas, _expired):
+        return [meta["stored_filename"] for meta in metas], len(metas)
+
+    monkeypatch.setattr(mcp_photo_tools, "_store", store)
+    monkeypatch.setattr(mcp_photo_tools, "_save", save)
+    photos = [{"data": b"", "filename": name, "mime": "image/jpeg"} for name in ("first", "second")]
+    result = asyncio.run(mcp_photo_tools._store_and_save("draft", photos, expired=lambda: False, request=request))
+    assert result["added_photo_ids"] == ["first", "second"]
