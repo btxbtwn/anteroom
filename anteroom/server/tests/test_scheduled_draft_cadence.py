@@ -8,12 +8,13 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from anteroom.database import Base, get_db
 from anteroom.main import app
-from anteroom.models.automation import ScheduledPublishLog
+from anteroom.models.automation import DraftScheduleCadence, ScheduledPublishLog
+from anteroom.models.bundle import BundleComponent
 from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.services import draft_scheduling, listing_delete, listing_persistence
@@ -482,3 +483,255 @@ class ScheduledDraftCadenceTest(unittest.TestCase):
         self.assertEqual(l1.scheduled_status, "published")
         self.assertIsNone(l1.scheduled_mode)
         self.assertIsNone(l1.scheduled_queue_position)
+
+    def _count_db_ops(self, fn):
+        engine = self.db.get_bind()
+        queries: list[str] = []
+        commits = [0]
+
+        def before_cursor_execute(_conn, _cursor, statement, _params, _context, _executemany):
+            queries.append(statement)
+
+        def on_commit(_conn):
+            commits[0] += 1
+
+        event.listen(engine, "before_cursor_execute", before_cursor_execute)
+        event.listen(engine, "commit", on_commit)
+        try:
+            result = fn()
+        finally:
+            event.remove(engine, "before_cursor_execute", before_cursor_execute)
+            event.remove(engine, "commit", on_commit)
+        return result, len(queries), commits[0]
+
+    def test_bulk_schedule_and_unschedule_o1_queries_and_single_commit(self):
+        tuesday = datetime(2026, 12, 8, 16, 0, 0)
+        draft_scheduling.save_cadence(
+            self.db,
+            daily_limit=10,
+            window_start="09:00",
+            window_end="17:00",
+            weekdays=[0, 1, 2, 3, 4, 5, 6],
+            timezone="America/Chicago",
+            start_next_day=True,
+            now=tuesday,
+        )
+
+        ids_5 = [self._create_draft(f"Batch5-{i}")[0].id for i in range(5)]
+        self.db.expire_all()
+        res_s5, q_s5, c_s5 = self._count_db_ops(
+            lambda: draft_scheduling.bulk_schedule(
+                self.db,
+                ids_5,
+                marketplaces=["poshmark", "mercari", "ebay"],
+                confirm=True,
+                now=tuesday,
+                mode="cadence",
+                timezone="America/Chicago",
+            )
+        )
+        self.assertEqual(len(res_s5["scheduled"]), 5)
+        self.assertEqual(res_s5["failed"], [])
+        self.assertEqual(c_s5, 1)
+
+        res_u5, q_u5, c_u5 = self._count_db_ops(
+            lambda: draft_scheduling.bulk_unschedule(self.db, ids_5, reason="cleanup")
+        )
+        self.assertEqual(len(res_u5["unscheduled"]), 5)
+        self.assertEqual(res_u5["failed"], [])
+        self.assertEqual(c_u5, 1)
+
+        ids_25 = [self._create_draft(f"Batch25-{i}")[0].id for i in range(25)]
+        self.db.expire_all()
+        res_s25, q_s25, c_s25 = self._count_db_ops(
+            lambda: draft_scheduling.bulk_schedule(
+                self.db,
+                ids_25,
+                marketplaces=["poshmark", "mercari", "ebay"],
+                confirm=True,
+                now=tuesday,
+                mode="cadence",
+                timezone="America/Chicago",
+            )
+        )
+        self.assertEqual(len(res_s25["scheduled"]), 25)
+        self.assertEqual(res_s25["failed"], [])
+        self.assertEqual(c_s25, 1)
+        self.assertEqual(q_s25, q_s5)
+        self.assertLessEqual(q_s25, 22)
+
+        res_u25, q_u25, c_u25 = self._count_db_ops(
+            lambda: draft_scheduling.bulk_unschedule(self.db, ids_25, reason="cleanup")
+        )
+        self.assertEqual(len(res_u25["unscheduled"]), 25)
+        self.assertEqual(res_u25["failed"], [])
+        self.assertEqual(c_u25, 1)
+        self.assertEqual(q_u25, q_u5)
+        self.assertLessEqual(q_u25, 8)
+
+    def test_bulk_schedule_partial_failure_isolation_and_no_dirty_mutations(self):
+        tuesday = datetime(2026, 12, 8, 16, 0, 0)
+
+        # Upfront invalid marketplace returns partial-failure shape with 0 DB queries.
+        c_ok1, _, _ = self._create_draft("Valid 1")
+        c_ok2, _, _ = self._create_draft("Valid 2")
+        ok1_id, ok2_id = c_ok1.id, c_ok2.id
+        res_invalid_mkt, q_invalid, c_invalid = self._count_db_ops(
+            lambda: draft_scheduling.bulk_schedule(
+                self.db,
+                [ok1_id, ok2_id],
+                marketplaces=["not_a_marketplace"],
+                confirm=True,
+                now=tuesday,
+                mode="cadence",
+                timezone="America/Chicago",
+            )
+        )
+        self.assertEqual(q_invalid, 0)
+        self.assertEqual(c_invalid, 0)
+        self.assertEqual(res_invalid_mkt["scheduled"], [])
+        self.assertEqual(len(res_invalid_mkt["failed"]), 2)
+        self.assertIsNone(self.db.query(DraftScheduleCadence).first())
+
+        # All-fail batch does not create a default cadence row.
+        c_no_photo, _, _ = self._create_draft("No Photo", with_photo=False)
+        res_all_fail = draft_scheduling.bulk_schedule(
+            self.db,
+            [c_no_photo.id],
+            marketplaces=["poshmark"],
+            confirm=True,
+            now=tuesday,
+            mode="cadence",
+            timezone="America/Chicago",
+        )
+        self.assertEqual(res_all_fail["scheduled"], [])
+        self.assertEqual(len(res_all_fail["failed"]), 1)
+        self.assertIsNone(self.db.query(DraftScheduleCadence).first())
+
+        # Held, publishing, sold, missing-photo, bundled-component, and missing-id all fail cleanly.
+        c_held, l_held, _ = self._create_draft("Held")
+        draft_scheduling.set_draft_hold(self.db, c_held.id, "Needs measurements")
+
+        c_pub, l_pub, _ = self._create_draft("Publishing")
+        l_pub.scheduled_status = "publishing"
+        l_pub.validation_status = "stale_before"
+        l_pub.validation_errors = [{"message": "unchanged"}]
+
+        c_sold, _, _ = self._create_draft("Sold")
+        c_sold.status = "sold"
+
+        c_bundle, _, _ = self._create_draft("Bundle Parent")
+        c_comp, _, _ = self._create_draft("Bundled Component")
+        self.db.add(BundleComponent(
+            id=new_id(),
+            bundle_conversation_id=c_bundle.id,
+            component_conversation_id=c_comp.id,
+            quantity=1,
+        ))
+        self.db.commit()
+
+        res = draft_scheduling.bulk_schedule(
+            self.db,
+            [c_ok1.id, c_held.id, c_no_photo.id, c_pub.id, c_sold.id, c_comp.id, "missing-conv", c_ok2.id],
+            marketplaces=["poshmark", "mercari"],
+            confirm=True,
+            now=tuesday,
+            mode="cadence",
+            timezone="America/Chicago",
+        )
+        self.assertEqual([item["conversation_id"] for item in res["scheduled"]], [c_ok1.id, c_ok2.id])
+        failed_ids = {item["conversation_id"] for item in res["failed"]}
+        self.assertEqual(failed_ids, {c_held.id, c_no_photo.id, c_pub.id, c_sold.id, c_comp.id, "missing-conv"})
+
+        # Publishing draft's validation_status / validation_errors were NOT mutated.
+        self.db.expire_all()
+        l_pub_after = self.db.query(Listing).filter_by(conversation_id=c_pub.id).one()
+        self.assertEqual(l_pub_after.validation_status, "stale_before")
+        self.assertEqual(l_pub_after.validation_errors, [{"message": "unchanged"}])
+        self.assertEqual(l_pub_after.scheduled_status, "publishing")
+
+    def test_bulk_schedule_cadence_preserves_existing_queue_position_and_logs(self):
+        tuesday = datetime(2026, 12, 8, 16, 0, 0)
+        draft_scheduling.save_cadence(
+            self.db,
+            daily_limit=5,
+            window_start="09:00",
+            window_end="17:00",
+            weekdays=[0, 1, 2, 3, 4, 5, 6],
+            timezone="America/Chicago",
+            start_next_day=True,
+            now=tuesday,
+        )
+        c1, _, _ = self._create_draft("Existing Cadence 1")
+        c2, _, _ = self._create_draft("Existing Cadence 2")
+        c3, _, _ = self._create_draft("New Cadence 3")
+        c4, _, _ = self._create_draft("New Cadence 4")
+
+        draft_scheduling.schedule_draft(self.db, c1.id, marketplaces=["poshmark"], confirm=True, now=tuesday, mode="cadence")
+        draft_scheduling.schedule_draft(self.db, c2.id, marketplaces=["poshmark"], confirm=True, now=tuesday, mode="cadence")
+
+        # Reschedule c1 (already pos 1) together with new drafts c3 and c4.
+        res = draft_scheduling.bulk_schedule(
+            self.db,
+            [c3.id, c1.id, c4.id],
+            marketplaces=["poshmark", "mercari"],
+            confirm=True,
+            now=tuesday,
+            mode="cadence",
+        )
+        self.assertEqual(res["failed"], [])
+        by_id = {item["conversation_id"]: item for item in res["scheduled"]}
+        # c1 preserved its earlier position (1) ahead of c2 (2), then c3 (3), then c4 (4).
+        self.assertEqual(by_id[c1.id]["scheduled_queue_position"], 1)
+        self.assertEqual(by_id[c3.id]["scheduled_queue_position"], 3)
+        self.assertEqual(by_id[c4.id]["scheduled_queue_position"], 4)
+        self.assertLess(by_id[c1.id]["scheduled_publish_at"], by_id[c3.id]["scheduled_publish_at"])
+        self.assertLess(by_id[c3.id]["scheduled_publish_at"], by_id[c4.id]["scheduled_publish_at"])
+
+        # ScheduledPublishLog rows match each listing's assigned slot.
+        for cid in (c1.id, c3.id, c4.id):
+            listing = self.db.query(Listing).filter_by(conversation_id=cid).one()
+            latest_log = (
+                self.db.query(ScheduledPublishLog)
+                .filter_by(conversation_id=cid, status="scheduled")
+                .order_by(ScheduledPublishLog.created_at.desc(), ScheduledPublishLog.id.desc())
+                .first()
+            )
+            self.assertIsNotNone(latest_log)
+            assert latest_log is not None
+            self.assertEqual(latest_log.scheduled_for, listing.scheduled_publish_at)
+
+    def test_bulk_unschedule_partial_failure_and_empty_listing_parity(self):
+        tuesday = datetime(2026, 12, 8, 16, 0, 0)
+        c1, _, _ = self._create_draft("Unsched 1")
+        c2, _, _ = self._create_draft("Unsched 2")
+        c_pub, l_pub, _ = self._create_draft("Publishing Unsched")
+        c_no_listing = Conversation(id=new_id(), title="No Listing Row", status="draft")
+        self.db.add(c_no_listing)
+        self.db.commit()
+
+        draft_scheduling.bulk_schedule(
+            self.db,
+            [c1.id, c2.id],
+            marketplaces=["poshmark"],
+            confirm=True,
+            now=tuesday,
+            mode="cadence",
+            timezone="America/Chicago",
+        )
+        l_pub.scheduled_status = "publishing"
+        self.db.commit()
+
+        res = draft_scheduling.bulk_unschedule(
+            self.db,
+            [c1.id, c_no_listing.id, c_pub.id, "missing-conv"],
+            reason="Batch clear",
+        )
+        self.assertEqual([item["conversation_id"] for item in res["unscheduled"]], [c1.id, c_no_listing.id])
+        self.assertEqual({item["conversation_id"] for item in res["failed"]}, {c_pub.id, "missing-conv"})
+        # Remaining cadence draft c2 reflowed to position 1.
+        self.db.expire_all()
+        l2 = self.db.query(Listing).filter_by(conversation_id=c2.id).one()
+        self.assertEqual(l2.scheduled_queue_position, 1)
+        l_pub_after = self.db.query(Listing).filter_by(conversation_id=c_pub.id).one()
+        self.assertEqual(l_pub_after.scheduled_status, "publishing")
