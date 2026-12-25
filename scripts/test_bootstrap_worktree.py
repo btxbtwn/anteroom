@@ -74,6 +74,49 @@ class BootstrapWorktreeTests(unittest.TestCase):
         self.assertIn("[python]", result.stdout)
         self.assertNotIn("[frontend]", result.stdout)
 
+    def test_python_retries_locked_install_when_venv_incomplete(self) -> None:
+        import shutil
+
+        with tempfile.TemporaryDirectory(prefix="anteroom-partial-venv-") as tmp:
+            root = Path(tmp)
+            tool = root / "scripts" / "bootstrap-worktree.sh"
+            tool.parent.mkdir(parents=True)
+            shutil.copy(SCRIPT, tool)
+            anteroom_dir = root / "anteroom"
+            (anteroom_dir / ".venv" / "bin").mkdir(parents=True)
+            fake_py = anteroom_dir / ".venv" / "bin" / "python"
+            fake_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_py.chmod(0o755)
+            (anteroom_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+            marker = root / "install-count"
+            installer = anteroom_dir / "scripts" / "install-locked.sh"
+            installer.parent.mkdir(parents=True)
+            installer.write_text(f"#!/bin/sh\necho x >> '{marker}'\n", encoding="utf-8")
+            installer.chmod(0o755)
+
+            # First run: .venv/bin/python exists without stamp, so install-locked.sh MUST run.
+            first = subprocess.run(
+                ["bash", str(tool), "--python-only"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Completing locked install", first.stdout)
+            self.assertEqual(len(marker.read_text().splitlines()), 1)
+
+            # Second run: stamp matches uv.lock, so install-locked.sh is skipped.
+            second = subprocess.run(
+                ["bash", str(tool), "--python-only"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("already present and matches uv.lock", second.stdout)
+            self.assertEqual(len(marker.read_text().splitlines()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

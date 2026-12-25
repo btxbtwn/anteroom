@@ -120,18 +120,30 @@ clone_or_install_node_modules() {
 }
 
 bootstrap_python() {
-  if [[ -x "$ANTEROOM_DIR/.venv/bin/python" ]]; then
-    echo "[python] anteroom/.venv already present"
+  local stamp="$ANTEROOM_DIR/.venv/.anteroom-locked-stamp"
+  local lock_hash=""
+  if [[ -f "$ANTEROOM_DIR/uv.lock" ]]; then
+    lock_hash="$(hash_file "$ANTEROOM_DIR/uv.lock")"
+  fi
+  if [[ -x "$ANTEROOM_DIR/.venv/bin/python" && -f "$stamp" && "$(cat "$stamp")" == "$lock_hash" ]]; then
+    echo "[python] anteroom/.venv already present and matches uv.lock"
     return 0
   fi
   if ! command -v uv >/dev/null 2>&1; then
     echo "[python] uv is required: https://docs.astral.sh/uv/getting-started/installation/" >&2
     return 1
   fi
-  echo "[python] Creating anteroom/.venv via uv venv + hardlinked locked install"
+  if [[ ! -x "$ANTEROOM_DIR/.venv/bin/python" ]]; then
+    echo "[python] Creating anteroom/.venv via uv venv + hardlinked locked install"
+    if [[ "$DRY_RUN" == "0" ]]; then
+      uv venv --python 3.12 "$ANTEROOM_DIR/.venv"
+    fi
+  else
+    echo "[python] Completing locked install into existing anteroom/.venv"
+  fi
   if [[ "$DRY_RUN" == "0" ]]; then
-    uv venv --python 3.12 "$ANTEROOM_DIR/.venv"
     UV_LINK_MODE=hardlink "$ANTEROOM_DIR/scripts/install-locked.sh" "$ANTEROOM_DIR/.venv/bin/python" dev
+    printf '%s\n' "$lock_hash" > "$stamp"
   fi
 }
 
