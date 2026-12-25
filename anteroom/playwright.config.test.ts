@@ -311,7 +311,9 @@ describe("Playwright GitHub Actions reporter configuration (#2343)", () => {
     expect(script).not.toMatch(/--shard="\$shard\/2"[^\n]*--reporter/);
 
     const ciWorkflow = readFileSync(join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-    expect(ciWorkflow).toContain("project: [desktop, phone, phone-webkit]");
+    for (const label of ["desktop", "phone", "phone-webkit-1", "phone-webkit-2"]) {
+      expect(ciWorkflow).toContain(`"label":"${label}"`);
+    }
     expect(ciWorkflow).toContain('run-browser-project.mjs "${{ matrix.project }}" "$RUNNER_TEMP/sandbox-browser"');
     const runner = readFileSync(join(REPO_ROOT, ".github", "scripts", "run-browser-project.mjs"), "utf8");
     expect(runner).toContain('["npm", "run", "e2e", "--", `--project=${project}`, "--workers=1",');
