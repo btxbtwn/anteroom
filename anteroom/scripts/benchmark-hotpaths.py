@@ -675,9 +675,14 @@ def run_benchmark(
         }
 
         def _call_conversations_desktop(db):
+            from starlette.requests import Request
             from anteroom.routes.conversations import list_conversations
 
-            return [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in list_conversations(db)]
+            req = Request({"type": "http", "method": "GET", "path": "/api/conversations", "headers": []})
+            result = list_conversations(req, db)
+            if hasattr(result, "body"):
+                return json.loads(result.body)
+            return [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in result]
 
         def _call_conversations_hosted(db):
             return hosted_workspace.inventory_response(db)
