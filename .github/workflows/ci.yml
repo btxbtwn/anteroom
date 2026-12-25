@@ -869,11 +869,13 @@ jobs:
           path="$(python ../.github/scripts/semble-model.py --resolve)"
           echo "path=$path" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: matrix.group == 1
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: anteroom/server/anteroom/cloud_runner/package-lock.json
       - name: Install cloud runner dependencies
+        if: matrix.group == 1
         working-directory: anteroom/server/anteroom/cloud_runner
         run: npm ci --no-audit --no-fund
       - name: Check cloud runners

@@ -15,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PostgresTimingArtifacts(unittest.TestCase):
+    def test_cloud_runner_setup_only_runs_with_the_node_suite(self):
+        jobs = yaml.load((ROOT / '.github/workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
+        steps = jobs['studio-backend-postgres']['steps']
+        setup = next(step for step in steps if step.get('uses', '').startswith('actions/setup-node@'))
+        install = next(step for step in steps if step.get('name') == 'Install cloud runner dependencies')
+        check = next(step for step in steps if step.get('name') == 'Check cloud runners')
+        for step in (setup, install, check):
+            self.assertEqual(step.get('if'), 'matrix.group == 1')
+
     def test_workflow_uploads_only_successful_postgres_observations(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         postgres = workflow.split('  studio-backend-postgres:', 1)[1].split('  extension:', 1)[0]
