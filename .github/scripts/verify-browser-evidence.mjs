@@ -101,11 +101,11 @@ export function verifyCollections(full, collections, requireSpec = false) {
 }
 
 export function verifyProjectCollections(records) {
-  if (!Array.isArray(records) || records.length < projects.length) throw new Error("Missing project evidence");
+  if (!Array.isArray(records) || ![3, 4].includes(records.length) || records.some((r) => !projects.includes(r.project))) throw new Error("Missing project evidence");
   const full = [];
   const collections = projects.map((project) => {
     const matches = records.filter((record) => record.project === project);
-    if (!matches.length) throw new Error("Missing or duplicate project evidence");
+    if (matches.length !== (project === "phone-webkit" && records.length === 4 ? 2 : 1)) throw new Error("Missing or duplicate project evidence");
     const [base] = matches;
     const baseProjectFull = base.full.filter((row) => row.project === project);
     const mergedCases = [];
@@ -123,11 +123,18 @@ export function verifyProjectCollections(records) {
       if (matches.length === 1) {
         mergedCases.push(...record.cases);
       } else {
+        if (!digest.test(record.collection ?? "") || record.collection !== base.collection || !record.cases.length) {
+          throw new Error("Project shard collections disagree");
+        }
         const indexById = new Map(recordProjectFull.map((row, index) => [row.id, index]));
         for (const row of record.cases) {
           const index = indexById.get(row.id);
           if (index === undefined || seenIndices.has(index)) {
             throw new Error("Duplicate or unknown case across project shard runners");
+          }
+          const source = recordProjectFull[index];
+          if (row.file !== source.file || row.spec !== source.spec || source.expected !== baseProjectFull[index].expected) {
+            throw new Error("Project shard identity mismatch");
           }
           seenIndices.add(index);
           const canonical = baseProjectFull[index];

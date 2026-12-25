@@ -65,6 +65,14 @@ class PerformanceTest(unittest.TestCase):
         self.assertNotIn("Skipped", summary)
         self.assertFalse(failed)
 
+    def test_split_webkit_jobs_keep_step_timings_and_budgets(self):
+        jobs = [job(f"Studio browser project (phone-webkit-{i})", 5, 100) for i in (1, 2)]
+        for browser in jobs:
+            browser["steps"] = [job("Run sharded sandbox project", 20, 98)]
+        summary, _ = report([({"conclusion": "success", "run_attempt": 1}, jobs)])
+        self.assertIn("WebKit tests | 2 | 78 | 78", summary)
+        self.assertEqual(summary.count("810 (small sample)"), 2)
+
     def test_nearest_rank_and_budget_require_enough_runs(self):
         run = {
             "created_at": "2026-01-01T00:00:00Z",

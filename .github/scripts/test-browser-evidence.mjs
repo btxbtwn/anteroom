@@ -196,10 +196,10 @@ test("stable gates depend on three-project execution and preserve all project di
   assert.doesNotMatch(gate, /^\s+(token|repository|run-id):/m);
   const matrix = text.split("\n  studio-browser-projects:\n")[1].split("\n  studio-browser-hosted:\n")[0];
   assert.match(matrix, /name: Studio browser project \(\$\{\{ matrix\.label \}\}\)/);
-  assert.match(matrix, /label: desktop/);
-  assert.match(matrix, /label: phone\b/);
-  assert.match(matrix, /label: phone-webkit-1/);
-  assert.match(matrix, /label: phone-webkit-2/);
+  const [recovery, regular] = [...matrix.matchAll(/'(\[.+?\])'/g)].map((match) => JSON.parse(match[1]));
+  assert.deepEqual(recovery.map(({ label }) => label), ["desktop", "phone", "phone-webkit"]);
+  assert.deepEqual(regular.map(({ project, shard_start = 1, shard_end = 4 }) => [project, shard_start, shard_end]),
+    [["desktop", 1, 4], ["phone", 1, 4], ["phone-webkit", 1, 2], ["phone-webkit", 3, 4]]);
   assert.doesNotMatch(matrix, /continue-on-error:/);
   assert.ok(matrix.includes(`node-version: "${executionNode.slice(1)}"`));
   assert.match(matrix, /timeout-minutes: 40/);
@@ -445,8 +445,10 @@ test("split phone-webkit runners verify exact disjoint union and reject overlaps
     expected: "passed", attempts: [],
   }));
   const webkit2All = full2.filter((r) => r.project === "phone-webkit").map((r) => ({ ...r, attempts: [attempt("passed")] }));
-  const split1 = { ...webkit, cases: webkit.cases.slice(0, 1) };
+  const collection = "a".repeat(64);
+  const split1 = { ...webkit, collection, cases: webkit.cases.slice(0, 1) };
   const split2 = {
+    collection,
     metadata: { ...webkit.metadata, regressions: regressionIdentities(key2, "phone-webkit") },
     full: full2,
     cases: webkit2All.slice(1),
@@ -457,6 +459,11 @@ test("split phone-webkit runners verify exact disjoint union and reject overlaps
   const { full: complete, counts } = verifyProjectEvidence([desktop, phone, split1, split2], expected, "success");
   assert.equal(complete.length, BROWSER_REGRESSIONS.length);
   assert.equal(counts["phone-webkit"].collected, 3);
+  for (const changed of [{ collection: "b".repeat(64) }, { collection: undefined },
+    { cases: split2.cases.map((row) => ({ ...row, file: "c".repeat(64) })) },
+    { cases: split2.cases.map((row) => ({ ...row, spec: "d".repeat(64) })) }]) {
+    assert.throws(() => verifyProjectEvidence([desktop, phone, split1, { ...split2, ...changed }], expected, "success"));
+  }
   // Overlapping case across split runners fails closed.
   const overlap = { ...split2, cases: webkit2All };
   assert.throws(() => verifyProjectEvidence([desktop, phone, split1, overlap], expected, "success"), /Duplicate or unknown/);

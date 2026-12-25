@@ -349,23 +349,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - project: desktop
-            label: desktop
-            shard_start: "1"
-            shard_end: "4"
-          - project: phone
-            label: phone
-            shard_start: "1"
-            shard_end: "4"
-          - project: phone-webkit
-            label: phone-webkit-1
-            shard_start: "1"
-            shard_end: "2"
-          - project: phone-webkit
-            label: phone-webkit-2
-            shard_start: "3"
-            shard_end: "4"
+        # Recovery verification retains the original three-job receipt contract.
+        include: >-
+          ${{ fromJSON(inputs.full_verification &&
+          '[{"project":"desktop","label":"desktop"},{"project":"phone","label":"phone"},{"project":"phone-webkit","label":"phone-webkit"}]' ||
+          '[{"project":"desktop","label":"desktop"},{"project":"phone","label":"phone"},{"project":"phone-webkit","label":"phone-webkit-1","shard_end":2},{"project":"phone-webkit","label":"phone-webkit-2","shard_start":3}]') }}
     env:
       PLAYWRIGHT_ENGINES: ${{ matrix.project == 'phone-webkit' && 'webkit' || 'chromium' }}
     defaults:

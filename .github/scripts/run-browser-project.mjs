@@ -156,7 +156,8 @@ async function main() {
     run([process.execPath, "../.github/scripts/browser-project-evidence.mjs", prepareMode, directory, project]);
   }
   run(["npm", "run", "e2e", "--", "--list", "--reporter=../.github/scripts/browser-evidence-reporter.mjs"],
-    { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "full.json") });
+    { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "full.json"),
+      ...(projectLabel !== project ? { SANDBOX_COLLECTION_FILE: join(directory, "collection.json") } : {}) });
   if (shardCount === 1 && activeShards.length === 1) {
     run(["npm", "run", "e2e", "--", `--project=${project}`, "--workers=1", `--output=${join(directory, "results")}`],
       { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "executed.json") });

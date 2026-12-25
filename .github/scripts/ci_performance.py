@@ -9,10 +9,11 @@ import time
 from collections import Counter, defaultdict
 from datetime import datetime
 
+WEBKIT_JOBS = {f"Studio browser project (phone-webkit{suffix})" for suffix in ("", "-1", "-2")}
 BUDGETS = {
     "PR quick": 210,
     "PR full": 900,
-    "Studio browser project (phone-webkit)": 810,
+    **dict.fromkeys(WEBKIT_JOBS, 810),
 }
 
 
@@ -48,7 +49,7 @@ def report(rows):
                 ("Studio browser project (", "Studio browser execution (")
             ):
                 browsers.append((end, name))
-            if name == "Studio browser project (phone-webkit)":
+            if name in WEBKIT_JOBS:
                 for step in job["steps"]:
                     if step["name"].startswith("Run sharded sandbox project"):
                         samples["WebKit setup"].append(
