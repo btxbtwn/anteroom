@@ -1,1 +1,0 @@
-- Batch database reads and writes when saving offer floor prices so bulk floor updates complete faster.

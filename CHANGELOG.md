@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1654 — 2026-12-25
+
+- Batch database reads and writes when saving offer floor prices so bulk floor updates complete faster.
+
 ## 0.1.1653 — 2026-12-25
 
 - Support prebuilt hosted sandbox serving in `hosted-sandbox.sh` to speed up hosted browser CI checks.
