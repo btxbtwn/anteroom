@@ -364,7 +364,7 @@ jobs:
           exit "$failed"
 
   studio-browser-projects:
-    name: Studio browser project (${{ matrix.project }})
+    name: Studio browser project (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"sandbox"')
     runs-on: ubuntu-latest
@@ -372,7 +372,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [desktop, phone, phone-webkit]
+        # Recovery verification retains the original three-job receipt contract.
+        include: >-
+          ${{ fromJSON(inputs.full_verification &&
+          '[{"project":"desktop","label":"desktop"},{"project":"phone","label":"phone"},{"project":"phone-webkit","label":"phone-webkit"}]' ||
+          '[{"project":"desktop","label":"desktop"},{"project":"phone","label":"phone"},{"project":"phone-webkit","label":"phone-webkit-1","shard_end":2},{"project":"phone-webkit","label":"phone-webkit-2","shard_start":3}]') }}
     env:
       PLAYWRIGHT_ENGINES: ${{ matrix.project == 'phone-webkit' && 'webkit' || 'chromium' }}
     defaults:
@@ -447,11 +451,14 @@ jobs:
       - name: Build frontend bundle for sandbox browser project
         if: matrix.project != 'desktop'
         run: ./node_modules/.bin/vite build
-      - name: Run sharded sandbox project (${{ matrix.project }})
+      - name: Run sharded sandbox project (${{ matrix.label }})
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         env:
           ANTEROOM_SANDBOX_PREBUILT: "1"
+          SANDBOX_PROJECT_LABEL: ${{ matrix.label }}
+          SANDBOX_SHARD_START: ${{ matrix.shard_start }}
+          SANDBOX_SHARD_END: ${{ matrix.shard_end }}
           VERIFICATION_INCIDENT: ${{ inputs.full_verification && inputs.verification_incident || '' }}
         run: node ../.github/scripts/run-browser-project.mjs "${{ matrix.project }}" "$RUNNER_TEMP/sandbox-browser"
       - name: Retain exact project collection and execution
@@ -459,8 +466,8 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/*.json
+          name: sandbox-browser-project-${{ matrix.label }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.label }}-attempt-${{ github.run_attempt }}/*.json
           if-no-files-found: error
           retention-days: 7
       - name: Keep project diagnostics
@@ -468,10 +475,10 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: studio-browser-report-sandbox-${{ matrix.project }}
+          name: studio-browser-report-sandbox-${{ matrix.label }}
           path: |
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/report
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/results
+            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.label }}-attempt-${{ github.run_attempt }}/report
+            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.label }}-attempt-${{ github.run_attempt }}/results
           retention-days: 7
 
   studio-browser-hosted:
@@ -530,6 +537,7 @@ jobs:
           npx playwright install "${browsers[@]}"
       - name: Desktop and phone layouts (hosted)
         run: |
+          export ANTEROOM_HOSTED_PREBUILD=1
           mkdir -p e2e/results/hosted "$RUNNER_TEMP/hosted-browser-logs"
           ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 \
             PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop \

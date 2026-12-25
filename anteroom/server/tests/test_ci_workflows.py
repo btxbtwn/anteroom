@@ -1337,6 +1337,7 @@ def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
 def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
     hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
     run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
+    assert "export ANTEROOM_HOSTED_PREBUILD=1" in run_step
     assert "--project=desktop" in run_step and "--project=phone" in run_step
     assert "ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195" in run_step
     assert "ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197" in run_step
