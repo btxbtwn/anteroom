@@ -1,0 +1,1 @@
+- Scope per-item label cost lookups (such as MCP `get_listing`) to only the item's label pool and any transitively overlapping pools instead of loading revision and sale rows for the entire labelled inventory.
