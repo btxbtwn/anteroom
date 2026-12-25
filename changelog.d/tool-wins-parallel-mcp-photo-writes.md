@@ -1,1 +1,0 @@
-- Speed up batch photo crops and local multi-photo uploads through MCP while keeping hosted uploads within seller limits.
