@@ -1926,6 +1926,50 @@ def test_mcp_listing_photos_apply_exif_orientation(monkeypatch):
     assert _image_sides(content[0]) == (200, 400)
 
 
+def test_mcp_listing_photos_load_concurrently_and_preserve_order(monkeypatch):
+    import threading
+    import time
+
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+    widths = {"k1": 200, "k2": 300, "k3": 400, "k4": 500}
+
+    def fake_read(key, *, timeout):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.12)
+            if key == "k3":
+                raise RuntimeError("storage error")
+            return _jpeg(widths[key], 100)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(mcp_http, "read_photo", fake_read)
+
+    content = [
+        mcp_http._photo_placeholder("p1", "k1", 600),
+        mcp_http._photo_placeholder("p2", "k2", 600),
+        mcp_http._photo_placeholder("p3", "k3", 600),
+        mcp_http._photo_placeholder("p4", "k4", 600),
+    ]
+    pending = [(content, i) for i in range(len(content))]
+    started = time.monotonic()
+    mcp_http.load_pending_photos(pending, deadline=started + 5.0)
+    elapsed = time.monotonic() - started
+
+    assert peak >= 2, f"expected concurrent photo fetches, got peak={peak}"
+    assert elapsed < 0.45, f"expected parallel fetch < 0.45s, took {elapsed:.2f}s"
+    assert _image_sides(content[0]) == (200, 100)
+    assert _image_sides(content[1]) == (300, 100)
+    assert content[2] == {"type": "text", "text": "Photo p3 could not be loaded."}
+    assert _image_sides(content[3]) == (500, 100)
+
+
 def test_hosted_mcp_listing_photos_are_seller_scoped(cloud, signing_keys, monkeypatch):  # noqa: F811
     import httpx
 

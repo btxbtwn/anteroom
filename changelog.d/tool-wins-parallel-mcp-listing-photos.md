@@ -1,0 +1,1 @@
+- Fetch and decode multiple listing photos concurrently in MCP `get_listing_photos` calls instead of sequentially.
