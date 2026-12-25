@@ -1,5 +1,6 @@
 from __future__ import annotations
 from collections import OrderedDict
+from collections.abc import Sequence
 import threading
 import time
 from typing import Any, NamedTuple, cast as type_cast
@@ -12,6 +13,7 @@ import logging
 from sqlalchemy import and_, case, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from anteroom.database import json_value
 from anteroom.models.conversation import (
@@ -226,6 +228,42 @@ class ConversationRepo:
             self.db.flush()
         self.db.refresh(conv)
         return conv
+
+    _BULK_NOTES_CHUNK_SIZE = 200
+
+    def write_notes_bulk(
+        self,
+        updates: Sequence[tuple[Conversation, str]],
+        *,
+        bump_updated_at: bool = False,
+    ) -> int:
+        """Batch-update notes for already-loaded conversations in chunked CASE statements.
+
+        Each chunk issues one ``UPDATE`` of up to 200 rows (<= 600 bind params, safely
+        under SQLite's 999-parameter ceiling) through ORM ``Session.execute`` so hosted
+        ``seller_changes`` tracking and background write-lease checks still fire.
+        When ``bump_updated_at`` is False, ``updated_at`` is explicitly self-assigned to
+        suppress the column's ``onupdate=utcnow`` hook and preserve sidebar ordering.
+        """
+        pending = [(conv, new_notes) for conv, new_notes in updates if conv.notes != new_notes]
+        if not pending:
+            return 0
+        for start in range(0, len(pending), self._BULK_NOTES_CHUNK_SIZE):
+            batch = pending[start : start + self._BULK_NOTES_CHUNK_SIZE]
+            batch_map = {conv.id: new_notes for conv, new_notes in batch}
+            values: dict[str, Any] = {"notes": case(batch_map, value=Conversation.id)}
+            # Naming updated_at in the UPDATE suppresses the column's own onupdate.
+            if not bump_updated_at:
+                values["updated_at"] = Conversation.updated_at
+            self.db.execute(
+                update(Conversation)
+                .where(Conversation.id.in_(batch_map))
+                .values(**values),
+                execution_options={"synchronize_session": False},
+            )
+            for conv, new_notes in batch:
+                set_committed_value(conv, "notes", new_notes)
+        return len(pending)
 
     def update_status(
         self,
