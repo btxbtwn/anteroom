@@ -321,7 +321,7 @@ if component health; then
     '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
     '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
     '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
-    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
+    ('$PY' scripts/test_dead_code_scan.py && '$PY' scripts/check-dead-code.py) >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
     '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
     failed=0
     if [[ \"\${LOW_MEM_MODE:-0}\" == '1' ]]; then
@@ -341,7 +341,7 @@ if component health; then
         failed=1
       }
     else
-      CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+      CI=true '$PY' -m basedpyright --threads >\"\$logs/types.log\" 2>&1 & p_types=\$!
       for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
         name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
         wait \"\$pid\" || rc=\$?
