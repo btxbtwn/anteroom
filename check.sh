@@ -154,37 +154,9 @@ if component frontend; then
   '
 fi
 
-if component health; then
-  run_bg "Anteroom code health and types" bash -c "
-    cd anteroom
-    logs=\$(mktemp -d)
-    trap 'rm -rf \"\$logs\"' EXIT
-    '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
-    '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
-    '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
-    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
-    '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
-    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
-    failed=0
-    for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
-      name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
-      wait \"\$pid\" || rc=\$?
-      if [[ \"\$rc\" -ne 0 ]]; then
-        echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
-        cat \"\$logs/\$name.log\" >&2
-        failed=1
-      fi
-    done
-    exit \"\$failed\"
-  "
-  if component source_contracts && ! component backend; then
-    run_bg "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
-  fi
-fi
-
 # Backend tests also inspect frontend, extension and skill sources. The shared
 # selector retains those dependencies without rebuilding an unchanged frontend.
-if component backend; then
+run_backend_checks() {
   # The cloud marketplace runner tests start its Node script, which needs its
   # own packages (CI's "Install cloud runner dependencies" step).
   run "Anteroom cloud runner dependencies" bash -c "
@@ -237,6 +209,38 @@ with tempfile.TemporaryDirectory(prefix='anteroom-check-postgres-') as root:
         server.cleanup()
 PY"
   fi
+}
+
+if component health; then
+  run_bg "Anteroom code health and types" bash -c "
+    cd anteroom
+    logs=\$(mktemp -d)
+    trap 'rm -rf \"\$logs\"' EXIT
+    '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
+    '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
+    '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
+    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
+    '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
+    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+    failed=0
+    for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
+      name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
+      wait \"\$pid\" || rc=\$?
+      if [[ \"\$rc\" -ne 0 ]]; then
+        echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
+        cat \"\$logs/\$name.log\" >&2
+        failed=1
+      fi
+    done
+    exit \"\$failed\"
+  "
+  if component source_contracts && ! component backend; then
+    run_bg "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
+  fi
+fi
+
+if component backend; then
+  run_backend_checks
 fi
 
 # Collect frontend, code health, and cloud runner before browser tests (which can reuse dist).
