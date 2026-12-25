@@ -1,0 +1,1 @@
+- Made bulk scheduling and bulk unscheduling drafts much faster by batching database lookups and cadence reflow into a single transaction.
