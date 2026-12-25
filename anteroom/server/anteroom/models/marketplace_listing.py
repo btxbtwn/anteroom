@@ -77,6 +77,12 @@ class MarketplaceListing(SellerOwned, Base):
             "state",
             "last_activity_at",
         ),
+        Index(
+            "ix_marketplace_listings_owner_market_listing",
+            "user_id",
+            "marketplace",
+            "listing_id",
+        ),
         ForeignKeyConstraint(["user_id", "conversation_id"], ["conversations.user_id", "conversations.id"],
             name="fk_marketplace_listings_seller_conversation_id", deferrable=True, initially="DEFERRED"),
         ForeignKeyConstraint(["user_id", "connection_id"], ["marketplace_connections.user_id", "marketplace_connections.id"],

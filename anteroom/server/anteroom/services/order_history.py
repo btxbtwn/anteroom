@@ -256,19 +256,46 @@ def release_legacy_poshmark_reads(db: Session) -> int:
     return released
 
 
-def _placeholders(db: Session, marketplace: str, listing_ids: list[str]) -> list[MarketplaceSale]:
-    """Listing-only reports of the old sold check for these listings."""
-    return [row for row in db.query(MarketplaceSale).filter(
-        MarketplaceSale.marketplace == marketplace, MarketplaceSale.listing_id.in_(listing_ids)).all()
-        if row.source == "marketplace" and row.order_id == row.line_id == row.listing_id]
-
-
 def _amounts(financials: dict) -> dict:
     """A sale's stored amounts without the stamps of the read that saved them."""
     from anteroom.models.seller_change import UNANNOUNCED
 
     stamps = UNANNOUNCED["marketplace_sales"]["financials"] or ()
     return {key: value for key, value in financials.items() if key not in stamps}
+
+
+def _preload_sales_and_placeholders(
+    db: Session,
+    marketplace: str,
+    order_ids: set[str],
+    listing_ids: set[str],
+) -> tuple[dict[tuple[str, str], MarketplaceSale], dict[str, list[MarketplaceSale]], dict[str, list[MarketplaceSale]]]:
+    """Load existing sales and listing-only placeholders for a page in one query."""
+    from sqlalchemy import or_
+
+    filters = []
+    if order_ids:
+        filters.append(MarketplaceSale.order_id.in_(order_ids))
+    if listing_ids:
+        filters.append(MarketplaceSale.listing_id.in_(listing_ids))
+    if not filters:
+        return {}, {}, {}
+    rows = (
+        db.query(MarketplaceSale)
+        .filter(MarketplaceSale.marketplace == marketplace, or_(*filters))
+        .all()
+    )
+    by_order_line: dict[tuple[str, str], MarketplaceSale] = {}
+    by_order: dict[str, list[MarketplaceSale]] = {}
+    placeholders_by_listing: dict[str, list[MarketplaceSale]] = {}
+    for row in rows:
+        if row.order_id is not None and row.line_id is not None:
+            by_order_line[(row.order_id, row.line_id)] = row
+        if row.order_id is not None:
+            by_order.setdefault(row.order_id, []).append(row)
+        if row.source == "marketplace" and row.order_id == row.line_id == row.listing_id and row.listing_id is not None:
+            placeholders_by_listing.setdefault(row.listing_id, []).append(row)
+    return by_order_line, by_order, placeholders_by_listing
 
 
 def save_orders(
@@ -280,115 +307,262 @@ def save_orders(
     fee_parser_version: int | None = None,
 ) -> dict:
     """Store each order line once, replacing what stood in for it. Returns counts and the sales to announce."""
+    from anteroom.models.bundle import BundleComponent
+    from anteroom.models.listing import Listing
+    from anteroom.models.sale_return import SaleReturn
+    from anteroom.services.hosted_database import note_changes
     from anteroom.services.relay_sales import find_listing
     from anteroom.services.sale_matching import carry_over, replace_stand_in
-    from anteroom.services.hosted_database import note_changes
     from anteroom.services.sales_ledger import edit_basis, financial_values, order_basis
-    from anteroom.models.sale_return import SaleReturn
 
     counts = {"recorded": 0, "updated": 0, "replaced": 0}
     announce: list[str] = []
+    if not orders:
+        return {**counts, "announce": announce}
+
+    entries = [
+        (order, line, money)
+        for order in orders
+        for line, money in zip(order.lines, line_amounts(order), strict=True)
+    ]
+    if not entries:
+        return {**counts, "announce": announce}
+
+    all_order_ids = {order.order_id for order, _line, _money in entries}
+    all_listing_ids = {
+        lid
+        for _order, line, _money in entries
+        for lid in (line.listing_id, *line.alt_ids)
+        if lid
+    }
+    by_order_line, by_order, placeholders_by_listing = _preload_sales_and_placeholders(
+        db, marketplace, all_order_ids, all_listing_ids,
+    )
+
+    matched_sale_ids: set[str] = set()
+    existing_conv_ids: set[str] = set()
+    for order, line, _money in entries:
+        sale = by_order_line.get((order.order_id, line.line_id))
+        if sale is None:
+            key_set = {line.line_id, *line.alt_ids, line.listing_id}
+            sale = next((row for row in by_order.get(order.order_id, ()) if row.line_id in key_set), None)
+        if sale is not None:
+            matched_sale_ids.add(sale.id)
+            if sale.conversation_id:
+                existing_conv_ids.add(sale.conversation_id)
+
+    returned_sale_ids: set[str] = (
+        {row[0] for row in db.query(SaleReturn.sale_id).filter(SaleReturn.sale_id.in_(matched_sale_ids)).all()}
+        if matched_sale_ids
+        else set()
+    )
+    scheduled_conv_ids: set[str] = (
+        {
+            row[0]
+            for row in db.query(Listing.conversation_id)
+            .filter(Listing.conversation_id.in_(existing_conv_ids), Listing.scheduled_status == "scheduled")
+            .all()
+        }
+        if existing_conv_ids
+        else set()
+    )
+    bundle_conv_ids: set[str] = (
+        {
+            row[0]
+            for row in db.query(BundleComponent.bundle_conversation_id)
+            .filter(BundleComponent.bundle_conversation_id.in_(existing_conv_ids))
+            .distinct()
+            .all()
+        }
+        if existing_conv_ids
+        else set()
+    )
+
     refunded_conversations: set[str] = set()
-    for order in orders:
-        for line, money in zip(order.lines, line_amounts(order), strict=True):
-            keys = [line.line_id, *line.alt_ids, line.listing_id]
-            sale = (db.query(MarketplaceSale).filter_by(marketplace=marketplace, order_id=order.order_id, line_id=line.line_id).first()
-                    or db.query(MarketplaceSale).filter(MarketplaceSale.marketplace == marketplace,
-                                                         MarketplaceSale.order_id == order.order_id,
-                                                         MarketplaceSale.line_id.in_(keys)).first())
-            placeholders = [row for row in _placeholders(db, marketplace, [line.listing_id, *line.alt_ids]) if row is not sale]
-            conversation_id = sale.conversation_id if sale else None
-            if not conversation_id:
-                owner = find_listing(db, marketplace, line.listing_id)
-                conversation_id = (owner.id if owner else None) or next(
-                    (row.conversation_id for row in placeholders if row.conversation_id), None
-                )
+    mutated = False
+    deleted_placeholder_ids: set[str] = set()
+    for order, line, money in entries:
+        keys = {line.line_id, *line.alt_ids, line.listing_id}
+        sale = by_order_line.get((order.order_id, line.line_id))
+        if sale is None:
+            sale = next((row for row in by_order.get(order.order_id, ()) if row.line_id in keys), None)
+
+        placeholders: list[MarketplaceSale] = []
+        seen_ph: set[str] = set()
+        for lid in (line.listing_id, *line.alt_ids):
+            for row in placeholders_by_listing.get(lid, ()):
+                if row is not sale and row.id not in deleted_placeholder_ids and row.id not in seen_ph:
+                    seen_ph.add(row.id)
+                    placeholders.append(row)
+
+        conversation_id = sale.conversation_id if sale else None
+        if not conversation_id:
+            owner = find_listing(db, marketplace, line.listing_id)
+            conversation_id = (owner.id if owner else None) or next(
+                (row.conversation_id for row in placeholders if row.conversation_id), None
+            )
+        if placeholders:
             for row in placeholders:
+                deleted_placeholder_ids.add(row.id)
                 db.delete(row)
             db.flush()
-            fresh = sale is None
-            if not fresh and sale is not None and db.query(SaleReturn.id).filter(SaleReturn.sale_id == sale.id).first() is not None:
-                # A seller-recorded return owns the local disposition and amounts.
-                # Leave the whole order basis untouched so a paid order cannot undo it or stale it.
-                counts["updated"] += 1
-                continue
-            before = None if sale is None else (edit_basis(sale), sale.sold_at)
-            was_stale = sale is not None and financial_values(sale)[1]
-            if sale is None:
-                recent = order.sold_at is not None and observed - order.sold_at <= ANNOUNCE_WITHIN
-                sale = MarketplaceSale(marketplace=marketplace, order_id=order.order_id, line_id=line.line_id,
-                                       source="marketplace", state="new" if recent and order.status == "paid" else "dismissed",
-                                       received_at=observed, resolved_at=None if recent else observed)
-                db.add(sale)
-            sale.line_id = line.line_id
-            sale.listing_id = line.listing_id
-            sale.quantity = 1
-            previous_status = sale.order_status
-            sale.order_status = order.status
-            sale.order_observed_at = observed
-            sale.conversation_id = conversation_id
-            raw = sale.financials if isinstance(sale.financials, dict) else {}
-            if order.sold_at is not None and "sold_on" not in raw:
-                sale.sold_at = order.sold_at
-            db.flush()
-            if conversation_id and order.status not in {"cancelled", "refunded"}:
+            mutated = True
+
+        fresh = sale is None
+        if not fresh and sale is not None and sale.id in returned_sale_ids:
+            # A seller-recorded return owns the local disposition and amounts.
+            # Leave the whole order basis untouched so a paid order cannot undo it or stale it.
+            counts["updated"] += 1
+            continue
+
+        raw = sale.financials if (sale is not None and isinstance(sale.financials, dict)) else {}
+        next_sold_at = order.sold_at if (order.sold_at is not None and "sold_on" not in raw) else (sale.sold_at if sale is not None else None)
+        if not fresh and sale is not None and not placeholders:
+            core_same = (
+                sale.line_id == line.line_id
+                and sale.listing_id == line.listing_id
+                and sale.quantity == 1
+                and sale.order_status == order.status
+                and sale.conversation_id == conversation_id
+                and sale.sold_at == next_sold_at
+                and sale.order_observed_at is not None
+            )
+            if core_same:
+                if raw.get("source") == "seller":
+                    # An open order whose seller-edited amounts are not yet marked stale
+                    # must still restamp order_observed_at so it transitions to needs-review (#2496).
+                    financials_same = (
+                        order.final
+                        or sale.order_observed_at == observed
+                        or financial_values(sale)[1]
+                    )
+                else:
+                    candidate_fin: dict[str, object] = {
+                        "currency": order.currency,
+                        **{field: format(value, "f") if value is not None else None for field, value in money.items()},
+                        "item_cost": raw.get("item_cost"),
+                        "order_basis": order_basis(sale),
+                        "updated_at": raw.get("updated_at"),
+                        "source": "marketplace",
+                        "order_final": order.final,
+                    }
+                    if marketplace == "poshmark":
+                        candidate_fin["fee_parser_version"] = (
+                            fee_parser_version if fee_parser_version is not None else _POSHMARK_LEGACY_FEE_READ
+                        )
+                    financials_same = (
+                        _amounts(candidate_fin) == _amounts(raw)
+                        and raw.get("order_basis") == candidate_fin["order_basis"]
+                        and raw.get("order_final") == order.final
+                        and (
+                            marketplace != "poshmark"
+                            or raw.get("fee_parser_version") == candidate_fin["fee_parser_version"]
+                        )
+                    )
+                if financials_same:
+                    if conversation_id and order.status not in {"cancelled", "refunded"}:
+                        if conversation_id in scheduled_conv_ids:
+                            from anteroom.services.draft_scheduling import unschedule_on_sale
+
+                            if unschedule_on_sale(db, conversation_id):
+                                mutated = True
+                                scheduled_conv_ids.discard(conversation_id)
+                        if conversation_id in bundle_conv_ids:
+                            from anteroom.services import bundles
+
+                            bundles.reconcile_bundle_sale(db, conversation_id, sale)
+                            mutated = True
+                    counts["updated"] += 1
+                    continue
+
+        before = None if sale is None else (edit_basis(sale), sale.sold_at)
+        was_stale = sale is not None and financial_values(sale)[1]
+        newly_linked = sale is not None and not sale.conversation_id and bool(conversation_id)
+        if sale is None:
+            recent = order.sold_at is not None and observed - order.sold_at <= ANNOUNCE_WITHIN
+            sale = MarketplaceSale(marketplace=marketplace, order_id=order.order_id, line_id=line.line_id,
+                                   source="marketplace", state="new" if recent and order.status == "paid" else "dismissed",
+                                   received_at=observed, resolved_at=None if recent else observed)
+            db.add(sale)
+        sale.line_id = line.line_id
+        sale.listing_id = line.listing_id
+        sale.quantity = 1
+        previous_status = sale.order_status
+        sale.order_status = order.status
+        sale.order_observed_at = observed
+        sale.conversation_id = conversation_id
+        raw = sale.financials if isinstance(sale.financials, dict) else {}
+        if order.sold_at is not None and "sold_on" not in raw:
+            sale.sold_at = order.sold_at
+        db.flush()
+        mutated = True
+        by_order_line[(order.order_id, sale.line_id)] = sale
+        if sale not in by_order.get(order.order_id, ()):
+            by_order.setdefault(order.order_id, []).append(sale)
+        if conversation_id and order.status not in {"cancelled", "refunded"}:
+            if fresh or newly_linked or conversation_id in scheduled_conv_ids:
                 from anteroom.services.draft_scheduling import unschedule_on_sale
 
-                unschedule_on_sale(db, conversation_id)
-            if conversation_id and order.status in {"cancelled", "refunded"} and previous_status != order.status:
-                refunded_conversations.add(conversation_id)
-            for row in placeholders:
-                carry_over(sale, row)
-            replaced = len(placeholders) + (fresh and replace_stand_in(db, sale) is not None)
-            counts["replaced"] += replaced
-            raw = sale.financials if isinstance(sale.financials, dict) else {}
-            if raw.get("source") != "seller":
-                financials: dict[str, object] = {
-                    "currency": order.currency,
-                    **{field: format(value, "f") if value is not None else None for field, value in money.items()},
-                    "item_cost": raw.get("item_cost"), "order_basis": order_basis(sale),
-                    "updated_at": observed.replace(tzinfo=UTC).isoformat(),
-                    "source": "marketplace", "order_final": order.final,
-                }
-                if marketplace == "poshmark":
-                    # Stamp only what this read's parser verified: amounts from an
-                    # older parser replace a v2 stamp with the legacy one.
-                    financials["fee_parser_version"] = (
-                        fee_parser_version if fee_parser_version is not None else _POSHMARK_LEGACY_FEE_READ)
-                # Every read restamps when it saw an open order. A read that found
-                # the order and its amounts as they were is no new revision, so
-                # a ledger edit open meanwhile still saves.
-                if (placeholders or before != (edit_basis(sale), sale.sold_at)
-                        or _amounts(financials) != _amounts(raw)):
-                    sale.financial_revision = (sale.financial_revision or 0) + 1
-                sale.financials = financials
-            elif financial_values(sale)[1] != was_stale:
-                # The seller's amounts were saved against the order as it stood.
-                # A restamp alone announces nothing (#2496), but this one turns
-                # them into amounts to review, so open screens must hear of it.
-                note_changes(db, MarketplaceSale.__tablename__)
-            if conversation_id and order.status not in {"cancelled", "refunded"}:
+                if unschedule_on_sale(db, conversation_id):
+                    scheduled_conv_ids.discard(conversation_id)
+        if conversation_id and order.status in {"cancelled", "refunded"} and previous_status != order.status:
+            refunded_conversations.add(conversation_id)
+        for row in placeholders:
+            carry_over(sale, row)
+        replaced = len(placeholders) + (fresh and replace_stand_in(db, sale) is not None)
+        counts["replaced"] += replaced
+        raw = sale.financials if isinstance(sale.financials, dict) else {}
+        if raw.get("source") != "seller":
+            financials: dict[str, object] = {
+                "currency": order.currency,
+                **{field: format(value, "f") if value is not None else None for field, value in money.items()},
+                "item_cost": raw.get("item_cost"), "order_basis": order_basis(sale),
+                "updated_at": observed.replace(tzinfo=UTC).isoformat(),
+                "source": "marketplace", "order_final": order.final,
+            }
+            if marketplace == "poshmark":
+                # Stamp only what this read's parser verified: amounts from an
+                # older parser replace a v2 stamp with the legacy one.
+                financials["fee_parser_version"] = (
+                    fee_parser_version if fee_parser_version is not None else _POSHMARK_LEGACY_FEE_READ)
+            # Every read restamps when it saw an open order. A read that found
+            # the order and its amounts as they were is no new revision, so
+            # a ledger edit open meanwhile still saves.
+            if (placeholders or before != (edit_basis(sale), sale.sold_at)
+                    or _amounts(financials) != _amounts(raw)):
+                sale.financial_revision = (sale.financial_revision or 0) + 1
+            sale.financials = financials
+        elif financial_values(sale)[1] != was_stale:
+            # The seller's amounts were saved against the order as it stood.
+            # A restamp alone announces nothing (#2496), but this one turns
+            # them into amounts to review, so open screens must hear of it.
+            note_changes(db, MarketplaceSale.__tablename__)
+        if conversation_id and order.status not in {"cancelled", "refunded"}:
+            if fresh or newly_linked or conversation_id in bundle_conv_ids:
                 from anteroom.services import bundles
-                from anteroom.services.relay_sales import record_sale_event
 
                 bundles.reconcile_bundle_sale(db, conversation_id, sale)
-                if fresh:
-                    record_sale_event(
-                        db,
-                        sale,
-                        actor_type="system",
-                        actor_label=marketplace,
-                        surface="unknown",
-                    )
-            counts["recorded" if fresh else "updated"] += 1
-            if fresh and sale.state == "new":
-                announce.append(sale.id)
+            if fresh:
+                from anteroom.services.relay_sales import record_sale_event
+
+                record_sale_event(
+                    db,
+                    sale,
+                    actor_type="system",
+                    actor_label=marketplace,
+                    surface="unknown",
+                )
+        counts["recorded" if fresh else "updated"] += 1
+        if fresh and sale.state == "new":
+            announce.append(sale.id)
     if refunded_conversations:
         from anteroom.services.sale_returns import reconcile_refunded_items
 
         db.flush()
         reconcile_refunded_items(db, refunded_conversations)
-    db.commit()
+        mutated = True
+    if mutated:
+        db.commit()
     return {**counts, "announce": announce}
 
 

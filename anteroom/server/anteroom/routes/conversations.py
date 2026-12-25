@@ -66,32 +66,57 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
 
 @router.get("", response_model=list[ConversationSummary])
 def list_conversations(db: Session = Depends(get_db)):
-    repo = ConversationRepo(db)
-    repo.reconcile_job_statuses()
-    covers = repo.cover_photos()
-    facets = inventory_facets.listing_facets(repo.db)
-    revisions = repo.current_revision_ids()
-    conversations = repo.list_all()
-    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from dataclasses import replace
 
+    from anteroom.models.marketplace_listing import LIVE_STATES
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services import bundles
+    from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
+    from anteroom.services.price_consistency import DriftReader
+    from anteroom.services.price_floor import PriceFloorReader
+    from anteroom.services.sales_records import missing_from_paid_lines
+    from anteroom.services.vendoo_import import parse_notes
+
+    repo = ConversationRepo(db)
+    analytics = read_analytics_inputs(db)
+    conversations = repo.list_all()
+    parsed_notes = {conv_id: notes for conv_id, _title, _status, notes in analytics.conversations}
+    for conv in conversations:
+        if conv.id not in parsed_notes:
+            parsed_notes[conv.id] = parse_notes(conv.notes)
+    repaired = repo.reconcile_item_statuses(
+        [conv for conv in conversations if conv.id in analytics.statuses],
+        parsed_notes,
+        analytics.statuses,
+    )
+    if repaired:
+        conversations = repo.list_all()
+        reconciled = {conv.id: conv.status for conv in conversations}
+        analytics = replace(
+            analytics,
+            conversations=[
+                (identity, title, reconciled.get(identity, status), notes)
+                for identity, title, status, notes in analytics.conversations
+            ],
+        )
+
+    covers = repo.cover_photos()
+    facets, revisions = inventory_facets.listing_facets_and_revisions(repo.db)
     direct, live_revs = MarketplaceListingRepo(db).summaries_and_live_revisions()
     unsent = pending_edit_ids(db, conversations, revisions, commit_backfill=True, preloaded_live_revisions=live_revs)
-    from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
-    from anteroom.services.sales_records import missing_from_paid_lines
-
-    analytics = read_analytics_inputs(db)
     with_sales = set(analytics.sales)
     sold = {conv_id: st for conv_id, st in analytics.statuses.items() if conv_id in with_sales}
     financials_cache: dict[str, tuple[dict | None, bool]] = {}
     analytics_rows = rows_from_inputs(analytics, financials_cache=financials_cache)
     missing = missing_from_paid_lines(analytics.paid, analytics_rows, financials_cache=financials_cache)
-    from anteroom.services import bundles
-    from anteroom.services.price_consistency import DriftReader
-    from anteroom.services.price_floor import PriceFloorReader
 
-    from anteroom.models.marketplace_listing import LIVE_STATES
-
-    drift = DriftReader(db)
+    live_conv_ids = {
+        c.id for c in conversations
+        if any(
+            isinstance(record, dict) and record.get("state") in LIVE_STATES
+            for record in direct.get(c.id, {}).values()
+        )
+    }
     floor_conv_ids = {
         c.id for c in conversations
         if any(
@@ -99,6 +124,8 @@ def list_conversations(db: Session = Depends(get_db)):
             for record in direct.get(c.id, {}).values()
         )
     }
+    base_prices = {conv_id: facet.get("price") for conv_id, facet in facets.items()}
+    drift = DriftReader(db, live_conv_ids=live_conv_ids, base_prices=base_prices)
     floor_hits = PriceFloorReader(db, conv_ids=floor_conv_ids)
     bundle_info = bundles.bundle_summaries(db, {c.id for c in conversations})
     return [
@@ -112,7 +139,7 @@ def list_conversations(db: Session = Depends(get_db)):
                 ),
             ),
             **(bundle_info.get(c.id) or {}),
-        })
+        }, parsed_notes=parsed_notes.get(c.id))
         for c in conversations
     ]
 
@@ -639,11 +666,12 @@ def _inactive(direct: dict[str, dict]) -> list[str]:
     return [market for market, record in direct.items() if record.get("inactive")]
 
 
-def _conv_response(conv, extras: dict | None = None) -> Conversation:
+def _conv_response(conv, extras: dict | None = None, *, parsed_notes: dict | None = None) -> Conversation:
     from anteroom.services.imported_listing import imported_fields
     from anteroom.services.vendoo_import import parse_notes
 
     row = extras or {}
+    notes_dict = parsed_notes if parsed_notes is not None else parse_notes(conv.notes)
     return Conversation(
         id=conv.id,
         title=conv.title,
@@ -677,7 +705,7 @@ def _conv_response(conv, extras: dict | None = None) -> Conversation:
         bundle_title=row.get("bundle_title"),
         is_bundle=bool(row.get("is_bundle")),
         bundle_component_count=int(row.get("bundle_component_count") or 0),
-        **imported_fields(parse_notes(conv.notes), row.get("direct_records") or {}),
+        **imported_fields(notes_dict, row.get("direct_records") or {}),
     )
 
 

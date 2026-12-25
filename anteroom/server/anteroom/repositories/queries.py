@@ -86,13 +86,15 @@ scheduled_publish_at_column = case((
 
 # What ``_facet`` reads from a listing and its revision, extracted inside the database.
 def _facet_columns() -> tuple:
+    inv = ListingRevision.inventory_fields
     doc = ListingRevision.listing_json
     return (
-        json_value(doc, "sku"),
-        json_value(doc, "price"),
-        json_value(doc, "etsy_specifics"),
+        json_value(inv, "sku"),
+        json_value(inv, "price"),
+        ListingRevision.etsy_eligible,
+        case((ListingRevision.etsy_eligible.is_(None), json_value(doc, "etsy_specifics")), else_=None),
         # The shared Etsy reader recognizes historical keys inside this block.
-        json_value(doc, "ebay_specifics"),
+        case((ListingRevision.etsy_eligible.is_(None), json_value(doc, "ebay_specifics")), else_=None),
         scheduled_publish_at_column,
         ListingRevision.inventory_quantity,
         Listing.draft_hold_reason,
@@ -121,8 +123,8 @@ class ConversationRepo:
     def listing_facet_rows(self) -> list:
         """SKU, price and Etsy inputs extracted inside the database.
 
-        Loading whole revisions to reach these inputs would haul the inventory's listing JSON into
-        Python on every sidebar read, so SQLite extracts them instead.
+        Reads small ``inventory_fields`` and stored ``etsy_eligible``, falling back
+        to ``listing_json`` only for legacy revisions where ``etsy_eligible`` is null.
         """
         rows = (
             self.db.query(Listing.conversation_id, *_facet_columns())
@@ -131,16 +133,14 @@ class ConversationRepo:
         )
         return rows
 
+    def listing_facet_and_revision_rows(self) -> list:
+        """Facet columns plus ``current_revision_id`` in one query (including listings without a revision)."""
+        return (
+            self.db.query(Listing.conversation_id, Listing.current_revision_id, ListingRevision.id, *_facet_columns())
+            .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .all()
+        )
 
-    def current_revision_ids(self) -> dict[str, str]:
-        """Each listing's current revision, for the sidebar in one query.
-
-        The row compares this against the revision Vendoo was last level with,
-        which is how "edited here, not sent yet" is told without loading a
-        single listing body.
-        """
-        rows = self.db.query(Listing.conversation_id, Listing.current_revision_id).all()
-        return {conv_id: revision_id for conv_id, revision_id in rows if revision_id}
 
     def current_revision_id(self, conv_id: str) -> str | None:
         row = (

@@ -259,7 +259,15 @@ def inventory_response(db):
     with snapshot_step(db, 'prices'):
         from anteroom.models.marketplace_listing import LIVE_STATES
 
-        drift = DriftReader(db)
+        live_conv_ids = {
+            row.id for row in rows
+            if any(
+                isinstance(record, dict) and record.get('state') in LIVE_STATES
+                for record in direct.get(row.id, {}).values()
+            )
+        }
+        base_prices = {conv_id: item.get('price') for conv_id, item in current.items()}
+        drift = DriftReader(db, live_conv_ids=live_conv_ids, base_prices=base_prices)
         floor_conv_ids = {
             row.id for row in rows
             if any(

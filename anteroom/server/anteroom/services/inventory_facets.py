@@ -12,29 +12,34 @@ def scheduled_publish_iso(when: datetime | None) -> str | None:
     return when.isoformat() + "Z" if when is not None else None
 
 
-def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: datetime | None,
+def _facet(sku: Any, price: Any, stored_etsy_eligible: Any, etsy: Any, ebay: Any,
+           scheduled_publish_at: datetime | None,
            quantity: Any = None, draft_hold_reason: str | None = None) -> dict[str, Any]:
-    from anteroom.services.etsy_fields import etsy_eligible
-
     text = str(sku or "").strip()
     try:
         amount = float(price) if price is not None and str(price) != "" else None
     except (TypeError, ValueError):
         amount = None
-    # json_value hands back a dict; JSON text is still accepted.
-    try:
-        specifics = json.loads(etsy) if isinstance(etsy, str) else etsy
-    except json.JSONDecodeError:
-        specifics = None
-    listing = {
-        "etsy_specifics": specifics if isinstance(specifics, dict) else {},
-        "ebay_specifics": ebay,
-    }
+    if stored_etsy_eligible is not None:
+        is_etsy_ok = bool(stored_etsy_eligible)
+    else:
+        from anteroom.services.etsy_fields import etsy_eligible
+
+        # json_value hands back a dict; JSON text is still accepted.
+        try:
+            specifics = json.loads(etsy) if isinstance(etsy, str) else etsy
+        except json.JSONDecodeError:
+            specifics = None
+        listing = {
+            "etsy_specifics": specifics if isinstance(specifics, dict) else {},
+            "ebay_specifics": ebay,
+        }
+        is_etsy_ok = etsy_eligible(listing)
     return {
         "sku": text or None,
         "price": amount,
         "quantity": quantity if isinstance(quantity, int) and not isinstance(quantity, bool) else None,
-        "etsy_eligible": etsy_eligible(listing),
+        "etsy_eligible": is_etsy_ok,
         "scheduled_publish_at": scheduled_publish_iso(scheduled_publish_at),
         "draft_hold_reason": draft_hold_reason or None,
     }
@@ -42,6 +47,18 @@ def _facet(sku: Any, price: Any, etsy: Any, ebay: Any, scheduled_publish_at: dat
 
 def listing_facets(db: Session) -> dict[str, dict[str, Any]]:
     return {conv_id: _facet(*values) for conv_id, *values in ConversationRepo(db).listing_facet_rows()}
+
+
+def listing_facets_and_revisions(db: Session) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """Load both display facets and current revision IDs in a single query."""
+    facets: dict[str, dict[str, Any]] = {}
+    revisions: dict[str, str] = {}
+    for conv_id, revision_id, joined_rev_id, *values in ConversationRepo(db).listing_facet_and_revision_rows():
+        if revision_id:
+            revisions[conv_id] = revision_id
+        if joined_rev_id is not None:
+            facets[conv_id] = _facet(*values)
+    return facets, revisions
 
 
 def listing_facet(db: Session, conv_id: str) -> dict[str, Any]:
