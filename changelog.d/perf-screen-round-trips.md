@@ -1,1 +1,0 @@
-- Sped up opening and saving listings on the web by eliminating redundant database round trips.
