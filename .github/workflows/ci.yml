@@ -187,12 +187,37 @@ jobs:
           fi
           echo "$GITLEAKS_SHA256  $archive" | sha256sum --check --strict
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-      - name: Run repo checks and secret scans in parallel
-        timeout-minutes: 5
+      # Deploy recovery reads this step's conclusion even when another repo check fails.
+      - name: Scan the commits this change adds
+        # A secret added in one commit and deleted in the next is gone from the
+        # tree but still in the history that gets pushed.
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) range="$(git merge-base HEAD^1 HEAD^2)..HEAD^2" ;;
+            merge_group)
+              if [ -n "$MERGE_GROUP_BASE" ] && git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
+                range="$MERGE_GROUP_BASE..HEAD"
+              else
+                range="HEAD^!"
+              fi
+              ;;
+            push)
+              if [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                range="$BEFORE..$AFTER"
+              else
+                range="$AFTER^!"
+              fi
+              ;;
+            *) echo "No pushed commits to scan for $GITHUB_EVENT_NAME."; exit 0 ;;
+          esac
+          echo "Scanning $range"
+          "$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --redact --verbose
+      - name: Run repo checks and working tree scan in parallel
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           GITLEAKS="$RUNNER_TEMP/gitleaks"
@@ -267,29 +292,6 @@ jobs:
           '
           start "pre-push-checks" env PATH="$RUNNER_TEMP:$PATH" python3 scripts/test_pre_push.py
           start "gitleaks-dir" "$GITLEAKS" dir . --redact --verbose
-          cat >"$log_dir/scan.sh" <<'SCAN'
-            case "$GITHUB_EVENT_NAME" in
-              pull_request) range="$(git merge-base HEAD^1 HEAD^2)..HEAD^2" ;;
-              merge_group)
-                if [ -n "$MERGE_GROUP_BASE" ] && git cat-file -e "$MERGE_GROUP_BASE^{commit}" 2>/dev/null; then
-                  range="$MERGE_GROUP_BASE..HEAD"
-                else
-                  range="HEAD^!"
-                fi
-                ;;
-              push)
-                if [ -n "$BEFORE" ] && [ "${BEFORE//0/}" != "" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-                  range="$BEFORE..$AFTER"
-                else
-                  range="$AFTER^!"
-                fi
-                ;;
-              *) echo "No pushed commits to scan for $GITHUB_EVENT_NAME."; exit 0 ;;
-            esac
-            echo "Scanning $range"
-            "$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --redact --verbose
-          SCAN
-          start "gitleaks-git" bash -euo pipefail "$log_dir/scan.sh"
 
           failed=0
           for i in "${!pids[@]}"; do
