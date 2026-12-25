@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1687 — 2026-12-25
+
+- Desktop `GET /api/conversations` now caches its pre-serialized JSON response and supports `ETag` / `304 Not Modified` invalidated immediately on SQLite commits, external DB changes (`PRAGMA data_version`), or settings edits.
+
 ## 0.1.1686 — 2026-12-25
 
 - Stabilized MCP batch crop storage-error test against concurrent worker execution order.

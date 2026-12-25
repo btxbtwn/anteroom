@@ -1,1 +1,0 @@
-- Desktop `GET /api/conversations` now caches its pre-serialized JSON response and supports `ETag` / `304 Not Modified` invalidated immediately on SQLite commits, external DB changes (`PRAGMA data_version`), or settings edits.
