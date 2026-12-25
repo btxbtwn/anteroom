@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1650 — 2026-12-25
+
+- Sped up inventory loading, Home/Needs Attention, and sales sync by batching unchanged order-sync reads with zero no-op writes, removing duplicate whole-shop reads and SAVEPOINT round trips, reading compact stored listing fields in desktop facets and price-drift checks, and adding composite indexes for sale sync, cover photos, duplicate photo checks, and latest-job lookups.
+
 ## 0.1.1649 — 2026-12-25
 
 - Emit structured JSON audit logs (`anteroom.mcp.audit`) for every MCP `tools/call` invocation with seller ID, caller auth type, token/OAuth ID and label, tool name, target conversation IDs, permission result, outcome, and duration without logging secrets or listing payloads.

@@ -1,1 +1,0 @@
-- Sped up inventory loading, Home/Needs Attention, and sales sync by batching unchanged order-sync reads with zero no-op writes, removing duplicate whole-shop reads and SAVEPOINT round trips, reading compact stored listing fields in desktop facets and price-drift checks, and adding composite indexes for sale sync, cover photos, duplicate photo checks, and latest-job lookups.
