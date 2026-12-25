@@ -414,22 +414,22 @@ def test_recovery_respects_ebays_30_day_modification_window(recovery):
     assert recovery.remote.order_calls == []
 
 
-def test_order_recovery_save_batches_listing_lookups_for_5_vs_25_new_lines():
-    from sqlalchemy import create_engine, event
+def test_order_recovery_save_batches_listing_lookups_for_5_vs_25_new_lines(migrated_engine):
+    from sqlalchemy import event
     from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
 
-    from anteroom.database import Base
     from anteroom.services.order_recovery import OrderLine
 
+    Session = sessionmaker(bind=migrated_engine)
     select_counts = {}
     for n in (5, 25):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
-        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            db.query(MarketplaceSale).delete()
+            db.commit()
+
         lines = [
             OrderLine(
-                f"ord-{i}",
+                f"ord-{n}-{i}",
                 f"line-{i}",
                 f"100000000{i:03d}",
                 1,
@@ -446,14 +446,13 @@ def test_order_recovery_save_batches_listing_lookups_for_5_vs_25_new_lines():
                 sink.append(statement)
 
         with Session() as db:
-            event.listen(engine, "before_cursor_execute", listener)
+            event.listen(migrated_engine, "before_cursor_execute", listener)
             try:
                 counts = order_recovery._save(db, "ebay", lines, datetime(2026, 11, 2))
             finally:
-                event.remove(engine, "before_cursor_execute", listener)
+                event.remove(migrated_engine, "before_cursor_execute", listener)
         assert counts["recorded"] == n
         select_counts[n] = len(selects)
-        engine.dispose()
 
     assert select_counts[5] == select_counts[25]
     assert select_counts[25] <= 6
