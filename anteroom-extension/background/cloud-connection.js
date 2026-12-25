@@ -241,11 +241,6 @@
       // Chrome may end an idle worker; extension API calls reset its idle timer.
       try { await api.runtime?.getPlatformInfo?.(); } catch { /* Older test double. */ }
     }
-    function bytesToBase64(bytes) {
-      let binary = '';
-      for (let index = 0; index < bytes.length; index += 32768) binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
-      return btoa(binary);
-    }
     function approvedPhotoRefs(command) {
       if (command?.type !== 'marketplace.execute' || !Array.isArray(command.payload?.photos)) return [];
       return command.payload.photos.filter(photo => typeof photo?.id === 'string' && typeof photo?.mime_type === 'string');
@@ -256,7 +251,9 @@
         { credentials: 'omit', redirect: 'error', signal: timeoutSignal(60000), headers: { 'X-Anteroom-Relay-Token': token } },
       );
       if (!response?.ok) throw new Error('Could not read a listing photo.');
-      return { id: photo.id, mime_type: photo.mime_type, base64: bytesToBase64(new Uint8Array(await response.arrayBuffer())) };
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > 21_000_000) throw new Error('Listing photo exceeds 20 MB limit.');
+      return { id: photo.id, mime_type: photo.mime_type, bytes };
     }
     async function postWorkerReply(token, requestId, payload, timing) {
       try {
@@ -288,7 +285,10 @@
               reply = { ok: false, safe_to_retry: true, error: 'Could not read the listing photos. Try again.' };
             } else {
               timing.photos_ms = Math.max(0, now() - startedPhotos);
-              timing.photo_bytes = validPhotos.reduce((total, photo) => total + photo.base64.length, 0);
+              timing.photo_bytes = validPhotos.reduce(
+                (total, photo) => total + (photo.bytes instanceof Uint8Array ? photo.bytes.byteLength : photo.base64.length),
+                0,
+              );
               const refusal = await verifyApproval(command, accountId, validPhotos);
               if (refusal) reply = refusal;
               else {

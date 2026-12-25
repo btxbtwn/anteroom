@@ -177,15 +177,29 @@
         (payload.marketplace !== 'poshmark' || payload.seller_region !== 'CA')) return null;
     return value;
   }
+  const MAX_PHOTO_BYTES = 21_000_000;
+  const MAX_TOTAL_PHOTO_BYTES = 60_000_000;
+  const MAX_PHOTO_BASE64 = 28_000_000;
+  const MAX_TOTAL_PHOTO_BASE64 = 80_000_000;
   function photos(value) {
     if (!Array.isArray(value) || value.length > 30) return null;
-    let total = 0;
+    let totalBytes = 0;
+    let totalBase64 = 0;
     for (const photo of value) {
-      if (!plain(photo) || Object.keys(photo).some(key => !['id', 'mime_type', 'base64'].includes(key))
-          || !/^[a-f0-9-]{1,64}$/i.test(photo.id || '') || !MIMES.has(photo.mime_type)
-          || typeof photo.base64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(photo.base64)) return null;
-      total += photo.base64.length;
-      if (photo.base64.length > 28_000_000 || total > 80_000_000) return null;
+      if (!plain(photo) || Object.keys(photo).some(key => !['id', 'mime_type', 'base64', 'bytes'].includes(key))
+          || !/^[a-f0-9-]{1,64}$/i.test(photo.id || '') || !MIMES.has(photo.mime_type)) return null;
+      const hasBytes = photo.bytes instanceof Uint8Array;
+      const hasBase64 = typeof photo.base64 === 'string';
+      if (hasBytes === hasBase64) return null;
+      if (hasBytes) {
+        totalBytes += photo.bytes.byteLength;
+        if (photo.bytes.byteLength > MAX_PHOTO_BYTES || totalBytes > MAX_TOTAL_PHOTO_BYTES) return null;
+      } else {
+        // Enforce size cap before regex/decode so oversized strings are rejected cheaply.
+        totalBase64 += photo.base64.length;
+        if (photo.base64.length > MAX_PHOTO_BASE64 || totalBase64 > MAX_TOTAL_PHOTO_BASE64) return null;
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(photo.base64)) return null;
+      }
     }
     return value;
   }

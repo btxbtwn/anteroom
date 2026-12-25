@@ -126,6 +126,20 @@ test('only the photos the approval names, with exactly their bytes, go with a co
   assert.equal(await s.verify(await s.signer.sign(update(), ALICE, { seconds: NOW }), ALICE, []), null);
 });
 
+test('raw Uint8Array photos verify identically to base64 without re-encoding (#3183)', async () => {
+  const s = await setup();
+  const frontRaw = new Uint8Array(Buffer.from('approved front'));
+  const frontForSign = { id: 'p1', mime_type: 'image/jpeg', base64: Buffer.from(frontRaw).toString('base64') };
+  const signed = await s.signer.sign(update(), ALICE, { seconds: NOW, photos: [frontForSign] });
+  assert.equal((await s.verify(signed, ALICE, [{ id: 'p1', mime_type: 'image/jpeg', bytes: new Uint8Array(Buffer.from('swapped')) }])).approval, 'photos');
+  assert.equal(await s.verify(signed, ALICE, [{ id: 'p1', mime_type: 'image/jpeg', bytes: frontRaw }]), null);
+
+  const protocol = require('../cloud-marketplace-protocol');
+  assert.ok(protocol.photos([{ id: 'a1b2', mime_type: 'image/jpeg', bytes: frontRaw }]));
+  assert.equal(protocol.photos([{ id: 'a1b2', mime_type: 'image/jpeg', bytes: new Uint8Array(21_000_001) }]), null);
+  assert.equal(protocol.photos([{ id: 'a1b2', mime_type: 'image/jpeg', bytes: frontRaw, base64: 'AQID' }]), null);
+});
+
 test('used approvals are forgotten once they expire', async () => {
   const s = await setup();
   const store = storage();
