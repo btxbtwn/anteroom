@@ -821,11 +821,19 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
     from anteroom.services.sale_delist_followup import pin_first_delist
 
     def _classify_sales(db):
+        from anteroom.services.sale_inventory import stocks_after_sales
+
         notes_local: dict[str, str] = {}
         groups_local: dict[str, list[str]] = {}
         order_local: list[str] = []
         adjust_local: list[tuple[str, int]] = []
         sales = db.query(MarketplaceSale).filter(MarketplaceSale.id.in_(sale_ids)).all()
+        keys = [
+            (sale.conversation_id, sale.marketplace, sale.listing_id)
+            for sale in sales
+            if sale.order_status in {"paid", "partially_refunded"} and sale.conversation_id
+        ]
+        stocks = stocks_after_sales(db, keys) if keys else {}
         for sale in sales:
             if sale.order_status not in {"paid", "partially_refunded"}:
                 notes_local[sale.id] = "The order is cancelled, refunded, or awaiting cancellation review. Nothing was delisted."
@@ -833,9 +841,7 @@ async def autodelist_for_sales(sale_ids: list[str], *, session_factory=None) -> 
             if not sale.conversation_id:
                 notes_local[sale.id] = "Anteroom doesn't have this listing, so nothing else was delisted."
                 continue
-            from anteroom.services.sale_inventory import stock_after_sale
-
-            stock = stock_after_sale(db, sale.conversation_id, sale.marketplace, sale.listing_id)
+            stock = stocks[(sale.conversation_id, sale.marketplace, sale.listing_id)]
             if stock["status"] == "remaining" and type(stock.get("remaining")) is int and stock["remaining"] > 0:
                 if do_adjust:
                     adjust_local.append((sale.id, int(stock["remaining"])))
