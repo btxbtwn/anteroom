@@ -188,6 +188,7 @@ class EmailDelivery:
         self.store, self.send, self.clock = store, send, clock
         self.daily_limit = max(0, daily_limit)
         self.enable_lifecycle = enable_lifecycle
+        self._lifecycle_initialized = not enable_lifecycle
         self.max_pending_groups = max(1, int(max_pending_groups))
         self.is_configured = is_configured
 
@@ -197,7 +198,10 @@ class EmailDelivery:
         if self.enable_lifecycle and not transaction.state.get(LIFECYCLE_ACTIVE):
             transaction.seed_pending_issues()
             transaction.state[LIFECYCLE_ACTIVE] = True
-        return transaction.state.get(LIFECYCLE_ACTIVE, False)
+        active = transaction.state.get(LIFECYCLE_ACTIVE, False)
+        if active:
+            self._lifecycle_initialized = True
+        return active
 
     def add(self, report):
         self.add_many([report])
@@ -278,6 +282,10 @@ class EmailDelivery:
                 with self.store.transaction() as transaction:
                     self._lifecycle_active(transaction)
                 self.enable_lifecycle = False
+            return
+        if not self._lifecycle_initialized and self.store.lifecycle_active():
+            self._lifecycle_initialized = True
+        if self._lifecycle_initialized and not self.store.has_due_groups(self.clock()):
             return
         from anteroom.services.error_alerts import render_email
 

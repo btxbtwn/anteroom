@@ -926,4 +926,56 @@ def test_client_disconnect_records_499_without_unhandled_error():
         assert access.call_args.args[1:4] == ("POST", "/api/drafts/{draft_id}/photos", 500)
 
 
+def test_alert_handler_web_role_skips_prune_uses_slower_idle_poll_and_still_fails_over(email_store):
+    import threading
+    from unittest.mock import MagicMock
+
+    pruned = threading.Event()
+    original_prune = email_store.prune_occurrences
+
+    def tracked_prune(now):
+        original_prune(now)
+        pruned.set()
+
+    email_store.prune_occurrences = MagicMock(side_effect=tracked_prune)
+
+    # Seed a due error as if worker crashed before delivering it, and verify worker still prunes occurrences.
+    seed_handler = AlertHandler(
+        lambda *_: None, store=email_store, daily_limit=0, process_role="worker", idle_interval=0.05,
+    )
+    try:
+        assert seed_handler._prune_occurrences is True
+        assert pruned.wait(3)
+        seed_handler.delivery.add(build_report(record_with_exception(message="worker crashed")))
+    finally:
+        seed_handler.close()
+
+    assert email_store.prune_occurrences.call_count >= 1
+    email_store.prune_occurrences.reset_mock()
+
+    delivered = threading.Event()
+    messages = []
+
+    def send(subject, body):
+        messages.append((subject, body))
+        delivered.set()
+
+    web_default = AlertHandler(send, store=email_store, daily_limit=10, process_role="web")
+    try:
+        assert web_default._idle_interval == AlertHandler.WEB_IDLE_TICK_INTERVAL
+        assert web_default._prune_occurrences is False
+    finally:
+        web_default.close()
+
+    # With a short idle interval for the test, web still fails over to deliver the due error without pruning.
+    web_failover = AlertHandler(send, store=email_store, daily_limit=10, process_role="web", idle_interval=0.05)
+    try:
+        assert delivered.wait(3)
+        assert any("worker crashed" in body for _, body in messages)
+        email_store.prune_occurrences.assert_not_called()
+    finally:
+        web_failover.close()
+
+
+
 
