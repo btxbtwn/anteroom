@@ -437,32 +437,62 @@ class BatchMarkdownRouteTest(unittest.TestCase):
         self.assertLess(len(stmts25) / 25, len(stmts5) / 5)
 
     def test_apply_isolates_savepoint_revision_conflict_from_sibling_items(self):
-        from anteroom.repositories.queries import RevisionConflict
+        from sqlalchemy import event, update
+
+        from anteroom.database import engine
+        from anteroom.models.listing import Listing
 
         third = self._listing("Stale boots", 90, synced=False)
+        # Keep an earlier valid revision ID on coat so we can simulate a concurrent
+        # revision pointer change right before ListingRepo.set_current_revision runs.
+        earlier_coat_rev = self.listings.get_revisions(self.coat.id)[0]
+        listing_persistence.save_revision(
+            self.db,
+            self.coat.id,
+            {**earlier_coat_rev.listing_json, "description": "Updated coat description", "price": 120},
+            source="edit",
+        )
+        coat_rev_count_before = len(self.listings.get_revisions(self.coat.id))
         rows = self._preview(self.tee.id, self.coat.id, third.id)
-        real_save = listing_persistence.save_revision
+        self.assertNotEqual(earlier_coat_rev.id, rows[self.coat.id]["revision_id"])
 
-        def conflict_on_coat(db, **kwargs):
-            if kwargs.get("conv_id") == self.coat.id:
-                raise RevisionConflict("This listing changed since you reviewed it")
-            return real_save(db, **kwargs)
+        real_set_current = ListingRepo.set_current_revision
+        outer_rollbacks = [0]
 
-        with patch.object(listing_persistence, "save_revision", side_effect=conflict_on_coat):
-            res = self.client.post("/api/price-drop/batch", json={"drops": [
-                {"conversation_id": self.tee.id, "price": 40, "expected_revision_id": rows[self.tee.id]["revision_id"]},
-                {"conversation_id": self.coat.id, "price": 100, "expected_revision_id": rows[self.coat.id]["revision_id"]},
-                {"conversation_id": third.id, "price": 75, "expected_revision_id": rows[third.id]["revision_id"]},
-            ]})
+        def on_rollback(_conn):
+            outer_rollbacks[0] += 1
+
+        def simulate_concurrent_edit_on_coat(repo_self, conv_id, revision_id, *, expected_revision_id=None):
+            if conv_id == self.coat.id:
+                repo_self.db.execute(
+                    update(Listing)
+                    .where(Listing.conversation_id == conv_id)
+                    .values(current_revision_id=earlier_coat_rev.id)
+                )
+            return real_set_current(repo_self, conv_id, revision_id, expected_revision_id=expected_revision_id)
+
+        event.listen(engine, "rollback", on_rollback)
+        try:
+            with patch.object(ListingRepo, "set_current_revision", autospec=True, side_effect=simulate_concurrent_edit_on_coat):
+                res = self.client.post("/api/price-drop/batch", json={"drops": [
+                    {"conversation_id": self.tee.id, "price": 40, "expected_revision_id": rows[self.tee.id]["revision_id"]},
+                    {"conversation_id": self.coat.id, "price": 100, "expected_revision_id": rows[self.coat.id]["revision_id"]},
+                    {"conversation_id": third.id, "price": 75, "expected_revision_id": rows[third.id]["revision_id"]},
+                ]})
+        finally:
+            event.remove(engine, "rollback", on_rollback)
+
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()
         self.assertEqual([row["conversation_id"] for row in body["applied"]], [self.tee.id, third.id])
         self.assertEqual(body["skipped"], [
             {"conversation_id": self.coat.id, "reason": "This listing changed since you reviewed it"},
         ])
+        self.assertEqual(outer_rollbacks[0], 0)
         self.db.expire_all()
         self.assertEqual(self.listings.get_revisions(self.tee.id)[0].listing_json["price"], 40)
         self.assertEqual(self.listings.get_revisions(self.coat.id)[0].listing_json["price"], 120)
+        self.assertEqual(len(self.listings.get_revisions(self.coat.id)), coat_rev_count_before)
         self.assertEqual(self.listings.get_revisions(third.id)[0].listing_json["price"], 75)
 
     def test_batch_apply_unschedules_scheduled_draft(self):
