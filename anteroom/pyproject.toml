@@ -149,9 +149,6 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fa
 # Type checking. Must pass with zero errors (no baseline file).
 [tool.basedpyright]
 include = ["server/anteroom"]
-# Immutable historical schema migrations are verified directly against SQLite and Postgres;
-# skipping them removes ~24% of the files type-checked on every local and CI run.
-exclude = ["server/anteroom/migrations/versions"]
 extraPaths = ["server"]
 venvPath = "."
 venv = ".venv"

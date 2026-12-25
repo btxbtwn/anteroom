@@ -1,0 +1,4 @@
+{
+  "extends": "./pyproject.toml",
+  "exclude": ["server/anteroom/migrations/versions"]
+}

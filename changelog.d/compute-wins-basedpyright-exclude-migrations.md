@@ -1,1 +1,1 @@
-- Speed up local and automated backend type checks by skipping immutable historical database migration files.
+- Shorten quick development checks while keeping full checks for database updates.

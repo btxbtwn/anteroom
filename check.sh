@@ -7,7 +7,7 @@
 #
 #   ./check.sh           checks for changed components, browser tests and the
 #                        Postgres run of the backend suite included
-#   ./check.sh --fast    skip the browser tests and the Postgres run
+#   ./check.sh --fast    skip browser tests, Postgres and unchanged migration type checks
 #   ./check.sh --all     every component, whatever changed
 set -uo pipefail
 
@@ -171,6 +171,7 @@ PY"
 fi
 
 if component health; then
+  types_project="$(bash scripts/typecheck-project.sh "$@")" || exit 1
   run "Anteroom code health and types" bash -c "
     cd anteroom
     logs=\$(mktemp -d)
@@ -180,7 +181,7 @@ if component health; then
     '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
     '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
     '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
-    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+    CI=true '$PY' -m basedpyright --project '$types_project' >\"\$logs/types.log\" 2>&1 & p_types=\$!
     failed=0
     for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
       name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
