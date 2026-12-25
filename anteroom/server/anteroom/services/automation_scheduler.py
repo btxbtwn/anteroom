@@ -11,16 +11,27 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
-from sqlalchemy import CursorResult, update
+from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session
 
 from anteroom.database import SessionLocal, end_read, in_worker_session
-from anteroom.models.automation import Automation, AutomationRun
+from anteroom.models.automation import (
+    Automation,
+    AutomationApplication,
+    AutomationApproval,
+    AutomationRun,
+    ItemPriceBaseline,
+)
+from anteroom.models.conversation import Conversation, Photo
+from anteroom.models.listing import Listing, ListingRevision
+from anteroom.models.listing_video import ListingVideo
+from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 from anteroom.repositories.queries import JobRepo
 from anteroom.services import process_handoff
 from anteroom.services.automation_schedule import as_utc
@@ -47,6 +58,8 @@ log = logging.getLogger("anteroom.automations")
 TICK_SECONDS = 30.0
 # How long one tick may spend starting Auto-Relist relists (see _run_auto_relist).
 RELIST_PASS_BUDGET = timedelta(minutes=2)
+# Batch size for local-only / dry-run automation item chunks.
+ITEM_CHUNK_SIZE = 25
 _task: asyncio.Task | None = None
 # Runs this process is inside. A restart starts empty, so a leftover "running" row is picked up again.
 _inflight: set[str] = set()
@@ -277,20 +290,53 @@ async def _execute(run_id: str, automation_id: str, now: datetime, executor) -> 
         _inflight.discard(run_id)
 
 
+@dataclass
+class _ChunkContext:
+    """Batch-preloaded per-chunk state so local-only automation runs avoid per-item N+1 queries."""
+
+    has_revisions: bool = False
+    revisions: dict[str, ListingRevision | None] = field(default_factory=dict)
+    has_revision_ids: bool = False
+    revision_ids: dict[str, str | None] = field(default_factory=dict)
+    has_baselines: bool = False
+    baselines: dict[str, float] = field(default_factory=dict)
+    convs: dict[str, Conversation] = field(default_factory=dict)
+    has_known: bool = False
+    known: dict[str, dict] = field(default_factory=dict)
+    has_approval_media: bool = False
+    images: dict[str, list[tuple]] = field(default_factory=dict)
+    videos: dict[str, list[tuple]] = field(default_factory=dict)
+    pending_approvals: dict[str, list[AutomationApproval]] = field(default_factory=dict)
+    has_applications: bool = False
+    applications: dict[str, AutomationApplication | None] = field(default_factory=dict)
+
+
 async def _execute_items(run_id: str, automation_id: str, now: datetime, executor) -> None:
     items = await _db_work(_pending_items, run_id, automation_id, now)
-    for item in items:
-        step = await _db_work(_start_item, run_id, automation_id, item, now)
-        if "outcome" not in step:
-            action = step["remote"]
-            # Scheduled marketplace writes become approval proposals; only a regenerate runs here.
-            if action["type"] != "regenerate":
-                raise ValueError("Scheduled marketplace writes must become approval proposals.")
-            result = await executor(item, action, step["markets"], None)
-            error = None if result.get("ok") else (result.get("error") or f"{action['type']} failed.")
-            stepped = {"remote": {"type": action["type"], **result}, "error": error}
-            step = await _db_work(_settle_after_remote, run_id, automation_id, item, now, stepped)
-        await _db_work(_record_outcome, run_id, step["outcome"])
+    if items:
+        step = await _db_work(_start_item, run_id, automation_id, items[0], now)
+        if step.get("local_only"):
+            if not step.get("recorded"):
+                await _db_work(_record_outcome, run_id, step["outcome"])
+            remaining = items[1:]
+            for offset in range(0, len(remaining), ITEM_CHUNK_SIZE):
+                chunk = remaining[offset:offset + ITEM_CHUNK_SIZE]
+                await _db_work(_settle_chunk, run_id, automation_id, chunk, now)
+        else:
+            for index, item in enumerate(items):
+                if index > 0:
+                    step = await _db_work(_start_item, run_id, automation_id, item, now)
+                if "outcome" not in step:
+                    action = step["remote"]
+                    # Scheduled marketplace writes become approval proposals; only a regenerate runs here.
+                    if action["type"] != "regenerate":
+                        raise ValueError("Scheduled marketplace writes must become approval proposals.")
+                    result = await executor(item, action, step["markets"], None)
+                    error = None if result.get("ok") else (result.get("error") or f"{action['type']} failed.")
+                    stepped = {"remote": {"type": action["type"], **result}, "error": error}
+                    step = await _db_work(_settle_after_remote, run_id, automation_id, item, now, stepped)
+                if not step.get("recorded"):
+                    await _db_work(_record_outcome, run_id, step["outcome"])
     await _db_work(_finish_completed, run_id, automation_id, now)
 
 
@@ -306,6 +352,15 @@ def _summary(run: AutomationRun) -> dict:
     summary.setdefault("items", [])
     summary.setdefault("job_ids", [])
     return summary
+
+
+def _append_outcomes(run: AutomationRun, outcomes: list[dict]) -> None:
+    summary = _summary(run)
+    for outcome in outcomes:
+        summary["items"].append(outcome)
+        if outcome.get("job_id"):
+            summary["job_ids"].append(outcome["job_id"])
+    run.summary = summary
 
 
 def _pending_items(db: Session, run_id: str, automation_id: str, now: datetime) -> list[dict]:
@@ -330,24 +385,160 @@ def _start_item(db: Session, run_id: str, automation_id: str, item: dict, now: d
     actions = actions_for_run(automation)
     regenerate = next((action for action in actions if action["type"] == "regenerate"), None)
     if run.dry_run or regenerate is None:
-        return {"outcome": _settle_item(db, run, automation, item, actions, now, None)}
+        outcome = _settle_item(db, run, automation, item, actions, now, None, commit=False)
+        _append_outcomes(run, [outcome])
+        db.commit()
+        return {"outcome": outcome, "recorded": True, "local_only": True}
     return {"remote": regenerate, "markets": list(automation.marketplaces or [])}
 
 
 def _settle_after_remote(db: Session, run_id: str, automation_id: str, item: dict, now: datetime, stepped: dict) -> dict:
     run, automation = _loaded(db, run_id, automation_id)
-    return {"outcome": _settle_item(db, run, automation, item, actions_for_run(automation), now, stepped)}
+    outcome = _settle_item(db, run, automation, item, actions_for_run(automation), now, stepped, commit=False)
+    _append_outcomes(run, [outcome])
+    db.commit()
+    return {"outcome": outcome, "recorded": True}
+
+
+def _preload_chunk(
+    db: Session,
+    run: AutomationRun,
+    automation: Automation,
+    chunk: list[dict],
+    actions: list[dict],
+) -> tuple[_ChunkContext, bool]:
+    from anteroom.services import marketplace_delist
+
+    unique_ids = sorted({item["conversation_id"] for item in chunk})
+    local_actions = [action for action in actions if action["type"] in {"price", "update_fields"}]
+    has_price_action = any(action["type"] == "price" for action in local_actions)
+    regenerate = next((action for action in actions if action["type"] == "regenerate"), None)
+    publish_actions = [action for action in actions if action["type"] in {"delist", "relist"}]
+    markets = list(automation.marketplaces or [])
+    hold = bool(publish_actions) or (regenerate is not None and bool(markets))
+    needs_live = bool(local_actions and not hold and markets)
+    may_enqueue_approval = (not run.dry_run) and (hold or needs_live)
+    needs_applications = (not run.dry_run) and bool((automation.filters or {}).get("min_age_days"))
+
+    ctx = _ChunkContext()
+    if not unique_ids:
+        return ctx, may_enqueue_approval
+
+    if local_actions:
+        ctx.has_revisions = True
+        ctx.revisions = {cid: None for cid in unique_ids}
+        for cid, rev in (
+            db.query(Listing.conversation_id, ListingRevision)
+            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .filter(Listing.conversation_id.in_(unique_ids))
+            .all()
+        ):
+            ctx.revisions[cid] = rev
+    else:
+        ctx.has_revision_ids = True
+        ctx.revision_ids = {cid: None for cid in unique_ids}
+        for cid, rid in (
+            db.query(Listing.conversation_id, Listing.current_revision_id)
+            .filter(Listing.conversation_id.in_(unique_ids))
+            .all()
+        ):
+            ctx.revision_ids[cid] = rid
+
+    if has_price_action:
+        ctx.has_baselines = True
+        ctx.baselines = {
+            cid: float(price)
+            for cid, price in (
+                db.query(ItemPriceBaseline.conversation_id, ItemPriceBaseline.original_price)
+                .filter(ItemPriceBaseline.conversation_id.in_(unique_ids))
+                .all()
+            )
+        }
+
+    if needs_live or may_enqueue_approval:
+        convs = db.query(Conversation).filter(Conversation.id.in_(unique_ids)).all()
+        ctx.convs = {conv.id: conv for conv in convs}
+        ctx.has_known = True
+        if convs:
+            native_by_conv = MarketplaceListingRepo(db).for_conversations([conv.id for conv in convs])
+            ctx.known = marketplace_delist.listings_for(db, convs, native=native_by_conv)
+
+    if may_enqueue_approval:
+        ctx.has_approval_media = True
+        ctx.images = {cid: [] for cid in unique_ids}
+        for cid, pid, checksum, stored, order in db.execute(
+            select(Photo.conversation_id, Photo.id, Photo.checksum, Photo.stored_filename, Photo.display_order)
+            .where(Photo.conversation_id.in_(unique_ids))
+            .order_by(Photo.display_order, Photo.id)
+        ):
+            ctx.images[cid].append((pid, checksum, stored, order))
+        ctx.videos = {cid: [] for cid in unique_ids}
+        for cid, vid, checksum, stored in db.execute(
+            select(ListingVideo.conversation_id, ListingVideo.id, ListingVideo.checksum, ListingVideo.stored_filename)
+            .where(ListingVideo.conversation_id.in_(unique_ids))
+            .order_by(ListingVideo.id)
+        ):
+            ctx.videos[cid].append((vid, checksum, stored))
+        ctx.pending_approvals = {cid: [] for cid in unique_ids}
+        for approval in (
+            db.query(AutomationApproval)
+            .filter(
+                AutomationApproval.automation_id == automation.id,
+                AutomationApproval.conversation_id.in_(unique_ids),
+                AutomationApproval.status == "pending",
+            )
+            .all()
+        ):
+            ctx.pending_approvals[approval.conversation_id].append(approval)
+
+    if needs_applications:
+        ctx.has_applications = True
+        ctx.applications = {cid: None for cid in unique_ids}
+        for app_row in (
+            db.query(AutomationApplication)
+            .filter(
+                AutomationApplication.automation_id == automation.id,
+                AutomationApplication.conversation_id.in_(unique_ids),
+            )
+            .all()
+        ):
+            ctx.applications[app_row.conversation_id] = app_row
+
+    return ctx, may_enqueue_approval
+
+
+def _settle_chunk(db: Session, run_id: str, automation_id: str, chunk: list[dict], now: datetime) -> None:
+    """Settle a chunk of local-only / dry-run items in one transaction and single commit."""
+    from anteroom.services.pricing_rules import freeze_active_rules
+
+    run, automation = _loaded(db, run_id, automation_id)
+    if not run.dry_run and JobRepo(db).get_active():
+        run.summary = _summary(run)
+        db.commit()
+        raise AutomationBusy()
+    actions = actions_for_run(automation)
+    preloaded, may_enqueue_approval = _preload_chunk(db, run, automation, chunk, actions)
+    # Lock and write items in deterministic conversation_id order to avoid deadlocks,
+    # then append outcomes in the original chunk order.
+    indexed = sorted(enumerate(chunk), key=lambda pair: (pair[1]["conversation_id"], pair[0]))
+    outcomes_by_index: dict[int, dict] = {}
+    with freeze_active_rules() if may_enqueue_approval else nullcontext():
+        for orig_idx, item in indexed:
+            outcomes_by_index[orig_idx] = _settle_item(
+                db, run, automation, item, actions, now, None,
+                commit=False,
+                preloaded=preloaded,
+            )
+    ordered_outcomes = [outcomes_by_index[i] for i in range(len(chunk))]
+    _append_outcomes(run, ordered_outcomes)
+    db.commit()
 
 
 def _record_outcome(db: Session, run_id: str, outcome: dict) -> None:
     run = db.get(AutomationRun, run_id)
     if run is None:
         raise RuntimeError("The automation run is gone.")
-    summary = _summary(run)
-    summary["items"].append(outcome)
-    if outcome.get("job_id"):
-        summary["job_ids"].append(outcome["job_id"])
-    run.summary = summary
+    _append_outcomes(run, [outcome])
     db.commit()
 
 
@@ -359,8 +550,12 @@ def _finish_completed(db: Session, run_id: str, automation_id: str, now: datetim
 def _settle_item(
     db: Session, run: AutomationRun, automation: Automation, item: dict, actions: list[dict], now: datetime,
     stepped: dict | None,
+    *,
+    commit: bool = True,
+    preloaded: _ChunkContext | None = None,
 ) -> dict:
     """The item's local changes and approval proposals. ``stepped`` is the regenerate that already ran."""
+    conv_id = item["conversation_id"]
     local_actions = [action for action in actions if action["type"] in {"price", "update_fields"}]
     regenerate = next((action for action in actions if action["type"] == "regenerate"), None)
     publish_actions = [action for action in actions if action["type"] in {"delist", "relist"}]
@@ -368,20 +563,46 @@ def _settle_item(
     hold = bool(publish_actions) or (regenerate is not None and bool(markets))
     live_entries: dict = {}
     if local_actions and not hold and markets:
-        from anteroom.services.marketplace_delist import listings
+        if preloaded is not None and preloaded.has_known and conv_id in preloaded.convs:
+            live_entries = preloaded.known.get(conv_id, {})
+        else:
+            from anteroom.services.marketplace_delist import listings
 
-        live_entries = listings(db, item["conversation_id"])
+            live_entries = listings(db, conv_id)
     remote: list[dict] = []
     error = None
     state = None
     down = None
-    local = {"ok": True, "revision_id": None, "notes": []}
+    local: dict = {"ok": True, "revision_id": None, "notes": []}
+
+    has_preloaded_rev = bool(preloaded is not None and preloaded.has_revisions)
+    preloaded_rev = preloaded.revisions.get(conv_id) if has_preloaded_rev and preloaded is not None else None
+    has_baseline = bool(preloaded is not None and preloaded.has_baselines and conv_id in preloaded.baselines)
+    if has_baseline and preloaded is not None:
+        preloaded_original: float | None = preloaded.baselines[conv_id]
+    elif preloaded is not None and preloaded.has_baselines and item.get("original_price") is not None:
+        preloaded_original = float(item["original_price"])
+    else:
+        preloaded_original = None
+
+    def _current_rev_id() -> str | None:
+        if preloaded is not None:
+            if preloaded.has_revisions:
+                rev = preloaded.revisions.get(conv_id)
+                return rev.id if rev is not None else None
+            if preloaded.has_revision_ids:
+                return preloaded.revision_ids.get(conv_id)
+        return _revision_id(db, conv_id)
 
     if run.dry_run:
         if local_actions:
-            local = apply_local(db, item["conversation_id"], local_actions, dry_run=True)
+            local = apply_local(
+                db, conv_id, local_actions, dry_run=True, commit=commit,
+                current_revision=preloaded_rev, has_preloaded_revision=has_preloaded_rev,
+                original_price=preloaded_original, has_baseline=has_baseline,
+            )
         if local.get("ok") and not local.get("revision_id"):
-            local["revision_id"] = _revision_id(db, item["conversation_id"])
+            local["revision_id"] = _current_rev_id()
         kinds = []
         if regenerate:
             kinds.append("regenerate")
@@ -397,45 +618,76 @@ def _settle_item(
             state = WAITING_APPROVAL
             remote.append({"type": "update", "ok": True, "dry_run": True, "marketplaces": update_markets})
         error = None if local.get("ok") else local.get("error")
-        return _finish_item(db, run, automation, item, local, remote, error=error, state=state, down=down, now=now)
+        return _finish_item(
+            db, run, automation, item, local, remote,
+            error=error, state=state, down=down, now=now, commit=commit, preloaded=preloaded,
+        )
 
     if stepped is not None:
         remote.append(stepped["remote"])
         error = stepped.get("error")
 
     if error is None and local_actions:
-        local = apply_local(db, item["conversation_id"], local_actions, dry_run=False)
+        local = apply_local(
+            db, conv_id, local_actions, dry_run=False, commit=commit,
+            current_revision=preloaded_rev, has_preloaded_revision=has_preloaded_rev,
+            original_price=preloaded_original, has_baseline=has_baseline,
+        )
         if not local.get("ok"):
             error = local.get("error")
     if error is None and not local.get("revision_id"):
-        local["revision_id"] = _revision_id(db, item["conversation_id"])
+        local["revision_id"] = _current_rev_id()
 
     update_markets = [] if error is not None else update_approval_marketplaces(
         markets, live_entries, local_actions=bool(local_actions), hold=hold,
         local_ok=bool(local.get("ok")), changed=bool(local.get("changed")),
     )
+    approval_kwargs: dict = {"commit": commit}
+    if preloaded is not None and preloaded.has_approval_media:
+        approval_kwargs.update(
+            conv=preloaded.convs.get(conv_id),
+            known=preloaded.known.get(conv_id, {}) if preloaded.has_known and conv_id in preloaded.convs else None,
+            current_revision_id=local.get("revision_id"),
+            has_preloaded_revision=True,
+            images=preloaded.images.get(conv_id, []),
+            videos=preloaded.videos.get(conv_id, []),
+            pending_approvals=preloaded.pending_approvals.get(conv_id, []),
+        )
     if error is None and hold:
         if not markets:
             error = "Name the marketplaces. An automation does not publish a regenerated listing everywhere by default."
         elif not local.get("revision_id") and (not publish_actions or publish_actions[0]["type"] != "delist"):
             error = "Save a listing before proposing a publish or relist."
         else:
-            approval = enqueue_approval(db, automation, run.id, item, local["revision_id"], markets,
-                                        publish_actions[0]["type"] if publish_actions else "publish")
+            approval = enqueue_approval(
+                db, automation, run.id, item, local["revision_id"], markets,
+                publish_actions[0]["type"] if publish_actions else "publish",
+                **approval_kwargs,
+            )
             state = WAITING_APPROVAL
             remote.append({"type": "approval", "ok": True, "approval_id": approval.id, "state": state})
     elif error is None and update_markets:
         if not local.get("revision_id"):
             error = "Save a listing before proposing an update."
         else:
-            approval = enqueue_approval(db, automation, run.id, item, local["revision_id"], update_markets, "update")
+            approval = enqueue_approval(
+                db, automation, run.id, item, local["revision_id"], update_markets, "update",
+                **approval_kwargs,
+            )
             state = WAITING_APPROVAL
             remote.append({"type": "approval", "ok": True, "approval_id": approval.id, "state": state})
 
-    return _finish_item(db, run, automation, item, local, remote, error=error, state=state, down=down, now=now)
+    return _finish_item(
+        db, run, automation, item, local, remote,
+        error=error, state=state, down=down, now=now, commit=commit, preloaded=preloaded,
+    )
 
 
-def _finish_item(db, run, automation, item, local, remote, *, error, state, down, now) -> dict:
+def _finish_item(
+    db, run, automation, item, local, remote, *, error, state, down, now,
+    commit: bool = True,
+    preloaded: _ChunkContext | None = None,
+) -> dict:
     ok = error is None
     payload = {
         "automation_id": automation.id,
@@ -452,12 +704,20 @@ def _finish_item(db, run, automation, item, local, remote, *, error, state, down
         "state": state,
         "down": down or [],
     }
-    job_id = log_item_job(db, item["conversation_id"], local.get("revision_id"), payload, ok=ok, error=error)
+    job_id = log_item_job(
+        db, item["conversation_id"], local.get("revision_id"), payload,
+        ok=ok, error=error, commit=commit,
+    )
     if (ok and not run.dry_run and state != DOWN_STATE and (automation.filters or {}).get("min_age_days")
             and (state != WAITING_APPROVAL or any(action["type"] in {"price", "update_fields", "regenerate"} for action in automation.actions or []))):
         listed = _parse_time(item.get("listed_at"))
         # The run's own time, so the cooldown counts from when this run happened.
-        record_application(db, automation.id, item["conversation_id"], listed, now)
+        has_preloaded_app = bool(preloaded is not None and preloaded.has_applications)
+        existing_app = preloaded.applications.get(item["conversation_id"]) if has_preloaded_app and preloaded is not None else None
+        record_application(
+            db, automation.id, item["conversation_id"], listed, now,
+            commit=commit, existing=existing_app, has_preloaded=has_preloaded_app,
+        )
     return _outcome(item, local, remote, error=error, job_id=job_id, dry_run=bool(run.dry_run), state=state, down=down)
 
 

@@ -1,0 +1,1 @@
+- Speed up scheduled and dry-run automations by processing non-regenerate items in 25-item batches with preloaded item data and a single database commit per batch.

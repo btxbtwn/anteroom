@@ -487,9 +487,24 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     return items
 
 
-def apply_local(db: Session, conv_id: str, actions: list[dict], *, dry_run: bool) -> dict:
+def apply_local(
+    db: Session,
+    conv_id: str,
+    actions: list[dict],
+    *,
+    dry_run: bool,
+    commit: bool = True,
+    current_revision: ListingRevision | None = None,
+    has_preloaded_revision: bool = False,
+    original_price: float | None = None,
+    has_baseline: bool = False,
+) -> dict:
     """Regenerate is not local. Price and field edits are saved as a new revision and do not publish."""
-    revision, listing = _current(db, conv_id)
+    if has_preloaded_revision:
+        revision = current_revision
+        listing = revision.listing_json if revision is not None and isinstance(revision.listing_json, dict) else None
+    else:
+        revision, listing = _current(db, conv_id)
     if listing is None:
         return {"ok": False, "error": "It has no listing yet.", "revision_id": None}
     updated = copy.deepcopy(listing)
@@ -504,7 +519,15 @@ def apply_local(db: Session, conv_id: str, actions: list[dict], *, dry_run: bool
             current = _number(updated.get("price"))
             if current is None:
                 return {"ok": False, "error": "It has no price.", "revision_id": revision.id if revision else None}
-            original = _original_price(db, conv_id, current, persist=not dry_run)
+            original = _original_price(
+                db,
+                conv_id,
+                current,
+                persist=not dry_run,
+                commit=commit,
+                preloaded=original_price,
+                has_baseline=has_baseline,
+            )
             try:
                 _basis, target = drop_price(
                     original, current, mode=action["mode"], value=action["value"],
@@ -531,53 +554,87 @@ def apply_local(db: Session, conv_id: str, actions: list[dict], *, dry_run: bool
             nested.rollback()
         return {"ok": True, "revision_id": revision.id if revision else None, "changed": actually_changed,
                 "notes": notes, "price": updated.get("price")}
-    saved = listing_persistence.save_revision(db, conv_id, updated, "automation", revision.id if revision else None)
+    saved = listing_persistence.save_revision(
+        db, conv_id, updated, "automation", revision.id if revision else None, commit=commit,
+    )
     return {"ok": True, "revision_id": saved.id, "changed": saved.id != (revision.id if revision else None),
             "notes": notes, "price": updated.get("price")}
 
 
-def log_item_job(db: Session, conv_id: str, revision_id: str | None, payload: dict, *, ok: bool, error: str | None) -> str:
+def log_item_job(
+    db: Session,
+    conv_id: str,
+    revision_id: str | None,
+    payload: dict,
+    *,
+    ok: bool,
+    error: str | None,
+    commit: bool = True,
+) -> str:
     """One terminal job per item. It is not queued, so it never takes the Bridge slot."""
     if payload.get("dry_run"):
         status = "dry_run"
     else:
         status = "completed" if ok else "failed"
-    job = JobRepo(db).create(
+    repo = JobRepo(db)
+    job = repo.create(
         conv_id,
         revision_id or "automation",
         payload,
         status=status,
         current_step="automation",
+        last_error=error[:500] if error and not ok else None,
+        commit=False,
     )
-    if error and not ok:
-        job.last_error = error[:500]
-        db.commit()
-    JobRepo(db).add_event(job.id, "automation_item", "automation", {
-        "automation_id": payload.get("automation_id"),
-        "run_id": payload.get("run_id"),
-        "ok": ok,
-        "error": error,
-        "dry_run": payload.get("dry_run"),
-        "actions": payload.get("actions"),
-        "price": payload.get("price"),
-        "next_price": payload.get("next_price"),
-        "original_price": payload.get("original_price"),
-    })
+    repo.add_event(
+        job.id,
+        "automation_item",
+        "automation",
+        {
+            "automation_id": payload.get("automation_id"),
+            "run_id": payload.get("run_id"),
+            "ok": ok,
+            "error": error,
+            "dry_run": payload.get("dry_run"),
+            "actions": payload.get("actions"),
+            "price": payload.get("price"),
+            "next_price": payload.get("next_price"),
+            "original_price": payload.get("original_price"),
+        },
+        commit=commit,
+        sequence=0,
+    )
     return job.id
 
 
-def record_application(db: Session, automation_id: str, conv_id: str, listed_at: datetime | None, when: datetime) -> None:
-    row = (
-        db.query(AutomationApplication)
-        .filter(AutomationApplication.automation_id == automation_id, AutomationApplication.conversation_id == conv_id)
-        .one_or_none()
-    )
+def record_application(
+    db: Session,
+    automation_id: str,
+    conv_id: str,
+    listed_at: datetime | None,
+    when: datetime,
+    *,
+    commit: bool = True,
+    existing: AutomationApplication | None = None,
+    has_preloaded: bool = False,
+) -> None:
+    if has_preloaded:
+        row = existing
+    else:
+        row = (
+            db.query(AutomationApplication)
+            .filter(AutomationApplication.automation_id == automation_id, AutomationApplication.conversation_id == conv_id)
+            .one_or_none()
+        )
     if row is None:
         row = AutomationApplication(automation_id=automation_id, conversation_id=conv_id)
         db.add(row)
     row.listed_at = _naive(listed_at) if listed_at else None
     row.applied_at = _naive(when)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def actions_for_run(row: Automation) -> list[dict]:
@@ -746,11 +803,46 @@ def _current_revision(db: Session, conv_id: str) -> str | None:
     return row.current_revision_id if row else None
 
 
-def enqueue_approval(db: Session, automation: Automation, run_id: str | None, item: dict, revision_id: str | None,
-                     marketplaces: list[str], action: str = "publish") -> AutomationApproval:
-    token, targets = approval_snapshot(db, item["conversation_id"], marketplaces)
-    pending = db.query(AutomationApproval).filter(AutomationApproval.automation_id == automation.id,
-        AutomationApproval.conversation_id == item["conversation_id"], AutomationApproval.status == "pending").all()
+def enqueue_approval(
+    db: Session,
+    automation: Automation,
+    run_id: str | None,
+    item: dict,
+    revision_id: str | None,
+    marketplaces: list[str],
+    action: str = "publish",
+    *,
+    commit: bool = True,
+    conv: Conversation | None = None,
+    known: dict | None = None,
+    current_revision_id: str | None = None,
+    has_preloaded_revision: bool = False,
+    images: list[tuple] | None = None,
+    videos: list[tuple] | None = None,
+    pending_approvals: list[AutomationApproval] | None = None,
+) -> AutomationApproval:
+    token, targets = approval_snapshot(
+        db,
+        item["conversation_id"],
+        marketplaces,
+        conv=conv,
+        known=known,
+        current_revision_id=current_revision_id,
+        has_preloaded_revision=has_preloaded_revision,
+        images=images,
+        videos=videos,
+    )
+    pending = (
+        pending_approvals
+        if pending_approvals is not None
+        else db.query(AutomationApproval)
+        .filter(
+            AutomationApproval.automation_id == automation.id,
+            AutomationApproval.conversation_id == item["conversation_id"],
+            AutomationApproval.status == "pending",
+        )
+        .all()
+    )
     for previous in pending:
         if (previous.revision_id == revision_id and previous.action == action and previous.marketplaces == marketplaces
                 and previous.review_basis == token):
@@ -761,8 +853,11 @@ def enqueue_approval(db: Session, automation: Automation, run_id: str | None, it
         title=item.get("title"), revision_id=revision_id, marketplaces=list(marketplaces), action=action, targets=targets,
         review_basis=token, status="pending", created_at=_naive(utcnow()))
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(row)
+    else:
+        db.flush()
     return row
 
 
@@ -1647,35 +1742,70 @@ def _current(db: Session, conv_id: str) -> tuple[ListingRevision | None, dict | 
 
 
 @overload
-def _original_price(db: Session, conv_id: str, current: float, *, persist: bool) -> float: ...
+def _original_price(
+    db: Session,
+    conv_id: str,
+    current: float,
+    *,
+    persist: bool,
+    commit: bool = True,
+    preloaded: float | None = None,
+    has_baseline: bool = False,
+) -> float: ...
 
 
 @overload
-def _original_price(db: Session, conv_id: str, current: None, *, persist: bool) -> float | None: ...
+def _original_price(
+    db: Session,
+    conv_id: str,
+    current: None,
+    *,
+    persist: bool,
+    commit: bool = True,
+    preloaded: float | None = None,
+    has_baseline: bool = False,
+) -> float | None: ...
 
 
-def _original_price(db: Session, conv_id: str, current: float | None, *, persist: bool) -> float | None:
-    row = db.get(ItemPriceBaseline, conv_id)
-    if row is not None:
-        return float(row.original_price)
-    first = (
-        db.query(ListingRevision.inventory_fields)
-        .filter(ListingRevision.conversation_id == conv_id)
-        .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
-        .all()
-    )
-    original = None
-    for (fields,) in first:
-        if isinstance(fields, dict) and _number(fields.get("price")):
-            original = _number(fields.get("price"))
-            break
-    if original is None:
-        original = current
+def _original_price(
+    db: Session,
+    conv_id: str,
+    current: float | None,
+    *,
+    persist: bool,
+    commit: bool = True,
+    preloaded: float | None = None,
+    has_baseline: bool = False,
+) -> float | None:
+    if has_baseline and preloaded is not None:
+        return float(preloaded)
+    if preloaded is not None:
+        original: float | None = float(preloaded)
+    else:
+        row = db.get(ItemPriceBaseline, conv_id)
+        if row is not None:
+            return float(row.original_price)
+        first = (
+            db.query(ListingRevision.inventory_fields)
+            .filter(ListingRevision.conversation_id == conv_id)
+            .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
+            .all()
+        )
+        original = None
+        for (fields,) in first:
+            if isinstance(fields, dict) and _number(fields.get("price")):
+                original = _number(fields.get("price"))
+                break
+        if original is None:
+            original = current
     if original is None:
         return None
     if persist:
         db.add(ItemPriceBaseline(conversation_id=conv_id, original_price=original, created_at=_naive(utcnow())))
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     return original
 
 

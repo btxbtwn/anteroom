@@ -1585,3 +1585,251 @@ def test_bulk_dismiss_updates_shared_run_summaries_even_when_run_id_differs_and_
         for item in refreshed_run.summary["items"]:
             assert item["state"] == "dismissed"
             assert all(remote["state"] == "dismissed" for remote in item["remote"])
+
+
+def _seed_batch_run(db, count: int, *, dry_run: bool) -> tuple[str, str, list[str]]:
+    from anteroom.models.conversation import Photo
+
+    convs = [
+        _item(
+            db,
+            title=f"Batch Item {i:02d}",
+            price=50.0,
+            department="Men",
+            category="Shirts",
+            marketplace="ebay",
+            days=75,
+            live_url=True,
+        )
+        for i in range(count)
+    ]
+    # Add both general and marketplace-specific photos on an item inside the chunk
+    # to prove preloaded approval_snapshot matches fresh approval_snapshot identically.
+    if count >= 2:
+        db.add(Photo(
+            conversation_id=convs[1].id, original_filename="a.jpg", stored_filename="a.jpg",
+            mime_type="image/jpeg", size_bytes=10, checksum="chk-general", display_order=0, marketplace=None,
+        ))
+        db.add(Photo(
+            conversation_id=convs[1].id, original_filename="b.jpg", stored_filename="b.jpg",
+            mime_type="image/jpeg", size_bytes=10, checksum="chk-ebay", display_order=1, marketplace="ebay",
+        ))
+        db.commit()
+
+    created = automations.create_automation(db, {
+        "name": "Batch 60d price drop",
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "filters": {"min_age_days": 60},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "step"}],
+        "marketplaces": ["ebay"],
+        "activate": True,
+    }, now=NOW)
+    run = AutomationRun(
+        automation_id=created["id"],
+        scheduled_for=NOW.replace(tzinfo=None),
+        origin="manual",
+        status="running",
+        dry_run=dry_run,
+        attempt_count=1,
+        started_at=NOW.replace(tzinfo=None),
+    )
+    db.add(run)
+    db.commit()
+    return run.id, created["id"], [conv.id for conv in convs]
+
+
+def test_chunked_non_regenerate_run_batches_sessions_commits_and_queries(db, monkeypatch):
+    import anteroom.database as db_mod
+    from anteroom.models.automation import AutomationApplication
+    from anteroom.services import automation_scheduler as sched
+
+    run_id, auto_id, expected_ids = _seed_batch_run(db, 25, dry_run=False)
+    raw_factory = db_mod.SessionLocal
+    sessions = 0
+    queries = 0
+    commits = 0
+
+    def counting_factory():
+        nonlocal sessions
+        sessions += 1
+        return raw_factory()
+
+    engine = db.get_bind()
+
+    def on_sql(_conn, _cursor, _statement, _params, _context, _executemany):
+        nonlocal queries
+        queries += 1
+
+    def on_commit(_conn):
+        nonlocal commits
+        commits += 1
+
+    monkeypatch.setattr(db_mod, "SessionLocal", counting_factory)
+    event.listen(engine, "before_cursor_execute", on_sql)
+    event.listen(engine, "commit", on_commit)
+    try:
+        asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+    finally:
+        event.remove(engine, "before_cursor_execute", on_sql)
+        event.remove(engine, "commit", on_commit)
+
+    # 4 sessions: _pending_items, _start_item (item 0), _settle_chunk (items 1..24), _finish_completed.
+    # 3 commits total: 2 item-execution commits (item 0 + chunk) + 1 finish_run commit (vs 176 before).
+    assert sessions <= 4
+    assert commits <= 3
+    assert queries < 600
+
+    db.expire_all()
+    run = db.get(AutomationRun, run_id)
+    assert run is not None
+    assert run.status == "completed"
+    items = (run.summary or {}).get("items") or []
+    assert [entry["conversation_id"] for entry in items] == expected_ids
+    assert all(entry["ok"] and entry["next_price"] == 45.0 for entry in items)
+
+    approvals = db.query(AutomationApproval).filter(AutomationApproval.automation_id == auto_id).all()
+    assert len(approvals) == 25
+    for approval in approvals:
+        fresh_basis, fresh_targets = automations.approval_snapshot(db, approval.conversation_id, approval.marketplaces)
+        assert approval.review_basis == fresh_basis
+        assert approval.targets == fresh_targets
+    assert db.query(AutomationApplication).filter(AutomationApplication.automation_id == auto_id).count() == 25
+    assert db.query(Job).filter(Job.current_step == "automation").count() == 25
+    assert db.query(JobEvent).filter(JobEvent.event_type == "automation_item").count() == 25
+
+
+def test_chunked_dry_run_batches_sessions_commits_and_preserves_parity(db, monkeypatch):
+    import anteroom.database as db_mod
+    from anteroom.models.automation import AutomationApplication
+    from anteroom.services import automation_scheduler as sched
+
+    run_id, auto_id, expected_ids = _seed_batch_run(db, 25, dry_run=True)
+    raw_factory = db_mod.SessionLocal
+    sessions = 0
+    queries = 0
+    commits = 0
+
+    def counting_factory():
+        nonlocal sessions
+        sessions += 1
+        return raw_factory()
+
+    engine = db.get_bind()
+
+    def on_sql(_conn, _cursor, _statement, _params, _context, _executemany):
+        nonlocal queries
+        queries += 1
+
+    def on_commit(_conn):
+        nonlocal commits
+        commits += 1
+
+    monkeypatch.setattr(db_mod, "SessionLocal", counting_factory)
+    event.listen(engine, "before_cursor_execute", on_sql)
+    event.listen(engine, "commit", on_commit)
+    try:
+        asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+    finally:
+        event.remove(engine, "before_cursor_execute", on_sql)
+        event.remove(engine, "commit", on_commit)
+
+    assert sessions <= 4
+    assert commits <= 3
+    assert queries < 550
+
+    db.expire_all()
+    run = db.get(AutomationRun, run_id)
+    assert run is not None
+    assert run.status == "completed"
+    items = (run.summary or {}).get("items") or []
+    assert [entry["conversation_id"] for entry in items] == expected_ids
+    assert all(entry["dry_run"] is True and entry["ok"] and entry["next_price"] == 45.0 for entry in items)
+    assert db.query(AutomationApproval).count() == 0
+    assert db.query(AutomationApplication).count() == 0
+    assert db.query(ItemPriceBaseline).count() == 0
+    assert db.query(Job).filter(Job.status == "dry_run").count() == 25
+    # Verify prices were never mutated on disk.
+    for conv_id in expected_ids:
+        _rev, doc = automations._current(db, conv_id)
+        assert doc is not None and doc["price"] == 50.0
+
+
+def test_chunked_run_yields_on_automation_busy_between_chunks_and_resumes(db, monkeypatch):
+    from anteroom.services import automation_scheduler as sched
+
+    # 27 items: item 0 (_start_item) + chunk 1 (25 items) + chunk 2 (1 item).
+    run_id, auto_id, expected_ids = _seed_batch_run(db, 27, dry_run=False)
+    orig_settle_chunk = sched._settle_chunk
+    chunk_calls = 0
+    blocker_job_id: str | None = None
+
+    def spy_settle_chunk(session, rid, aid, chunk, now):
+        nonlocal chunk_calls, blocker_job_id
+        chunk_calls += 1
+        if chunk_calls == 2:
+            blocker = Job(
+                conversation_id=expected_ids[0],
+                approved_revision_id="rev-busy",
+                listing_snapshot={"title": "Busy"},
+                status="dispatched",
+                current_step="publishing",
+            )
+            session.add(blocker)
+            session.commit()
+            blocker_job_id = blocker.id
+        return orig_settle_chunk(session, rid, aid, chunk, now)
+
+    monkeypatch.setattr(sched, "_settle_chunk", spy_settle_chunk)
+    with pytest.raises(automations.AutomationBusy):
+        asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    db.expire_all()
+    run = db.get(AutomationRun, run_id)
+    assert run is not None
+    assert len((run.summary or {}).get("items") or []) == 26
+    assert blocker_job_id is not None
+
+    # Clear the active job and resume: only item 26 runs, completing all 27 in order.
+    blocker_row = db.get(Job, blocker_job_id)
+    assert blocker_row is not None
+    blocker_row.status = "completed"
+    db.commit()
+
+    monkeypatch.setattr(sched, "_settle_chunk", orig_settle_chunk)
+    asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    db.expire_all()
+    run = db.get(AutomationRun, run_id)
+    assert run is not None
+    assert run.status == "completed"
+    assert [entry["conversation_id"] for entry in (run.summary or {}).get("items") or []] == expected_ids
+    assert db.query(AutomationApproval).filter(AutomationApproval.automation_id == auto_id).count() == 27
+
+
+def test_chunked_run_rolls_back_whole_chunk_atomically_on_error(db, monkeypatch):
+    from anteroom.services import automation_scheduler as sched
+
+    run_id, auto_id, expected_ids = _seed_batch_run(db, 5, dry_run=False)
+    orig_settle_item = sched._settle_item
+    seen = 0
+
+    def failing_settle_item(session, run, automation, item, actions, now, stepped, **kwargs):
+        nonlocal seen
+        seen += 1
+        # Item 0 succeeds in _start_item (seen == 1); fail on the 3rd item inside the chunk (seen == 4).
+        if seen == 4:
+            raise RuntimeError("boom mid-chunk")
+        return orig_settle_item(session, run, automation, item, actions, now, stepped, **kwargs)
+
+    monkeypatch.setattr(sched, "_settle_item", failing_settle_item)
+    with pytest.raises(RuntimeError, match="boom mid-chunk"):
+        asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    db.expire_all()
+    run = db.get(AutomationRun, run_id)
+    assert run is not None
+    # Only item 0 from _start_item was committed; the entire failed chunk rolled back atomically.
+    assert [entry["conversation_id"] for entry in (run.summary or {}).get("items") or []] == [expected_ids[0]]
+    assert db.query(AutomationApproval).filter(AutomationApproval.automation_id == auto_id).count() == 1
+    assert db.query(Job).filter(Job.current_step == "automation").count() == 1

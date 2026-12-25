@@ -682,6 +682,7 @@ class JobRepo:
         status: str = "queued",
         current_step: str | None = None,
         requested_by: str | None = None,
+        last_error: str | None = None,
         commit: bool = True,
     ) -> Job:
         # Saved native form catalogs belong to listing revisions, never to job
@@ -699,6 +700,7 @@ class JobRepo:
             status=status,
             current_step=current_step if current_step is not None else ("queued" if status == "queued" else status),
             requested_by=requested_by,
+            last_error=last_error,
         )
         self.db.add(job)
         if commit:
@@ -821,24 +823,44 @@ class JobRepo:
         )
         return int(top) + 1 if top is not None else 0
 
-    def add_event(self, job_id: str, event_type: str, step: str | None = None, payload: dict | None = None) -> JobEvent:
+    def add_event(
+        self,
+        job_id: str,
+        event_type: str,
+        step: str | None = None,
+        payload: dict | None = None,
+        *,
+        commit: bool = True,
+        sequence: int | None = None,
+    ) -> JobEvent:
         if event_type in SANITIZED_EVENT_TYPES and isinstance(payload, dict):
             payload = {key: value for key, value in payload.items() if key not in BULKY_EVENT_KEYS}
         if event_type in UPSERT_EVENT_TYPES:
-            return self._upsert_event(job_id, event_type, step, payload)
+            return self._upsert_event(job_id, event_type, step, payload, commit=commit)
         event = JobEvent(
             id=new_id(),
             job_id=job_id,
-            sequence=self._next_sequence(job_id),
+            sequence=self._next_sequence(job_id) if sequence is None else sequence,
             event_type=event_type,
             step=step,
             payload=payload,
         )
         self.db.add(event)
-        self.db.commit()
+        if commit:
+            self.db.commit()
+        else:
+            self.db.flush()
         return event
 
-    def _upsert_event(self, job_id: str, event_type: str, step: str | None, payload: dict | None) -> JobEvent:
+    def _upsert_event(
+        self,
+        job_id: str,
+        event_type: str,
+        step: str | None,
+        payload: dict | None,
+        *,
+        commit: bool = True,
+    ) -> JobEvent:
         """Keep one row of this type per job, moved to the end of the timeline."""
         existing = (
             self.db.query(JobEvent)
@@ -856,7 +878,10 @@ class JobRepo:
                 payload=payload,
             )
             self.db.add(event)
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            else:
+                self.db.flush()
             return event
 
         latest = existing[0]
@@ -867,8 +892,11 @@ class JobRepo:
         latest.step = step
         latest.payload = payload
         latest.created_at = utcnow()
-        self.db.commit()
-        self.db.refresh(latest)
+        if commit:
+            self.db.commit()
+            self.db.refresh(latest)
+        else:
+            self.db.flush()
         return latest
 
     def prune_duplicate_upsert_events(self) -> int:
