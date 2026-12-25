@@ -514,6 +514,7 @@ jobs:
           npx playwright install "${browsers[@]}"
       - name: Desktop and phone layouts (hosted)
         run: |
+          export ANTEROOM_HOSTED_PREBUILD=1
           mkdir -p e2e/results/hosted "$RUNNER_TEMP/hosted-browser-logs"
           ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 \
             PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop \
