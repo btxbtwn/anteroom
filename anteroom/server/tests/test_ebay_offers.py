@@ -980,3 +980,113 @@ def test_preview_phase3_error_isolation_and_ordering_parity(offers, monkeypatch)
     assert race_rule.waterfall_steps is None
     assert offers.db.query(EbayOfferAttempt).filter_by(rule_id="rule-race").count() == 0
     assert offers.db.query(EbayOfferAttempt).filter_by(state="preview").count() == 3
+
+
+def test_run_automation_rule_mode_skips_ineligible_rules_before_opening_db_sessions(offers, monkeypatch):
+    from collections import Counter
+
+    offers.remote.eligible_ids = []
+    for index in range(50):
+        listing_id = str(200000000000 + index)
+        offers.db.add(Conversation(
+            id=f"rule-conv-{index}",
+            title=f"Rule Item {index}",
+            status="active",
+            notes=merge_notes(None, {"vendooListingUrls": {"ebay": f"https://www.ebay.com/itm/{listing_id}"}}),
+        ))
+        offers.db.add(EbayOfferRule(
+            id=f"rule-{index}",
+            account_id="seller-1",
+            listing_id=listing_id,
+            conversation_id=f"rule-conv-{index}",
+            discount_percent=10,
+            minimum_price_cents=3000,
+            enabled=True,
+        ))
+        if index < 2:
+            offers.remote.eligible_ids.append(listing_id)
+    offers.db.commit()
+
+    worker_calls: Counter[str] = Counter()
+    orig_in_worker = ebay_offers.in_worker_session
+
+    async def counted_worker(fn, *args, **kwargs):
+        worker_calls[getattr(fn, "__name__", str(fn))] += 1
+        return await orig_in_worker(fn, *args, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ebay_offers, "in_worker_session", counted_worker)
+        asyncio.run(ebay_offers.run_automation())
+
+    assert sorted(s["offeredItems"][0]["listingId"] for s in offers.remote.sends) == [
+        "200000000000",
+        "200000000001",
+    ]
+    assert worker_calls["_enabled_rules"] == 1
+    assert worker_calls["_rule_target"] == 2
+    assert sum(worker_calls.values()) == 12
+
+
+def test_run_automation_policy_waterfall_combines_policy_and_step_session(offers, monkeypatch):
+    from collections import Counter
+
+    offers.db.delete(offers.conv)
+    steps = [
+        {"step": 1, "discount_percent": 10, "delay_minutes": 0},
+        {"step": 2, "discount_percent": 15, "delay_minutes": 1440},
+    ]
+    offers.db.add(EbayOfferPolicy(
+        account_id="seller-1",
+        approval_id="approval-wf-1",
+        discount_percent=10,
+        minimum_price_cents=3000,
+        enabled=True,
+        waterfall_steps=steps,
+    ))
+    offers.remote.eligible_ids = []
+    for index in range(5):
+        listing_id = str(300000000000 + index)
+        offers.db.add(Conversation(
+            id=f"wf-conv-{index}",
+            title=f"Waterfall Item {index}",
+            status="active",
+            notes=merge_notes(None, {"vendooListingUrls": {"ebay": f"https://www.ebay.com/itm/{listing_id}"}}),
+        ))
+        offers.remote.eligible_ids.append(listing_id)
+    offers.db.commit()
+
+    worker_calls: Counter[str] = Counter()
+    orig_in_worker = ebay_offers.in_worker_session
+
+    async def counted_worker(fn, *args, **kwargs):
+        worker_calls[getattr(fn, "__name__", str(fn))] += 1
+        return await orig_in_worker(fn, *args, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ebay_offers, "in_worker_session", counted_worker)
+        asyncio.run(ebay_offers.run_automation())
+
+    assert len(offers.remote.sends) == 5
+    assert worker_calls["_policy"] == 1
+    assert worker_calls["_policy_item_step"] == 5
+    assert worker_calls.get("_policy_step_for_listing", 0) == 0
+
+    # Mid-sweep pause is still respected before previewing subsequent listings.
+    two_days_ago = ebay_offers.now() - timedelta(days=2)
+    offers.db.query(EbayOfferRule).update({"last_attempt_at": two_days_ago})
+    offers.db.query(EbayOfferAttempt).update({"sent_at": two_days_ago})
+    offers.db.commit()
+    offers.remote.sends.clear()
+    orig_send = ebay_offers.send
+
+    async def pause_after_first_send(*args, **kwargs):
+        res = await orig_send(*args, **kwargs)
+        with offers.sessions() as control:
+            ebay_offers.pause(control)
+        return res
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ebay_offers, "send", pause_after_first_send)
+        asyncio.run(ebay_offers.run_automation())
+
+    assert len(offers.remote.sends) == 1

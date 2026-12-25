@@ -1,0 +1,1 @@
+- Reduce database round-trips during automatic eBay offer sweeps by skipping ineligible rules before opening per-rule sessions and combining policy approval and waterfall step checks into a single session.
