@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1661 — 2026-12-25
+
+- Speed up marketplace import page matching and duplicate detection across Poshmark, Mercari, Depop, eBay, and Etsy by batching ownership/rejection lookups and using exact length and LCS upper bounds before sequence matching.
+
 ## 0.1.1660 — 2026-12-25
 
 - Speed up loading and bulk-dismissing pending automation approvals by batching database lookups instead of querying per item.
