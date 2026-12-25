@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1660 — 2026-12-25
+
+- Speed up loading and bulk-dismissing pending automation approvals by batching database lookups instead of querying per item.
+
 ## 0.1.1659 — 2026-12-25
 
 - Reduce idle database write traffic from hosted error-alert polling so background alert checks stay read-only when no alerts are due.

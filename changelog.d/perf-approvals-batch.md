@@ -1,1 +1,0 @@
-- Speed up loading and bulk-dismissing pending automation approvals by batching database lookups instead of querying per item.
