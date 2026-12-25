@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1686 — 2026-12-25
+
+- Stabilized MCP batch crop storage-error test against concurrent worker execution order.
+
 ## 0.1.1685 — 2026-12-25
 
 - Batch per-rule database preloads in Auto-Relist floor-refresh discovery to reduce lock hold time and query round-trips.
