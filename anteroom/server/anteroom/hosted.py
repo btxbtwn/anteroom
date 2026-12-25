@@ -528,7 +528,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         give_threads(asyncio.get_running_loop())
         from anteroom.services import shared_http
         from anteroom.services.error_alerts import install_alerts, uninstall_alerts
-        alerting = install_alerts() is not None
+        alerting = install_alerts(process_role=app.state.process_role) is not None
         from anteroom.services.error_log import install_assistant_timings
         install_assistant_timings()
         # ORM relationship names must resolve before a route constructs its

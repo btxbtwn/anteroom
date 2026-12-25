@@ -6,6 +6,82 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1670 — 2026-12-25
+
+- Fetch and decode multiple listing photos concurrently in MCP `get_listing_photos` calls instead of sequentially.
+
+## 0.1.1669 — 2026-12-25
+
+- Reduce local check memory usage on lower-RAM computers by capping concurrent test and build workers automatically.
+
+## 0.1.1668 — 2026-12-25
+
+- Keep hosted background workers within memory limits by enforcing a process-wide cloud runner concurrency cap, loading listing photos only after a runner slot is acquired, and bounding concurrent cloud sale checks.
+
+## 0.1.1667 — 2026-12-25
+
+- Faster response to hosted reliability issues via optional operator error-alert webhooks.
+
+## 0.1.1666 — 2026-12-25
+
+- Speed up local app setup by creating the Python environment with hardlinked packages and offline-first frontend installs.
+
+## 0.1.1665 — 2026-12-25
+
+- iPhone-only development checks now avoid unrelated server tests when only standalone tooling changes.
+
+## 0.1.1664 — 2026-12-25
+
+- Bulk delete preview now batch-preloads item, job, task, bundle, sale, and marketplace state in constant queries instead of 8 queries per item, cutting 300-item previews from ~2,400 SQL queries to ~8.
+
+## 0.1.1663 — 2026-12-25
+
+- Reduce local test and build memory usage by capping frontend test workers on lower-RAM machines and enabling incremental TypeScript builds.
+
+## 0.1.1662 — 2026-12-25
+
+- Speed up eBay offer previews by batching database checks and preview saves across all selected listings.
+
+## 0.1.1661 — 2026-12-25
+
+- Speed up marketplace import page matching and duplicate detection across Poshmark, Mercari, Depop, eBay, and Etsy by batching ownership/rejection lookups and using exact length and LCS upper bounds before sequence matching.
+
+## 0.1.1660 — 2026-12-25
+
+- Speed up loading and bulk-dismissing pending automation approvals by batching database lookups instead of querying per item.
+
+## 0.1.1659 — 2026-12-25
+
+- Reduce idle database write traffic from hosted error-alert polling so background alert checks stay read-only when no alerts are due.
+
+## 0.1.1658 — 2026-12-25
+
+- Sped up opening and saving listings on the web by eliminating redundant database round trips.
+
+## 0.1.1657 — 2026-12-25
+
+- Speed up loading the Home Command Center and Needs Attention inbox by reusing preloaded listing, marketplace, and session data and skipping hidden alert categories.
+
+## 0.1.1656 — 2026-12-25
+
+- Inventory CSV export now reads compact indexed listing fields instead of full marketplace form JSON blobs, cutting export time and peak memory on large shops.
+
+## 0.1.1655 — 2026-12-25
+
+- Bulk marketplace preview (`list`, `delist`, `relist`, `update`, `not_listed`) now batch-preloads conversations, revisions, photos, videos, and marketplace listings in constant queries instead of 6–12 queries per item.
+
+## 0.1.1654 — 2026-12-25
+
+- Batch database reads and writes when saving offer floor prices so bulk floor updates complete faster.
+
+## 0.1.1653 — 2026-12-25
+
+- Support prebuilt hosted sandbox serving in `hosted-sandbox.sh` to speed up hosted browser CI checks.
+
+## 0.1.1652 — 2026-12-25
+
+- Run phone Safari checks in parallel so browser regressions can be caught sooner.
+
 ## 0.1.1651 — 2026-12-25
 
 - Validate the `Origin` header on `/api/mcp` requests on both hosted Anteroom and the Mac app, rejecting disallowed browser origins with `403 Forbidden` while continuing to allow non-browser MCP clients.

@@ -42,8 +42,79 @@ changed() {
 }
 
 PY="$ROOT/anteroom/.venv/bin/python"
-[[ -x "$PY" ]] || PY="$(command -v python3)"
+USING_VENV=1
+if [[ ! -x "$PY" ]]; then
+  PY="$(command -v python3)"
+  USING_VENV=0
+fi
 BIN="$(dirname "$PY")"
+
+host_memory_gb() {
+  if [[ -n "${ANTEROOM_HOST_MEM_GB:-}" ]]; then
+    echo "$ANTEROOM_HOST_MEM_GB"
+    return
+  fi
+  if [[ "$(uname)" == "Darwin" ]] && command -v sysctl >/dev/null 2>&1; then
+    local bytes
+    bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+    echo $(( bytes / 1073741824 ))
+    return
+  fi
+  if [[ -r /proc/meminfo ]]; then
+    awk '/^MemTotal:/ { printf "%d\n", $2 / 1048576; exit }' /proc/meminfo
+    return
+  fi
+  echo 0
+}
+
+HOST_MEM_GB="$(host_memory_gb)"
+if [[ -n "${ANTEROOM_CHECK_WORKERS:-}" ]]; then
+  PYTEST_WORKERS="$ANTEROOM_CHECK_WORKERS"
+elif (( HOST_MEM_GB > 0 && HOST_MEM_GB <= 8 )); then
+  PYTEST_WORKERS="2"
+elif (( HOST_MEM_GB > 0 && HOST_MEM_GB <= 16 )); then
+  PYTEST_WORKERS="4"
+else
+  PYTEST_WORKERS="auto"
+fi
+
+if [[ -n "${ANTEROOM_VITEST_WORKERS:-}" ]]; then
+  VITEST_WORKERS="$ANTEROOM_VITEST_WORKERS"
+elif (( HOST_MEM_GB > 0 && HOST_MEM_GB <= 8 )); then
+  VITEST_WORKERS="2"
+elif (( HOST_MEM_GB > 0 && HOST_MEM_GB <= 16 )); then
+  VITEST_WORKERS="4"
+else
+  VITEST_WORKERS=""
+fi
+
+if [[ "${ANTEROOM_CHECK_SERIAL:-}" == "1" ]]; then
+  LOW_MEM_MODE=1
+elif [[ "${ANTEROOM_CHECK_SERIAL:-}" == "0" ]]; then
+  LOW_MEM_MODE=0
+elif (( HOST_MEM_GB > 0 && HOST_MEM_GB <= 8 )); then
+  LOW_MEM_MODE=1
+else
+  LOW_MEM_MODE=0
+fi
+
+NODE_HEAP_MB=""
+if [[ "$LOW_MEM_MODE" == "1" && "${NODE_OPTIONS:-}" != *"--max-old-space-size"* ]]; then
+  NODE_HEAP_MB="2048"
+  export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--max-old-space-size=${NODE_HEAP_MB}"
+fi
+
+if [[ "${ANTEROOM_CHECK_PRINT_PLAN:-}" == "1" ]]; then
+  printf 'HOST_MEM_GB=%s\nPYTEST_WORKERS=%s\nVITEST_WORKERS=%s\nLOW_MEM_MODE=%s\nNODE_HEAP_MB=%s\n' \
+    "$HOST_MEM_GB" "$PYTEST_WORKERS" "$VITEST_WORKERS" "$LOW_MEM_MODE" "$NODE_HEAP_MB"
+  exit 0
+fi
+
+export PYTEST_WORKERS VITEST_WORKERS LOW_MEM_MODE
+echo "Check profile: host_ram=${HOST_MEM_GB}GB pytest=-n${PYTEST_WORKERS} vitest=${VITEST_WORKERS:-auto} low_mem=${LOW_MEM_MODE}"
+if [[ "$USING_VENV" == "0" ]]; then
+  echo "Warning: anteroom/.venv/bin/python not found; falling back to $PY. Run ./anteroom/scripts/setup.sh if Python checks fail." >&2
+fi
 
 FAILED=()
 SKIPPED=()
@@ -88,30 +159,57 @@ if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
   exit 1
 fi
 
+FRONTEND_BUILT_DIST=0
 if component frontend; then
+  BEFORE_FRONTEND=${#FAILED[@]}
   run "Anteroom frontend" bash -c '
     cd anteroom
     logs=$(mktemp -d)
     trap "rm -rf \"$logs\"" EXIT
-    npm run lint >"$logs/lint.log" 2>&1 & p_lint=$!
-    npm run lint:cloud-runner >"$logs/lint-cloud-runner.log" 2>&1 & p_lint_cloud=$!
-    npm run knip >"$logs/knip.log" 2>&1 & p_knip=$!
-    npm test >"$logs/test.log" 2>&1 & p_test=$!
-    VITE_CACHE_DIR="$logs/vite-desktop" VITE_OUT_DIR=dist npm run build >"$logs/build.log" 2>&1 & p_build=$!
-    ANTEROOM_HOSTED_BUILD=1 VITE_SUPABASE_URL=https://build-validation.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=public-build-validation VITE_CACHE_DIR="$logs/vite-hosted" VITE_OUT_DIR="$logs/dist-hosted" ./node_modules/.bin/vite build >"$logs/hosted.log" 2>&1 & p_hosted=$!
-    failed=0
-    for pair in "lint:$p_lint" "lint-cloud-runner:$p_lint_cloud" "knip:$p_knip" "test:$p_test" "build:$p_build" "hosted:$p_hosted"; do
-      name="${pair%%:*}"; pid="${pair#*:}"; rc=0
-      wait "$pid" || rc=$?
-      if [[ "$rc" -ne 0 ]]; then
-        echo "--- frontend:$name FAILED (exit $rc) ---" >&2
-        cat "$logs/$name.log" >&2
-        failed=1
-      fi
-    done
-    exit "$failed"
+    test_cmd=(npm test)
+    if [[ -n "${VITEST_WORKERS:-}" ]]; then
+      test_cmd=(npm test -- --maxWorkers="$VITEST_WORKERS")
+    fi
+    run_wave() {
+      local failed=0 pair name pid rc
+      for pair in "$@"; do
+        name="${pair%%:*}"; pid="${pair#*:}"; rc=0
+        wait "$pid" || rc=$?
+        if [[ "$rc" -ne 0 ]]; then
+          echo "--- frontend:$name FAILED (exit $rc) ---" >&2
+          cat "$logs/$name.log" >&2
+          failed=1
+        fi
+      done
+      return "$failed"
+    }
+    if [[ "${LOW_MEM_MODE:-0}" == "1" ]]; then
+      # Wave 1: lightweight static checks in parallel.
+      npm run lint >"$logs/lint.log" 2>&1 & p_lint=$!
+      npm run lint:cloud-runner >"$logs/lint-cloud-runner.log" 2>&1 & p_lint_cloud=$!
+      npm run knip >"$logs/knip.log" 2>&1 & p_knip=$!
+      failed=0
+      run_wave "lint:$p_lint" "lint-cloud-runner:$p_lint_cloud" "knip:$p_knip" || failed=1
+      # Wave 2: memory-heavy V8 tasks sequentially so parallel worktrees do not thrash swap.
+      "${test_cmd[@]}" >"$logs/test.log" 2>&1 || { echo "--- frontend:test FAILED ---" >&2; cat "$logs/test.log" >&2; failed=1; }
+      VITE_CACHE_DIR="$logs/vite-desktop" VITE_OUT_DIR=dist npm run build >"$logs/build.log" 2>&1 || { echo "--- frontend:build FAILED ---" >&2; cat "$logs/build.log" >&2; failed=1; }
+      ANTEROOM_HOSTED_BUILD=1 VITE_SUPABASE_URL=https://build-validation.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=public-build-validation VITE_CACHE_DIR="$logs/vite-hosted" VITE_OUT_DIR="$logs/dist-hosted" ./node_modules/.bin/vite build >"$logs/hosted.log" 2>&1 || { echo "--- frontend:hosted FAILED ---" >&2; cat "$logs/hosted.log" >&2; failed=1; }
+      exit "$failed"
+    else
+      npm run lint >"$logs/lint.log" 2>&1 & p_lint=$!
+      npm run lint:cloud-runner >"$logs/lint-cloud-runner.log" 2>&1 & p_lint_cloud=$!
+      npm run knip >"$logs/knip.log" 2>&1 & p_knip=$!
+      "${test_cmd[@]}" >"$logs/test.log" 2>&1 & p_test=$!
+      VITE_CACHE_DIR="$logs/vite-desktop" VITE_OUT_DIR=dist npm run build >"$logs/build.log" 2>&1 & p_build=$!
+      ANTEROOM_HOSTED_BUILD=1 VITE_SUPABASE_URL=https://build-validation.supabase.co VITE_SUPABASE_PUBLISHABLE_KEY=public-build-validation VITE_CACHE_DIR="$logs/vite-hosted" VITE_OUT_DIR="$logs/dist-hosted" ./node_modules/.bin/vite build >"$logs/hosted.log" 2>&1 & p_hosted=$!
+      run_wave "lint:$p_lint" "lint-cloud-runner:$p_lint_cloud" "knip:$p_knip" "test:$p_test" "build:$p_build" "hosted:$p_hosted"
+    fi
   '
+  if [[ ${#FAILED[@]} -eq $BEFORE_FRONTEND && -f "$ROOT/anteroom/dist/index.html" ]]; then
+    FRONTEND_BUILT_DIST=1
+  fi
 fi
+export FRONTEND_BUILT_DIST
 
 # Backend tests also inspect frontend, extension and skill sources. The shared
 # selector retains those dependencies without rebuilding an unchanged frontend.
@@ -133,11 +231,11 @@ if component backend; then
   "
   # Browser ports isolate the later live sandboxes, not the in-process backend
   # fixtures, which exercise the app's normal configured loopback origins.
-  run "Anteroom backend" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n auto"
+  run "Anteroom backend" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n '$PYTEST_WORKERS'"
   if [[ "$FAST" == "1" ]]; then
     skip "Anteroom backend on Postgres" "--fast"
   elif [[ -n "${ANTEROOM_TEST_DATABASE_URL:-}" ]]; then
-    run "Anteroom backend on Postgres" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n auto"
+    run "Anteroom backend on Postgres" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q -n '$PYTEST_WORKERS'"
   else
     # pgserver (a dev dependency) runs a private Postgres 16 for the run.
     run "Anteroom backend on Postgres" bash -c "cd anteroom && '$PY' - <<'PY'
@@ -162,7 +260,8 @@ with tempfile.TemporaryDirectory(prefix='anteroom-check-postgres-') as root:
                 conn.execute('SELECT pg_reload_conf()')
         env = {key: value for key, value in os.environ.items() if key not in ('ANTEROOM_PORT', 'ANTEROOM_WEB_PORT')}
         env.update(ANTEROOM_TEST_DATABASE_URL=server.get_uri(), ANTEROOM_DATA_DIR=str(Path(root) / 'data'))
-        sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', 'auto'], env=env))
+        workers = os.environ.get('PYTEST_WORKERS', 'auto')
+        sys.exit(subprocess.call([sys.executable, '-m', 'pytest', '-q', '-n', workers], env=env))
     finally:
         # pgserver's atexit hook runs too late: stop/wait before removing root.
         server.cleanup()
@@ -180,17 +279,35 @@ if component health; then
     '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
     '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
     '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
-    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
     failed=0
-    for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
-      name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
-      wait \"\$pid\" || rc=\$?
-      if [[ \"\$rc\" -ne 0 ]]; then
-        echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
-        cat \"\$logs/\$name.log\" >&2
+    if [[ \"\${LOW_MEM_MODE:-0}\" == '1' ]]; then
+      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\"; do
+        name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
+        wait \"\$pid\" || rc=\$?
+        if [[ \"\$rc\" -ne 0 ]]; then
+          echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
+          cat \"\$logs/\$name.log\" >&2
+          failed=1
+        fi
+      done
+      # Run basedpyright after Python analyzers release RAM on <=8 GB hosts.
+      CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 || {
+        echo '--- health:types FAILED ---' >&2
+        cat \"\$logs/types.log\" >&2
         failed=1
-      fi
-    done
+      }
+    else
+      CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
+        name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
+        wait \"\$pid\" || rc=\$?
+        if [[ \"\$rc\" -ne 0 ]]; then
+          echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
+          cat \"\$logs/\$name.log\" >&2
+          failed=1
+        fi
+      done
+    fi
     exit \"\$failed\"
   "
   if component source_contracts && ! component backend; then
@@ -229,9 +346,13 @@ if component browser; then
       trap "rm -rf \"$logs\" \"$output\"" EXIT
       node scripts/check-bridge-network.mjs >"$logs/bridge-net.log" 2>&1 & p_net=$!
       node scripts/check-bridge-connection.mjs >"$logs/bridge-conn.log" 2>&1 & p_conn=$!
-      ./node_modules/.bin/vite build >"$logs/vite.log" 2>&1 & p_vite=$!
+      pairs=("bridge-net:$p_net" "bridge-conn:$p_conn")
+      if [[ "${FRONTEND_BUILT_DIST:-0}" != "1" || ! -f dist/index.html ]]; then
+        ./node_modules/.bin/vite build >"$logs/vite.log" 2>&1 & p_vite=$!
+        pairs+=("vite:$p_vite")
+      fi
       failed=0
-      for pair in "bridge-net:$p_net" "bridge-conn:$p_conn" "vite:$p_vite"; do
+      for pair in "${pairs[@]}"; do
         name="${pair%%:*}"; pid="${pair#*:}"; rc=0
         wait "$pid" || rc=$?
         if [[ "$rc" -ne 0 ]]; then
@@ -241,20 +362,33 @@ if component browser; then
         fi
       done
       [[ "$failed" -eq 0 ]] || exit 1
-      ANTEROOM_SANDBOX_PREBUILT=1 bash scripts/check-browser-shards.sh "$output"
+      shard_args=()
+      if [[ "${LOW_MEM_MODE:-0}" == "1" ]]; then
+        shard_args=(--serial)
+      fi
+      ANTEROOM_SANDBOX_PREBUILT=1 bash scripts/check-browser-shards.sh "$output" "${shard_args[@]}"
     '
     run "Anteroom browser tests (hosted)" bash -c '
       cd anteroom
       logs=$(mktemp -d)
       trap "rm -rf \"$logs\"" EXIT
-      ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/desktop VITE_CACHE_DIR="$logs/vite-desktop" npm run e2e:hosted -- --project=desktop >"$logs/desktop.log" 2>&1 & p_desktop=$!
-      ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/phone VITE_CACHE_DIR="$logs/vite-phone" npm run e2e:hosted -- --project=phone >"$logs/phone.log" 2>&1 & p_phone=$!
-      rc_d=0; rc_p=0
-      wait "$p_desktop" || rc_d=$?
-      wait "$p_phone" || rc_p=$?
-      if [[ "$rc_d" -ne 0 ]]; then echo "--- hosted:desktop FAILED ($rc_d) ---" >&2; cat "$logs/desktop.log" >&2; fi
-      if [[ "$rc_p" -ne 0 ]]; then echo "--- hosted:phone FAILED ($rc_p) ---" >&2; cat "$logs/phone.log" >&2; fi
-      [[ "$rc_d" -eq 0 && "$rc_p" -eq 0 ]]
+      if [[ "${LOW_MEM_MODE:-0}" == "1" ]]; then
+        rc_d=0; rc_p=0
+        ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/desktop VITE_CACHE_DIR="$logs/vite-desktop" npm run e2e:hosted -- --project=desktop >"$logs/desktop.log" 2>&1 || rc_d=$?
+        if [[ "$rc_d" -ne 0 ]]; then echo "--- hosted:desktop FAILED ($rc_d) ---" >&2; cat "$logs/desktop.log" >&2; fi
+        ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/phone VITE_CACHE_DIR="$logs/vite-phone" npm run e2e:hosted -- --project=phone >"$logs/phone.log" 2>&1 || rc_p=$?
+        if [[ "$rc_p" -ne 0 ]]; then echo "--- hosted:phone FAILED ($rc_p) ---" >&2; cat "$logs/phone.log" >&2; fi
+        [[ "$rc_d" -eq 0 && "$rc_p" -eq 0 ]]
+      else
+        ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/desktop VITE_CACHE_DIR="$logs/vite-desktop" npm run e2e:hosted -- --project=desktop >"$logs/desktop.log" 2>&1 & p_desktop=$!
+        ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197 PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/phone VITE_CACHE_DIR="$logs/vite-phone" npm run e2e:hosted -- --project=phone >"$logs/phone.log" 2>&1 & p_phone=$!
+        rc_d=0; rc_p=0
+        wait "$p_desktop" || rc_d=$?
+        wait "$p_phone" || rc_p=$?
+        if [[ "$rc_d" -ne 0 ]]; then echo "--- hosted:desktop FAILED ($rc_d) ---" >&2; cat "$logs/desktop.log" >&2; fi
+        if [[ "$rc_p" -ne 0 ]]; then echo "--- hosted:phone FAILED ($rc_p) ---" >&2; cat "$logs/phone.log" >&2; fi
+        [[ "$rc_d" -eq 0 && "$rc_p" -eq 0 ]]
+      fi
     '
   else
     skip "Anteroom browser tests" "--fast"
@@ -304,6 +438,7 @@ if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
     python3 scripts/test_review_eval.py
     python3 scripts/test_eval_hillclimb.py
     python3 scripts/test_verify_change.py
+    python3 scripts/test_check_sh.py
   "
 fi
 

@@ -67,24 +67,24 @@ struct OptionPickerSheet: View {
     let options: [String]
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var index: OptionIndex?
 
     var body: some View {
         NavigationStack {
             List {
-                Group {
-                    // A saved value outside the list stays visible, as on the desktop.
-                    if !value.isEmpty, !options.contains(value), search.isEmpty {
+                if let index {
+                    if !value.isEmpty, !index.contains(value), search.isEmpty {
                         Section("Current") { row(value) }
+                            .listRowBackground(WorkspaceStyle.surface)
                     }
-                    Section {
-                        ForEach(filtered, id: \.self) { row($0) }
-                    }
+                    OptionRows(index: index, search: search, row: row)
                 }
-                .listRowBackground(WorkspaceStyle.surface)
             }
             .workspaceGroupedList()
-            .overlay {
-                if filtered.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
+            .task(id: options) {
+                index = nil
+                let built = await OptionIndex.build(options)
+                if !Task.isCancelled { index = built }
             }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
             .navigationTitle(title)
@@ -104,11 +104,6 @@ struct OptionPickerSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private var filtered: [String] {
-        let needle = search.trimmingCharacters(in: .whitespaces)
-        return needle.isEmpty ? options : options.filter { $0.localizedCaseInsensitiveContains(needle) }
-    }
-
     private func row(_ option: String) -> some View {
         Button {
             value = option
@@ -123,5 +118,46 @@ struct OptionPickerSheet: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(option == value ? .isSelected : [])
+    }
+}
+
+/// Keep list diffing bounded even when an empty search matches every brand.
+struct OptionRows<Row: View>: View {
+    let index: OptionIndex
+    let search: String
+    var showEmpty = true
+    let row: (String) -> Row
+
+    @State private var limit = 100
+    @State private var page: OptionPage?
+    @State private var completedSearch: String?
+
+    var body: some View {
+        Section {
+            if completedSearch == search, let page {
+                ForEach(page.rows, id: \.self) { row($0) }
+                if page.more { Button("Show more") { limit += 100 } }
+                if showEmpty && page.rows.isEmpty { ContentUnavailableView.search(text: search) }
+            } else {
+                ProgressView()
+            }
+        }
+        .listRowBackground(WorkspaceStyle.surface)
+        .task(id: Request(search: search, limit: limit)) {
+            let fresh = completedSearch != search
+            if fresh && limit != 100 {
+                limit = 100
+                return
+            }
+            guard let result = try? await index.matches(search, limit: limit, debounce: fresh),
+                  !Task.isCancelled else { return }
+            page = result
+            completedSearch = search
+        }
+    }
+
+    private struct Request: Equatable {
+        let search: String
+        let limit: Int
     }
 }

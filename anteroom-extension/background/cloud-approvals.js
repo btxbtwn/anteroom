@@ -78,7 +78,16 @@
       }
       for (const photo of photos) {
         if (!approved.has(photo.id)) return false;
-        const digest = new Uint8Array(await subtle.digest('SHA-256', base64Bytes(photo.base64)));
+        let rawBytes;
+        if (photo.bytes instanceof Uint8Array) {
+          rawBytes = photo.bytes;
+        } else if (typeof photo.base64 === 'string') {
+          if (photo.base64.length > 28_000_000) return false;
+          rawBytes = base64Bytes(photo.base64);
+        } else {
+          return false;
+        }
+        const digest = new Uint8Array(await subtle.digest('SHA-256', rawBytes));
         if ([...digest].map(byte => byte.toString(16).padStart(2, '0')).join('') !== approved.get(photo.id)) return false;
       }
       return true;

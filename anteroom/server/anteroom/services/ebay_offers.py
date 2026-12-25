@@ -68,6 +68,90 @@ def _listing_id(db: Session, conv: Conversation) -> str | None:
     return _offer_listing_id(listings(db, conv.id).get("ebay") or {})
 
 
+def _check_rule_loaded(
+    rule: EbayOfferRule,
+    *,
+    current_account: str,
+    conv: Conversation | None,
+    current_listing_id: str | None,
+    sold_conv_ids: set[str],
+    blocked_rule_ids: set[str],
+    current_time: datetime,
+) -> None:
+    if current_account != rule.account_id:
+        raise OfferConflict("The connected eBay account changed. Preview again.")
+    if not conv or conv.status == "sold" or current_listing_id != rule.listing_id:
+        raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
+    if conv.id in sold_conv_ids:
+        raise OfferConflict("A marketplace reported this item sold. Offers are blocked.")
+    if rule.id in blocked_rule_ids:
+        raise OfferConflict(UNKNOWN_NOTE)
+    if rule.last_attempt_at and rule.last_attempt_at > current_time - SEND_COOLDOWN:
+        raise OfferConflict("An offer was sent in the last 24 hours. Wait before sending another.")
+
+
+def _load_preview_context(
+    db: Session,
+    seller: str,
+    conv_ids: list[str],
+) -> tuple[
+    dict[str, Conversation],
+    dict[str, str | None],
+    dict[str, EbayOfferRule],
+    set[str],
+    set[str],
+]:
+    from anteroom.services.marketplace_delist import listings_for
+
+    if not conv_ids:
+        return {}, {}, {}, set(), set()
+    convs = {
+        conv.id: conv
+        for conv in db.query(Conversation).filter(Conversation.id.in_(conv_ids)).all()
+    }
+    listings_by_conv = listings_for(db, list(convs.values())) if convs else {}
+    listing_ids_by_conv = {
+        conv_id: _offer_listing_id((entry or {}).get("ebay") or {})
+        for conv_id, entry in listings_by_conv.items()
+    }
+    listing_ids = list(dict.fromkeys(lid for lid in listing_ids_by_conv.values() if lid))
+    rules_by_listing = (
+        {
+            rule.listing_id: rule
+            for rule in db.query(EbayOfferRule)
+            .filter(EbayOfferRule.account_id == seller, EbayOfferRule.listing_id.in_(listing_ids))
+            .all()
+        }
+        if listing_ids
+        else {}
+    )
+    sold_conv_ids: set[str] = {
+        cid
+        for (cid,) in db.query(MarketplaceSale.conversation_id)
+        .filter(
+            MarketplaceSale.conversation_id.in_(conv_ids),
+            MarketplaceSale.order_status.in_((*PAID_STATUSES, "cancellation_pending")),
+        )
+        .all()
+        if cid is not None
+    }
+    rule_ids = [rule.id for rule in rules_by_listing.values()]
+    blocked_rule_ids: set[str] = (
+        {
+            rid
+            for (rid,) in db.query(EbayOfferAttempt.rule_id)
+            .filter(
+                EbayOfferAttempt.rule_id.in_(rule_ids),
+                EbayOfferAttempt.state.in_(("sending", "unknown")),
+            )
+            .all()
+        }
+        if rule_ids
+        else set()
+    )
+    return convs, listing_ids_by_conv, rules_by_listing, sold_conv_ids, blocked_rule_ids
+
+
 def _local_check(db: Session, rule: EbayOfferRule) -> None:
     if account_id() != rule.account_id:
         raise OfferConflict("The connected eBay account changed. Preview again.")
@@ -196,18 +280,20 @@ async def preview(
     waterfall_steps: list[dict] | None = None,
     waterfall_step: int | None = None,
 ) -> dict:
-    """Price each selection on eBay. Every database step uses its own short session, released before eBay answers."""
+    """Price each selection on eBay. Database work is batched into two short sessions, released before eBay answers."""
     seller = account_id()
     normalized_steps = normalize_waterfall(waterfall_steps)
     effective_discount = normalized_steps[0]["discount_percent"] if normalized_steps and waterfall_step is None else discount_percent
     effective_step = waterfall_step if waterfall_step is not None else (1 if normalized_steps else None)
     eligible = await ebay_api.eligible_items()
-    rows = []
-    seen: set[str] = set()
-    for selection in selections:
-        row, minimum, skipped = await in_worker_session(_preview_target, seller, selection, effective_discount, seen)
+    if not selections:
+        return {"offers": []}
+    targets = await in_worker_session(_preview_targets, seller, selections, effective_discount)
+    rows: list[dict | None] = [None] * len(selections)
+    to_save: list[tuple[int, dict, int, int, int]] = []
+    for index, (row, minimum, skipped) in enumerate(targets):
         if skipped is not None:
-            rows.append({**row, "state": "skipped", "note": skipped})
+            rows[index] = {**row, "state": "skipped", "note": skipped}
             continue
         try:
             price = await ebay_api.listing_price(row["listingId"])
@@ -217,74 +303,158 @@ async def preview(
                 raise OfferConflict("This discount would go below your minimum price. Lower the discount or skip this item.")
             if offer * 100 > price * 95:
                 raise OfferConflict("This price is too low to offer at least 5% off after rounding.")
-            saved = await in_worker_session(
-                _save_preview, seller, row, effective_discount, minimum, price, offer, normalized_steps, effective_step,
-            )
-            rows.append({**row, **saved, "eligible": row["listingId"] in eligible})
+            to_save.append((index, row, minimum, price, offer))
         except (ValueError, ebay_api.EbayError) as exc:
-            rows.append({**row, "state": "skipped", "note": str(exc)})
-    return {"offers": rows}
+            rows[index] = {**row, "state": "skipped", "note": str(exc)}
+    if to_save:
+        saved_by_index = await in_worker_session(
+            _save_previews, seller, to_save, effective_discount, normalized_steps, effective_step,
+        )
+        for index, row, _minimum, _price, _offer in to_save:
+            saved = saved_by_index[index]
+            if saved.get("state") == "skipped":
+                rows[index] = saved
+            else:
+                rows[index] = {**row, **saved, "eligible": row["listingId"] in eligible}
+    return {"offers": [row for row in rows if row is not None]}
 
 
-def _offer_rule(db: Session, seller: str, conv: Conversation, listing_id: str, discount_percent: int,
-                minimum: int) -> EbayOfferRule:
-    rule = db.query(EbayOfferRule).filter_by(account_id=seller, listing_id=listing_id).first()
-    if not rule:
-        rule = EbayOfferRule(id=new_id(), account_id=seller, listing_id=listing_id, conversation_id=conv.id,
-                             discount_percent=discount_percent, minimum_price_cents=minimum, enabled=False)
-    elif rule.conversation_id != conv.id:
-        rule.conversation_id = conv.id
-        rule.enabled = False
-    _local_check(db, rule)
-    return rule
-
-
-def _preview_target(db: Session, seller: str, selection: dict, discount_percent: int,
-                    seen: set[str]) -> tuple[dict, int, str | None]:
-    """The selection's listing and minimum, or why it is skipped. Saves nothing."""
-    conv = db.get(Conversation, selection["conversation_id"])
-    listing_id = _listing_id(db, conv) if conv else None
-    title = conv.title if conv else "Missing listing"
-    row = {"conversationId": selection["conversation_id"], "title": title, "listingId": listing_id}
-    try:
-        minimum = ebay_api.money_cents(selection["minimum_price"])
-        if not listing_id or listing_id in seen:
-            raise OfferConflict("Select a distinct listing with a linked eBay listing.")
-        assert conv is not None  # A listing ID was read from this conversation.
-        seen.add(listing_id)
-        _offer_rule(db, seller, conv, listing_id, discount_percent, minimum)
-    except (ValueError, ebay_api.EbayError) as exc:
-        return row, 0, str(exc)
-    return row, minimum, None
-
-
-def _save_preview(
+def _preview_targets(
     db: Session,
     seller: str,
-    row: dict,
+    selections: list[dict],
     discount_percent: int,
-    minimum: int,
-    price: int,
-    offer: int,
+) -> list[tuple[dict, int, str | None]]:
+    """Validate each selection's listing and minimum in one batched session. Saves nothing."""
+    conv_ids = list(dict.fromkeys(selection["conversation_id"] for selection in selections))
+    convs, listing_ids_by_conv, rules_by_listing, sold_conv_ids, blocked_rule_ids = _load_preview_context(
+        db, seller, conv_ids,
+    )
+    current_time = now()
+    seen: set[str] = set()
+    targets: list[tuple[dict, int, str | None]] = []
+    for selection in selections:
+        conv_id = selection["conversation_id"]
+        conv = convs.get(conv_id)
+        listing_id = listing_ids_by_conv.get(conv.id) if conv else None
+        title = conv.title if conv else "Missing listing"
+        row = {"conversationId": conv_id, "title": title, "listingId": listing_id}
+        try:
+            minimum = ebay_api.money_cents(selection["minimum_price"])
+            if not listing_id or listing_id in seen:
+                raise OfferConflict("Select a distinct listing with a linked eBay listing.")
+            assert conv is not None  # A listing ID was read from this conversation.
+            seen.add(listing_id)
+            rule = rules_by_listing.get(listing_id)
+            if rule is None:
+                rule = EbayOfferRule(
+                    id=new_id(), account_id=seller, listing_id=listing_id, conversation_id=conv.id,
+                    discount_percent=discount_percent, minimum_price_cents=minimum, enabled=False,
+                )
+            _check_rule_loaded(
+                rule,
+                current_account=account_id(),
+                conv=conv,
+                current_listing_id=listing_id,
+                sold_conv_ids=sold_conv_ids,
+                blocked_rule_ids=blocked_rule_ids,
+                current_time=current_time,
+            )
+        except (ValueError, ebay_api.EbayError) as exc:
+            targets.append((row, 0, str(exc)))
+        else:
+            targets.append((row, minimum, None))
+    return targets
+
+
+def _save_previews(
+    db: Session,
+    seller: str,
+    candidates: list[tuple[int, dict, int, int, int]],
+    discount_percent: int,
     waterfall_steps: list[dict] | None = None,
     waterfall_step: int | None = None,
-) -> dict:
-    conv = db.get(Conversation, row["conversationId"])
-    if conv is None:
-        raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
-    rule = _offer_rule(db, seller, conv, row["listingId"], discount_percent, minimum)
-    if waterfall_steps is not None:
-        rule.waterfall_steps = waterfall_steps
-    if rule not in db:
-        db.add(rule)
-    db.flush()
-    attempt = EbayOfferAttempt(rule_id=rule.id, current_price_cents=price, offer_price_cents=offer,
-                               discount_percent=discount_percent, waterfall_step=waterfall_step,
-                               minimum_price_cents=minimum,
-                               state="preview", expires_at=now() + PREVIEW_TTL)
-    db.add(attempt)
-    db.commit()
-    return attempt_out(attempt, rule, row["title"])
+) -> dict[int, dict]:
+    """Re-check state and save all valid preview rows in one transaction."""
+    conv_ids = list(dict.fromkeys(row["conversationId"] for _index, row, _minimum, _price, _offer in candidates))
+    convs, listing_ids_by_conv, rules_by_listing, sold_conv_ids, blocked_rule_ids = _load_preview_context(
+        db, seller, conv_ids,
+    )
+    current_time = now()
+    results: dict[int, dict] = {}
+    staged: list[tuple[int, dict, EbayOfferRule, int, int, int]] = []
+    has_new_rules = False
+    for index, row, minimum, price, offer in candidates:
+        try:
+            conv = convs.get(row["conversationId"])
+            if conv is None:
+                raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
+            listing_id = row["listingId"]
+            existing = rules_by_listing.get(listing_id)
+            if existing is not None:
+                _check_rule_loaded(
+                    existing,
+                    current_account=account_id(),
+                    conv=conv,
+                    current_listing_id=listing_ids_by_conv.get(conv.id),
+                    sold_conv_ids=sold_conv_ids,
+                    blocked_rule_ids=blocked_rule_ids,
+                    current_time=current_time,
+                )
+                rule = existing
+                if rule.conversation_id != conv.id:
+                    rule.conversation_id = conv.id
+                    rule.enabled = False
+            else:
+                rule = EbayOfferRule(
+                    id=new_id(),
+                    account_id=seller,
+                    listing_id=listing_id,
+                    conversation_id=conv.id,
+                    discount_percent=discount_percent,
+                    minimum_price_cents=minimum,
+                    enabled=False,
+                )
+                _check_rule_loaded(
+                    rule,
+                    current_account=account_id(),
+                    conv=conv,
+                    current_listing_id=listing_ids_by_conv.get(conv.id),
+                    sold_conv_ids=sold_conv_ids,
+                    blocked_rule_ids=blocked_rule_ids,
+                    current_time=current_time,
+                )
+                db.add(rule)
+                rules_by_listing[listing_id] = rule
+                has_new_rules = True
+            if waterfall_steps is not None:
+                rule.waterfall_steps = waterfall_steps
+            staged.append((index, row, rule, minimum, price, offer))
+        except (ValueError, ebay_api.EbayError) as exc:
+            results[index] = {**row, "state": "skipped", "note": str(exc)}
+    if staged:
+        if has_new_rules:
+            # Flush parent rules before inserting child attempts (no ORM relationship).
+            db.flush()
+        pending: list[tuple[int, dict, EbayOfferAttempt, EbayOfferRule]] = []
+        for index, row, rule, minimum, price, offer in staged:
+            attempt = EbayOfferAttempt(
+                rule_id=rule.id,
+                current_price_cents=price,
+                offer_price_cents=offer,
+                discount_percent=discount_percent,
+                waterfall_step=waterfall_step,
+                minimum_price_cents=minimum,
+                state="preview",
+                expires_at=current_time + PREVIEW_TTL,
+            )
+            db.add(attempt)
+            pending.append((index, row, attempt, rule))
+        db.flush()
+        for index, row, attempt, rule in pending:
+            results[index] = attempt_out(attempt, rule, row["title"])
+        db.commit()
+    return results
 
 
 def _get_preview(db: Session, attempt_id: str) -> tuple[EbayOfferAttempt, EbayOfferRule]:

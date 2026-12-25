@@ -15,7 +15,7 @@ def review(db, identity):
 @router.post('/preview')
 def preview(body: bulk_delete.PreviewRequest, db=Depends(get_seller_db, scope="function")):
     """Review only. Another seller's item reads as missing."""
-    return {'rows': [review(db, identity) for identity in dict.fromkeys(body.conversation_ids)]}
+    return bulk_delete.preview(db, body, hosted=True)
 
 
 @router.post('/delete')

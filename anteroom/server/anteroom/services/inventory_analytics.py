@@ -20,7 +20,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, inspect as sa_inspect, text
+from sqlalchemy import inspect as sa_inspect, text
 
 from anteroom.models.seller_change import TOPIC_BY_TABLE
 
@@ -289,6 +289,25 @@ def _range_payload(
     }
 
 
+@dataclass(frozen=True)
+class MarketplaceListingSnapshot:
+    """Compact session-independent projection of a MarketplaceListing row."""
+
+    conversation_id: str
+    marketplace: str
+    state: str | None
+    listing_url: str | None
+    listed_at: datetime | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    error: str | None
+    error_code: str | None
+    marketplace_message: str | None
+    job_id: str | None
+    revision_id: str | None
+    inventory_observation: dict[str, Any] | None = None
+
+
 @dataclass
 class AnalyticsInputs:
     facets: dict[str, tuple[Any, Any, Any, Any]]
@@ -299,6 +318,11 @@ class AnalyticsInputs:
     # Every paid line ``sales`` was grouped from, repeated ones included, as read.
     paid: list[Any] = field(default_factory=list)
     label_pools: LabelCostSnapshot | None = None
+    # Lightweight projections captured from the same whole-shop scans so
+    # callers like home_summary avoid rescanning Conversation, Listing, and MarketplaceListing.
+    conversation_timestamps: dict[str, tuple[datetime | None, datetime | None]] | None = None
+    current_revisions: dict[str, str] | None = None
+    marketplace_listings: list[MarketplaceListingSnapshot] | None = None
 
 
 def load_rows(
@@ -427,7 +451,7 @@ def _read_analytics_inputs(
 ) -> AnalyticsInputs:
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
-    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
     from anteroom.repositories.note_fields import note_fields
     from anteroom.services.item_status import group_paid_lines, read_paid_lines, statuses
     from anteroom.services.vendoo_import import parse_notes
@@ -439,22 +463,30 @@ def _read_analytics_inputs(
         Conversation.status,
         # Only the keys these inputs' readers use; whole notes average over a kilobyte.
         note_fields(Conversation.notes, db.get_bind()),
+        Conversation.created_at,
+        Conversation.updated_at,
     )
     if conversation_id:
         conv_query = conv_query.filter(Conversation.id == conversation_id)
-    conversations = [
-        (conv_id, title, status, parse_notes(notes_raw))
-        for conv_id, title, status, notes_raw in conv_query.all()
-    ]
+    conversations: list[tuple[str, Any, Any, dict]] = []
+    conversation_timestamps: dict[str, tuple[datetime | None, datetime | None]] = {}
+    for conv_id, title, status, notes_raw, created_at, updated_at in conv_query.all():
+        conversations.append((conv_id, title, status, parse_notes(notes_raw)))
+        conversation_timestamps[conv_id] = (created_at, updated_at)
     if scoped and not conversations:
-        return AnalyticsInputs({}, [], {}, {}, {}, [])
+        return AnalyticsInputs({}, [], {}, {}, {}, [], None, {}, {}, [])
 
     conv_ids = sorted({conv_id for conv_id, *_ in conversations}) if scoped else None
     facets: dict[str, tuple[Any, Any, Any, Any]] = {}
+    current_revisions: dict[str, str] = {}
     fields = ListingRevision.inventory_fields
     facet_base = (
         # Each key on its own: the rest of the stored inventory fields are never read here.
-        db.query(Listing.conversation_id, *(fields[key] for key in ("price", "cost", "brand", "category_path")))
+        db.query(
+            Listing.conversation_id,
+            Listing.current_revision_id,
+            *(fields[key] for key in ("price", "cost", "brand", "category_path")),
+        )
         .join(
             ListingRevision,
             (ListingRevision.id == Listing.current_revision_id)
@@ -463,14 +495,18 @@ def _read_analytics_inputs(
         )
     )
     if conv_ids is None:
-        for conv_id, price, cost, brand, category_path in facet_base.all():
+        for conv_id, rev_id, price, cost, brand, category_path in facet_base.all():
             facets[conv_id] = (price, cost, brand, category_path)
+            if rev_id:
+                current_revisions[conv_id] = rev_id
     else:
         for batch in _id_batches(conv_ids):
-            for conv_id, price, cost, brand, category_path in (
+            for conv_id, rev_id, price, cost, brand, category_path in (
                 facet_base.filter(Listing.conversation_id.in_(batch)).all()
             ):
                 facets[conv_id] = (price, cost, brand, category_path)
+                if rev_id:
+                    current_revisions[conv_id] = rev_id
 
     if load_paid is not None:
         paid = load_paid()
@@ -479,22 +515,48 @@ def _read_analytics_inputs(
     else:
         paid = [line for batch in _id_batches(conv_ids) for line in read_paid_lines(db, set(batch))]
     lines = group_paid_lines(paid)
-    own = statuses(db, [(conv_id, notes) for conv_id, _title, _status, notes in conversations],
-                   preloaded_lines=lines, whole_shop=(conv_ids is None))
-    listed_at_base = (
-        db.query(MarketplaceListing.conversation_id, func.min(MarketplaceListing.listed_at))
-        .filter(MarketplaceListing.listed_at.is_not(None))
+
+    ml_base = (
+        db.query(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.state,
+            MarketplaceListing.listing_url,
+            MarketplaceListing.listed_at,
+            MarketplaceListing.created_at,
+            MarketplaceListing.updated_at,
+            MarketplaceListing.error,
+            MarketplaceListing.error_code,
+            MarketplaceListing.marketplace_message,
+            MarketplaceListing.job_id,
+            MarketplaceListing.revision_id,
+            MarketplaceListing.inventory_observation,
+        )
+        .order_by(MarketplaceListing.state.in_(LIVE_STATES), MarketplaceListing.updated_at)
     )
     if conv_ids is None:
-        listed_at = dict(listed_at_base.group_by(MarketplaceListing.conversation_id).all())
+        raw_ml = ml_base.all()
     else:
-        listed_at = {}
-        for batch in _id_batches(conv_ids):
-            listed_at.update(
-                listed_at_base.filter(MarketplaceListing.conversation_id.in_(batch))
-                .group_by(MarketplaceListing.conversation_id)
-                .all()
-            )
+        raw_ml = [
+            row
+            for batch in _id_batches(conv_ids)
+            for row in ml_base.filter(MarketplaceListing.conversation_id.in_(batch)).all()
+        ]
+    marketplace_listings = [MarketplaceListingSnapshot(*row) for row in raw_ml]
+
+    own = statuses(
+        db,
+        [(conv_id, notes) for conv_id, _title, _status, notes in conversations],
+        preloaded_lines=lines,
+        whole_shop=(conv_ids is None),
+        preloaded_marketplace_listings=marketplace_listings,
+    )
+    listed_at: dict[str, datetime] = {}
+    for ml in marketplace_listings:
+        if ml.listed_at is not None:
+            prev = listed_at.get(ml.conversation_id)
+            if prev is None or ml.listed_at < prev:
+                listed_at[ml.conversation_id] = ml.listed_at
     from anteroom.services.label_costs import (
         LabelCostSnapshot,
         build_item_inputs,
@@ -521,7 +583,18 @@ def _read_analytics_inputs(
             compute_label_pools_for_keys(db, matched_keys, preloaded_expenses=label_expenses)
             if matched_keys else LabelCostSnapshot.empty()
         )
-    return AnalyticsInputs(facets, conversations, own, lines, listed_at, paid, label_pools)
+    return AnalyticsInputs(
+        facets,
+        conversations,
+        own,
+        lines,
+        listed_at,
+        paid,
+        label_pools,
+        conversation_timestamps=conversation_timestamps,
+        current_revisions=current_revisions,
+        marketplace_listings=marketplace_listings,
+    )
 
 
 def rows_from_inputs(

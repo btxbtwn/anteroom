@@ -286,18 +286,20 @@ def likes_at_last_offer(db: Session, marketplace: str, listing_id: str) -> int |
     return row.like_count if row else None
 
 
-def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[str, dict]:
-    """Each selected item's live listing and its saved offer floor."""
+def _load_floors(
+    db: Session,
+    ids: list[str],
+    marketplace: str,
+) -> tuple[list[Conversation], dict[str, tuple[str | None, str | None]], dict[str, MarketplaceOfferFloor]]:
     from anteroom.services.marketplace_delist import listings_for
 
-    ids = list(dict.fromkeys(conversation_ids[:MAX_ITEMS]))
     if not ids:
-        return {}
+        return [], {}, {}
     convs = db.query(Conversation).filter(Conversation.id.in_(ids)).all()
     by_id = {conv.id: conv for conv in convs}
     ordered = [by_id[conv_id] for conv_id in ids if conv_id in by_id]
     if not ordered:
-        return {}
+        return [], {}, {}
     known = listings_for(db, ordered)
     chosen: dict[str, tuple[str | None, str | None]] = {}
     listing_ids: set[str] = set()
@@ -316,31 +318,93 @@ def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[s
             MarketplaceOfferFloor.listing_id.in_(listing_ids),
         ):
             saved_by_listing[saved.listing_id] = saved
+    return ordered, chosen, saved_by_listing
+
+
+def _floors_payload(
+    ordered: list[Conversation],
+    chosen: dict[str, tuple[str | None, str | None]],
+    saved_by_listing: dict[str, MarketplaceOfferFloor],
+) -> dict[str, dict]:
     result = {}
     for conv in ordered:
         listing_id, reason = chosen[conv.id]
         saved = saved_by_listing.get(listing_id) if listing_id else None
-        result[conv.id] = {"title": conv.title, "listing_id": listing_id, "reason": reason,
-                           "floor": _money(saved.floor_cents) if saved else None}
+        result[conv.id] = {
+            "title": conv.title,
+            "listing_id": listing_id,
+            "reason": reason,
+            "floor": _money(saved.floor_cents) if saved else None,
+        }
     return result
+
+
+def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[str, dict]:
+    """Each selected item's live listing and its saved offer floor."""
+    ids = list(dict.fromkeys(conversation_ids[:MAX_ITEMS]))
+    ordered, chosen, saved_by_listing = _load_floors(db, ids, marketplace)
+    return _floors_payload(ordered, chosen, saved_by_listing)
 
 
 def save_floors(db: Session, marketplace: str, prices: dict[str, str]) -> dict[str, dict]:
     """Save the lowest accepted price for each item's live listing. Sends nothing."""
-    for conv_id, given in list(prices.items())[:MAX_ITEMS]:
-        conv = db.get(Conversation, conv_id)
-        listing_id = live_listing(db, conv, marketplace)[0] if conv else None
+    items = list(prices.items())[:MAX_ITEMS]
+    ids = [conv_id for conv_id, _ in items]
+    ordered, chosen, saved_by_listing = _load_floors(db, ids, marketplace)
+    if not ordered:
+        return {}
+
+    # Validate all applicable prices before mutating any rows so a 400 leaves no partial writes.
+    # Collapse duplicate listing_ids in input order (last-write-wins) to avoid UNIQUE conflicts.
+    final_ops: dict[str, tuple[str, int | None]] = {}
+    for conv_id, given in items:
+        listing_id = chosen[conv_id][0] if conv_id in chosen else None
         if not listing_id or given is None:
             continue
         if given == "":
-            db.query(MarketplaceOfferFloor).filter_by(marketplace=marketplace, listing_id=listing_id).delete()
-            db.commit()
+            final_ops[listing_id] = (conv_id, None)
             continue
         try:
-            _save_floor(db, marketplace, listing_id, conv_id, money_cents(given))
+            cents = money_cents(given)
         except ValueError as exc:
             raise PromotionError(400, "Enter each floor as a price, such as 25 or 25.00.") from exc
-    return floors(db, list(prices), marketplace)
+        final_ops[listing_id] = (conv_id, cents)
+
+    to_delete: list[str] = []
+    mutated = False
+    for listing_id, (conv_id, cents) in final_ops.items():
+        existing = saved_by_listing.get(listing_id)
+        if cents is None:
+            if existing is not None:
+                to_delete.append(listing_id)
+                del saved_by_listing[listing_id]
+                db.expunge(existing)
+                mutated = True
+            continue
+        if existing is not None:
+            existing.floor_cents, existing.conversation_id = cents, conv_id
+        else:
+            row = MarketplaceOfferFloor(
+                marketplace=marketplace,
+                listing_id=listing_id,
+                conversation_id=conv_id,
+                floor_cents=cents,
+            )
+            db.add(row)
+            saved_by_listing[listing_id] = row
+        mutated = True
+
+    if to_delete:
+        db.query(MarketplaceOfferFloor).filter(
+            MarketplaceOfferFloor.marketplace == marketplace,
+            MarketplaceOfferFloor.listing_id.in_(to_delete),
+        ).delete(synchronize_session=False)
+
+    # Build payload from in-memory state before commit() expires ORM instances.
+    result = _floors_payload(ordered, chosen, saved_by_listing)
+    if mutated:
+        db.commit()
+    return result
 
 
 def _save_floor(db: Session, marketplace: str, listing_id: str, conv_id: str, cents: int) -> None:

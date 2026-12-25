@@ -16,9 +16,10 @@ from anteroom.services.service_context import use
 log = logging.getLogger(__name__)
 
 
-# Bound concurrent Chrome sale checks on the web Machine so periodic 30s ticks
-# never crowd out interactive page loads on the shared DB pool.
+# Bound concurrent sale checks so periodic 30s ticks never crowd out
+# interactive page loads or spawn unbounded cloud runner subprocesses.
 MAX_CONCURRENT_SELLERS = 2
+MAX_CONCURRENT_CLOUD_SELLERS = MAX_CONCURRENT_SELLERS
 
 
 async def check_seller(seller: str) -> None:
@@ -70,8 +71,14 @@ async def check_cloud_sellers(engine) -> None:
             owners_by_seller.setdefault(seller, []).append(marketplace)
     if not owners_by_seller:
         return
+    slots = asyncio.Semaphore(MAX_CONCURRENT_CLOUD_SELLERS)
+
+    async def bounded(seller: str, markets: tuple[str, ...]) -> None:
+        async with slots:
+            await check_cloud_seller(seller, markets)
+
     await asyncio.gather(*(
-        check_cloud_seller(seller, tuple(markets))
+        bounded(seller, tuple(markets))
         for seller, markets in owners_by_seller.items()
     ))
 

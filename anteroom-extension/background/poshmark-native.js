@@ -194,7 +194,9 @@ function poshmarkClient(deadline, csrf, origin = POSHMARK) {
   // Photo uploads are safe to repeat. A 400 usually means a stale request
   // token, so the token is read again once, as Poshmark's own editor does.
   client.photo = async (postId, image) => {
-    const bytes = Uint8Array.from(atob(image.base64), char => char.charCodeAt(0));
+    const bytes = image.bytes instanceof Uint8Array
+      ? image.bytes
+      : Uint8Array.from(atob(image.base64), char => char.charCodeAt(0));
     for (let attempt = 0; ; attempt += 1) {
       const form = new FormData();
       form.append('file', new Blob([bytes], { type: image.mime_type }), image.name);
