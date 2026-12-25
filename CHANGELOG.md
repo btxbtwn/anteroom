@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1681 — 2026-12-25
+
+- Made bulk scheduling and bulk unscheduling drafts much faster by batching database lookups and cadence reflow into a single transaction.
+
 ## 0.1.1680 — 2026-12-25
 
 - Reduce database round-trips during automatic eBay offer sweeps by skipping ineligible rules before opening per-rule sessions and combining policy approval and waterfall step checks into a single session.
