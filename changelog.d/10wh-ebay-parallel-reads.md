@@ -1,0 +1,1 @@
+- Parallelized eBay Finances order lookups and bulk eBay Offer preview pricing with bounded concurrency and batched database sessions, cutting multi-order and bulk-preview wait times by up to ~10x.

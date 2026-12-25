@@ -189,6 +189,56 @@ def status(db: Session) -> dict:
             "checkIntervalMinutes": CHECK_INTERVAL_S // 60, "lastCheck": last_check, "lastError": last_error}
 
 
+_PREVIEW_PRICE_CONCURRENCY = 8
+
+
+def _preview_targets_batch(
+    db: Session,
+    seller: str,
+    selections: list[dict],
+    discount_percent: int,
+) -> list[tuple[dict, int, str | None]]:
+    """Validate all selected targets in one short DB session before calling eBay."""
+    seen: set[str] = set()
+    return [_preview_target(db, seller, selection, discount_percent, seen) for selection in selections]
+
+
+def _save_previews_batch(
+    db: Session,
+    seller: str,
+    priced: list[tuple[int, dict, int, int, int]],
+    discount_percent: int,
+    waterfall_steps: list[dict] | None = None,
+    waterfall_step: int | None = None,
+) -> dict[int, tuple[dict | None, str | None]]:
+    """Persist computed previews in one short DB session while preserving per-item isolation."""
+    results: dict[int, tuple[dict | None, str | None]] = {}
+    for idx, row, minimum, price, offer in priced:
+        try:
+            with db.begin_nested():
+                conv = db.get(Conversation, row["conversationId"])
+                if conv is None:
+                    raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
+                rule = _offer_rule(db, seller, conv, row["listingId"], discount_percent, minimum)
+                if waterfall_steps is not None:
+                    rule.waterfall_steps = waterfall_steps
+                if rule not in db:
+                    db.add(rule)
+                db.flush()
+                attempt = EbayOfferAttempt(
+                    rule_id=rule.id, current_price_cents=price, offer_price_cents=offer,
+                    discount_percent=discount_percent, waterfall_step=waterfall_step,
+                    minimum_price_cents=minimum, state="preview", expires_at=now() + PREVIEW_TTL,
+                )
+                db.add(attempt)
+                db.flush()
+                results[idx] = (attempt_out(attempt, rule, row["title"]), None)
+        except (ValueError, ebay_api.EbayError) as exc:
+            results[idx] = (None, str(exc))
+    db.commit()
+    return results
+
+
 async def preview(
     selections: list[dict],
     discount_percent: int,
@@ -201,28 +251,60 @@ async def preview(
     normalized_steps = normalize_waterfall(waterfall_steps)
     effective_discount = normalized_steps[0]["discount_percent"] if normalized_steps and waterfall_step is None else discount_percent
     effective_step = waterfall_step if waterfall_step is not None else (1 if normalized_steps else None)
-    eligible = await ebay_api.eligible_items()
+    eligible, targets = await asyncio.gather(
+        ebay_api.eligible_items(),
+        in_worker_session(_preview_targets_batch, seller, selections, effective_discount),
+    )
+
+    sem = asyncio.Semaphore(_PREVIEW_PRICE_CONCURRENCY)
+
+    async def _fetch_price(listing_id: str) -> tuple[int | None, str | None]:
+        async with sem:
+            try:
+                return await ebay_api.listing_price(listing_id), None
+            except (ValueError, ebay_api.EbayError) as exc:
+                return None, str(exc)
+
+    valid_indices = [idx for idx, (_row, _min, skipped) in enumerate(targets) if skipped is None]
+    price_results = await asyncio.gather(*(_fetch_price(targets[idx][0]["listingId"]) for idx in valid_indices))
+
+    priced_to_save: list[tuple[int, dict, int, int, int]] = []
+    skipped_errors: dict[int, str] = {}
+    for idx, (price, err) in zip(valid_indices, price_results, strict=True):
+        row, minimum, _ = targets[idx]
+        if err is not None or price is None:
+            skipped_errors[idx] = err or "Unable to read eBay listing price."
+            continue
+        # Round up to the cent, so rounding never increases the requested discount.
+        offer = (price * (100 - effective_discount) + 99) // 100
+        if offer < minimum:
+            skipped_errors[idx] = "This discount would go below your minimum price. Lower the discount or skip this item."
+            continue
+        if offer * 100 > price * 95:
+            skipped_errors[idx] = "This price is too low to offer at least 5% off after rounding."
+            continue
+        priced_to_save.append((idx, row, minimum, price, offer))
+
+    saved_by_idx = (
+        await in_worker_session(
+            _save_previews_batch, seller, priced_to_save, effective_discount, normalized_steps, effective_step,
+        )
+        if priced_to_save
+        else {}
+    )
+
     rows = []
-    seen: set[str] = set()
-    for selection in selections:
-        row, minimum, skipped = await in_worker_session(_preview_target, seller, selection, effective_discount, seen)
+    for idx, (row, _minimum, skipped) in enumerate(targets):
         if skipped is not None:
             rows.append({**row, "state": "skipped", "note": skipped})
-            continue
-        try:
-            price = await ebay_api.listing_price(row["listingId"])
-            # Round up to the cent, so rounding never increases the requested discount.
-            offer = (price * (100 - effective_discount) + 99) // 100
-            if offer < minimum:
-                raise OfferConflict("This discount would go below your minimum price. Lower the discount or skip this item.")
-            if offer * 100 > price * 95:
-                raise OfferConflict("This price is too low to offer at least 5% off after rounding.")
-            saved = await in_worker_session(
-                _save_preview, seller, row, effective_discount, minimum, price, offer, normalized_steps, effective_step,
-            )
-            rows.append({**row, **saved, "eligible": row["listingId"] in eligible})
-        except (ValueError, ebay_api.EbayError) as exc:
-            rows.append({**row, "state": "skipped", "note": str(exc)})
+        elif idx in skipped_errors:
+            rows.append({**row, "state": "skipped", "note": skipped_errors[idx]})
+        else:
+            saved, save_err = saved_by_idx[idx]
+            if save_err is not None or saved is None:
+                rows.append({**row, "state": "skipped", "note": save_err or "Could not save offer preview."})
+            else:
+                rows.append({**row, **saved, "eligible": row["listingId"] in eligible})
     return {"offers": rows}
 
 
@@ -256,35 +338,6 @@ def _preview_target(db: Session, seller: str, selection: dict, discount_percent:
     except (ValueError, ebay_api.EbayError) as exc:
         return row, 0, str(exc)
     return row, minimum, None
-
-
-def _save_preview(
-    db: Session,
-    seller: str,
-    row: dict,
-    discount_percent: int,
-    minimum: int,
-    price: int,
-    offer: int,
-    waterfall_steps: list[dict] | None = None,
-    waterfall_step: int | None = None,
-) -> dict:
-    conv = db.get(Conversation, row["conversationId"])
-    if conv is None:
-        raise OfferConflict("This item sold or its eBay listing changed. Refresh your listings before making offers.")
-    rule = _offer_rule(db, seller, conv, row["listingId"], discount_percent, minimum)
-    if waterfall_steps is not None:
-        rule.waterfall_steps = waterfall_steps
-    if rule not in db:
-        db.add(rule)
-    db.flush()
-    attempt = EbayOfferAttempt(rule_id=rule.id, current_price_cents=price, offer_price_cents=offer,
-                               discount_percent=discount_percent, waterfall_step=waterfall_step,
-                               minimum_price_cents=minimum,
-                               state="preview", expires_at=now() + PREVIEW_TTL)
-    db.add(attempt)
-    db.commit()
-    return attempt_out(attempt, rule, row["title"])
 
 
 def _get_preview(db: Session, attempt_id: str) -> tuple[EbayOfferAttempt, EbayOfferRule]:

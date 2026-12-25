@@ -146,7 +146,7 @@ async def finances(client: EbayClient, start: date, end: date, offset: int) -> d
         "limit": 10, "offset": offset, "filter": f"creationdate:[{first}..{last}]",
     })
     orders = body.get("orders", [])
-    reports = [await order_financials(client, order["orderId"]) for order in orders]
+    reports = list(await asyncio.gather(*(order_financials(client, order["orderId"]) for order in orders))) if orders else []
     # eBay has answered: match its orders to inventory costs with a short session of their own.
     return await in_worker_session(_finance_page, body, orders, reports, offset)
 
