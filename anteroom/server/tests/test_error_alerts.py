@@ -926,4 +926,127 @@ def test_client_disconnect_records_499_without_unhandled_error():
         assert access.call_args.args[1:4] == ("POST", "/api/drafts/{draft_id}/photos", 500)
 
 
+def test_alert_handler_web_role_skips_prune_uses_slower_idle_poll_and_still_fails_over(email_store):
+    import threading
+    from unittest.mock import MagicMock
+
+    pruned = threading.Event()
+    original_prune = email_store.prune_occurrences
+
+    def tracked_prune(now):
+        original_prune(now)
+        pruned.set()
+
+    email_store.prune_occurrences = MagicMock(side_effect=tracked_prune)
+
+    # Seed a due error as if worker crashed before delivering it, and verify worker still prunes occurrences.
+    seed_handler = AlertHandler(
+        lambda *_: None, store=email_store, daily_limit=0, process_role="worker", idle_interval=0.05,
+    )
+    try:
+        assert seed_handler._prune_occurrences is True
+        assert pruned.wait(3)
+        seed_handler.delivery.add(build_report(record_with_exception(message="worker crashed")))
+    finally:
+        seed_handler.close()
+
+    assert email_store.prune_occurrences.call_count >= 1
+    email_store.prune_occurrences.reset_mock()
+
+    delivered = threading.Event()
+    messages = []
+
+    def send(subject, body):
+        messages.append((subject, body))
+        delivered.set()
+
+    web_default = AlertHandler(send, store=email_store, daily_limit=10, process_role="web")
+    try:
+        assert web_default._idle_interval == AlertHandler.WEB_IDLE_TICK_INTERVAL
+        assert web_default._prune_occurrences is False
+    finally:
+        web_default.close()
+
+    # With a short idle interval for the test, web still fails over to deliver the due error without pruning.
+    web_failover = AlertHandler(send, store=email_store, daily_limit=10, process_role="web", idle_interval=0.05)
+    try:
+        assert delivered.wait(3)
+        assert any("worker crashed" in body for _, body in messages)
+        email_store.prune_occurrences.assert_not_called()
+    finally:
+        web_failover.close()
+
+
+def test_error_webhook_signs_exact_body_and_enforces_https_and_sandbox(monkeypatch):
+    import hashlib
+    import hmac
+    import httpx
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(202, json={"ok": True})
+
+    monkeypatch.setattr(error_alerts, "_webhook_transport", lambda: httpx.MockTransport(handler))
+    payload = {
+        "event": "error_email_sent",
+        "delivery_id": "0123456789abcdef0123456789abcdef",
+        "sent_at": 1798220000.0,
+        "groups": [{
+            "fingerprint": "ERROR:abcdef012345",
+            "last_sent": 1798220000.0,
+            "release": "v0.1.1653-13adae23",
+            "count": 2,
+            "regressed_from": None,
+        }],
+    }
+
+    # Unconfigured, non-HTTPS, and sandbox modes are all no-ops.
+    monkeypatch.delenv("ANTEROOM_ERROR_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("ANTEROOM_ERROR_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("ANTEROOM_SANDBOX", raising=False)
+    error_alerts.send_error_webhook(payload)
+    assert captured == []
+
+    monkeypatch.setenv("ANTEROOM_ERROR_WEBHOOK_URL", "http://hooks.example.com/anteroom")
+    error_alerts.send_error_webhook(payload)
+    assert captured == []
+
+    monkeypatch.setenv("ANTEROOM_ERROR_WEBHOOK_URL", "https://hooks.example.com/anteroom")
+    monkeypatch.setenv("ANTEROOM_SANDBOX", "1")
+    error_alerts.send_error_webhook(payload)
+    assert captured == []
+    monkeypatch.delenv("ANTEROOM_SANDBOX", raising=False)
+
+    # Without secret, sends unsigned HTTPS POST.
+    error_alerts.send_error_webhook(payload)
+    assert len(captured) == 1
+    assert "x-anteroom-signature-256" not in captured[0].headers
+    assert json.loads(captured[0].content.decode("utf-8")) == payload
+
+    # With secret, signs exact UTF-8 wire bytes with HMAC-SHA256.
+    webhook_secret = "whsec_test_signing_secret"
+    monkeypatch.setenv("ANTEROOM_ERROR_WEBHOOK_SECRET", webhook_secret)
+    error_alerts.send_error_webhook(payload)
+    assert len(captured) == 2
+    req = captured[1]
+    expected_sig = "sha256=" + hmac.new(
+        webhook_secret.encode("utf-8"), req.content, hashlib.sha256
+    ).hexdigest()
+    assert req.headers["x-anteroom-signature-256"] == expected_sig
+    assert req.headers["content-type"] == "application/json"
+
+    # Redirects are refused, not followed.
+    monkeypatch.setattr(
+        error_alerts,
+        "_webhook_transport",
+        lambda: httpx.MockTransport(lambda _req: httpx.Response(302, headers={"location": "https://evil.example/"})),
+    )
+    with pytest.raises(RuntimeError, match="HTTP 302"):
+        error_alerts.send_error_webhook(payload)
+
+
+
+
 

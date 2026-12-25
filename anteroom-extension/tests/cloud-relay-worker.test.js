@@ -197,10 +197,10 @@ test('relayed listing photos come from the scoped job photo route and fail befor
   });
   await s.bridge.wake();
   await waitFor(() => replies.length === 1);
-  assert.deepEqual(verifyPhotos, [{ id: '0f1e', mime_type: 'image/jpeg', base64: 'AQID' }]);
+  assert.deepEqual(verifyPhotos, [{ id: '0f1e', mime_type: 'image/jpeg', bytes: new Uint8Array([1, 2, 3]) }]);
   assert.equal(run.received.payload.approval, undefined);
   assert.deepEqual(replies[0].payload, { ok: true, state: 'draft' });
-  assert.equal(replies[0].timing.photo_bytes, 4);
+  assert.equal(replies[0].timing.photo_bytes, 3);
   await s.bridge.handle({ type: 'cloud.connection', action: 'disconnect', accountId: ALICE }, s.sender);
 });
 

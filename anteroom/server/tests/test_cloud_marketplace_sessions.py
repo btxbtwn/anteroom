@@ -820,7 +820,7 @@ def test_cancel_before_slot_prevents_runner_start(monkeypatch):
         return {}
 
     monkeypatch.setattr(cloud_marketplace, "in_worker_session", session)
-    monkeypatch.setattr(cloud_marketplace, "_loop_semaphore", lambda: sem)
+    monkeypatch.setattr(cloud_marketplace, "_runner_slots", lambda: sem)
 
     async def run():
         task = asyncio.create_task(cloud_marketplace.execute_local(
@@ -931,7 +931,7 @@ def test_upload_check_gives_up_on_a_busy_runner_before_the_web_side_does(monkeyp
 
     monkeypatch.setattr(cloud_marketplace, "_run_subprocess", run_subprocess)
     busy = asyncio.Semaphore(0)  # every runner slot is taken
-    monkeypatch.setattr(cloud_marketplace, "_loop_semaphore", lambda: busy)
+    monkeypatch.setattr(cloud_marketplace, "_runner_slots", lambda: busy)
 
     async def run():
         with pytest.raises(cloud_marketplace.CloudExecutionUnavailable):

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from anteroom.services import listing_persistence
@@ -1507,3 +1507,146 @@ def test_the_assistant_cannot_propose_a_sku_the_seller_did_not_type(db):
     assert made_up["ready"] is False and made_up["actions"] == []
     typed = automations.proposal_from_block(db, block, question="Set the SKU to ZZ9", now=NOW)
     assert typed["actions"][0]["fields"] == {"sku": "ZZ9"}
+
+
+def _seed_update_approvals(db, count: int) -> tuple[str, list[str]]:
+    """Seed ``count`` pending update approvals (each with 2 marketplaces and distinct parent vs sent revisions)."""
+    from anteroom.models.automation import Automation
+
+    task = automations.create_automation(db, {
+        "timezone": "UTC",
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "step"}],
+        "marketplaces": ["ebay", "poshmark"],
+        "activate": True,
+    }, now=NOW)
+    auto_row = db.get(Automation, task["id"])
+    assert auto_row is not None
+    run = automations.open_manual_run(db, auto_row, dry_run=False, now=NOW)
+    run_items = []
+    approval_ids: list[str] = []
+    for i in range(count):
+        conv = Conversation(title=f"Batch item {i}", status="active")
+        db.add(conv)
+        db.flush()
+        rev1 = listing_persistence.save_revision(db, conv.id, {
+            "title": f"Batch item {i}", "price": 100.0, "department": "Men",
+            "category_path": "T-Shirts", "brand": "Nike", "description": f"Sent ebay {i}",
+        }, "user_form", commit=False)
+        rev2 = listing_persistence.save_revision(db, conv.id, {
+            "title": f"Batch item {i}", "price": 100.0, "department": "Men",
+            "category_path": "T-Shirts", "brand": "Nike", "description": f"Unsent intermediate {i}",
+        }, "user_form", rev1.id, commit=False)
+        for mp in ("ebay", "poshmark"):
+            db.add(MarketplaceListing(
+                conversation_id=conv.id, marketplace=mp, state="published",
+                listing_id=f"{mp}-{conv.id}", listing_url=_listing_url(mp, conv.id),
+                revision_id=rev1.id if mp == "ebay" else None,
+                created_at=NOW.replace(tzinfo=None) - timedelta(days=70),
+            ))
+        rev3 = listing_persistence.save_revision(db, conv.id, {
+            "title": f"Batch item {i}", "price": 90.0, "department": "Men",
+            "category_path": "T-Shirts", "brand": "Nike", "description": f"Final {i}",
+        }, "automation", rev2.id, commit=False)
+        db.commit()
+        app = automations.enqueue_approval(
+            db, auto_row, run.id,
+            {"conversation_id": conv.id, "title": f"Batch item {i}"},
+            rev3.id, ["ebay", "poshmark"], action="update",
+        )
+        approval_ids.append(app.id)
+        run_items.append({
+            "conversation_id": conv.id,
+            "state": "waiting for approval",
+            "remote": [{"type": "approval", "approval_id": app.id, "state": "waiting for approval"}],
+        })
+    run.summary = {"items": run_items, "job_ids": []}
+    db.commit()
+    return run.id, approval_ids
+
+
+def _count_sql(db, fn):
+    queries: list[str] = []
+    engine = db.get_bind()
+
+    def _before(_conn, _cursor, statement, _parameters, _context, _executemany):
+        queries.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _before)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", _before)
+    return result, len(queries)
+
+
+def test_list_pending_approvals_and_bulk_dismiss_use_constant_query_count(db):
+    _run1_id, ids_small = _seed_update_approvals(db, 1)
+    listed_small, list_queries_small = _count_sql(db, lambda: automations.list_pending_approvals(db))
+    assert len(listed_small) == 1
+    _dismissed_small, dismiss_queries_small = _count_sql(
+        db, lambda: automations.bulk_dismiss_approvals(db, ids_small),
+    )
+
+    _run20_id, ids_large = _seed_update_approvals(db, 20)
+    listed_large, list_queries_large = _count_sql(db, lambda: automations.list_pending_approvals(db))
+    assert len(listed_large) == 20
+    # Batched views must match per-row _approval_view output identically.
+    rows_large = (
+        db.query(AutomationApproval)
+        .filter(AutomationApproval.status == "pending")
+        .order_by(AutomationApproval.created_at.asc())
+        .all()
+    )
+    expected_views = [automations._approval_view(row, db=db) for row in rows_large]
+    assert listed_large == expected_views
+
+    reversed_ids = list(reversed(ids_large))
+    dismissed_large, dismiss_queries_large = _count_sql(
+        db, lambda: automations.bulk_dismiss_approvals(db, reversed_ids),
+    )
+    assert [row["id"] for row in dismissed_large] == reversed_ids
+    assert all(row["status"] == "dismissed" and row["state"] == "dismissed" for row in dismissed_large)
+
+    assert list_queries_large == list_queries_small
+    assert dismiss_queries_large == dismiss_queries_small
+    assert list_queries_large <= 5
+    assert dismiss_queries_large <= 10
+
+
+def test_bulk_dismiss_updates_shared_run_summaries_even_when_run_id_differs_and_preserves_order(db):
+    from anteroom.models.automation import Automation
+
+    run1_id, ids = _seed_update_approvals(db, 3)
+    run1 = db.get(AutomationRun, run1_id)
+    assert run1 is not None
+    auto_row = db.get(Automation, run1.automation_id)
+    assert auto_row is not None
+    # A second run for the same automation referencing the same pending approval IDs
+    # (approval.run_id points to run1, NOT run2).
+    run2 = automations.open_manual_run(db, auto_row, dry_run=False, now=NOW + timedelta(hours=1))
+    run2.summary = {
+        "items": [
+            {
+                "conversation_id": item["conversation_id"],
+                "state": "waiting for approval",
+                "remote": [{"type": "approval", "approval_id": item["remote"][0]["approval_id"], "state": "waiting for approval"}],
+            }
+            for item in run1.summary["items"]
+        ],
+        "job_ids": [],
+    }
+    db.commit()
+
+    ordered = [ids[2], ids[0], ids[1], ids[0]]
+    results = automations.bulk_dismiss_approvals(db, ordered)
+    assert [row["id"] for row in results] == [ids[2], ids[0], ids[1]]
+    assert all(row["changes"] is not None for row in results)
+
+    for rid in (run1_id, run2.id):
+        refreshed_run = db.get(AutomationRun, rid)
+        assert refreshed_run is not None
+        assert len(refreshed_run.summary["items"]) == 3
+        for item in refreshed_run.summary["items"]:
+            assert item["state"] == "dismissed"
+            assert all(remote["state"] == "dismissed" for remote in item["remote"])

@@ -121,9 +121,7 @@ async function nativePhoto(jobId, photo, deadline = Date.now() + 30000) {
   if (!response.ok) throw marketplaceError('Could not load a listing photo.', { code: 'network' });
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length > 20 * 1024 * 1024) throw marketplaceMissing('', [{ field: 'photos', needs: 'photos under 20 MB each' }]);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return { base64: btoa(binary), name: `${photo.id}.${photo.mime_type === 'image/png' ? 'png' : 'jpg'}`, mime_type: photo.mime_type || 'image/jpeg' };
+  return { bytes, name: `${photo.id}.${photo.mime_type === 'image/png' ? 'png' : 'jpg'}`, mime_type: photo.mime_type || 'image/jpeg' };
 }
 
 function nativeRefusal(error) {

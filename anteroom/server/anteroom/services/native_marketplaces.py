@@ -42,7 +42,7 @@ from anteroom.repositories.marketplace_listings import ActiveListingConflictErro
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
 from anteroom.services import browser_bridge, direct_preflight, etsy_listings, listing_readiness, marketplace_media
 from anteroom.services.api_job_lock import (
-    claim_api_job, job_cancel_requested, job_is_live, release_api_job, request_job_cancel, start_gate,
+    claim_api_job, job_cancel_requested, job_is_live, live_job_ids, release_api_job, request_job_cancel, start_gate,
 )
 from anteroom.services.chrome_listing import poshmark_fractional_price_error
 from anteroom.services.ebay_listing_promotion import PromotionMode
@@ -235,8 +235,10 @@ def _busy_message(job, marketplace: str) -> str:
 
 def running_marketplace(db: Session, conv_id: str) -> str | None:
     """The marketplace a direct action is running on for this item, if any."""
-    for marketplace, record in MarketplaceListingRepo(db).for_conversation(conv_id).items():
-        if _running(db, record):
+    records = MarketplaceListingRepo(db).for_conversation(conv_id)
+    running = live_job_ids(db, (record["job_id"] for record in records.values() if record.get("job_id")))
+    for marketplace, record in records.items():
+        if record.get("job_id") in running:
             return NAMES.get(marketplace, marketplace)
     return None
 
@@ -253,8 +255,9 @@ def status(conv_id: str, db: Session, *, conv=None, records: dict | None = None)
     if records is None:
         records = MarketplaceListingRepo(db).for_conversation(conv_id)
     repo = JobRepo(db)
+    running = live_job_ids(db, (record["job_id"] for record in records.values() if record.get("job_id")))
     for marketplace, record in records.items():
-        record["running"] = _running(db, record)
+        record["running"] = bool(record.get("job_id")) and record["job_id"] in running
         if record.get("state") in UNSETTLED_STATES and not record["running"]:
             from anteroom.services import cloud_sessions
             from anteroom.services.extension_connection import current_extension

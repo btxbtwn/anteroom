@@ -117,7 +117,7 @@ def editable_listing(raw):
     return raw
 
 
-def validate_media(db, conversation_id, listing):
+def validate_media(db, conversation_id, listing, *, photos=None):
     """Media selectors name saved assets on this item, never another row's IDs."""
     from sqlalchemy import select
     from anteroom.models.conversation import Photo
@@ -127,15 +127,26 @@ def validate_media(db, conversation_id, listing):
     if picks is not None:
         if not isinstance(picks, dict) or any(market not in PHOTO_LIMITS for market in picks):
             raise HTTPException(422, 'Choose photos for a supported marketplace')
-        for market, identifiers in picks.items():
+        for identifiers in picks.values():
             if (not isinstance(identifiers, list) or len(identifiers) > 100
                     or any(not isinstance(value, str) for value in identifiers)
                     or len(set(identifiers)) != len(identifiers)):
                 raise HTTPException(422, 'Choose each photo once, in the order to send it')
-            valid = set(db.scalars(select(Photo.id).where(Photo.conversation_id == conversation_id,
-                Photo.id.in_(identifiers), (Photo.marketplace.is_(None) | (Photo.marketplace == market)))))
-            if valid != set(identifiers):
-                raise HTTPException(422, 'Choose photos from this listing and marketplace form')
+        all_ids = {identifier for identifiers in picks.values() for identifier in identifiers}
+        if all_ids:
+            if photos is not None:
+                photo_markets = {photo.id: photo.marketplace for photo in photos}
+            else:
+                photo_markets = dict(db.execute(select(Photo.id, Photo.marketplace).where(
+                    Photo.conversation_id == conversation_id, Photo.id.in_(all_ids),
+                )).all())
+            for market, identifiers in picks.items():
+                if any(
+                    identifier not in photo_markets
+                    or photo_markets[identifier] not in (None, market)
+                    for identifier in identifiers
+                ):
+                    raise HTTPException(422, 'Choose photos from this listing and marketplace form')
     for market in MARKETS:
         values = listing.get(f'{market}_specifics')
         if values is not None and not isinstance(values, dict):

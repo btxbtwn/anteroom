@@ -156,7 +156,7 @@ def test_local_check_driver_uses_selected_groups(
     assert result.returncode == 0, result.stdout + result.stderr
     invoked = "\n".join(json.loads(line)[1] for line in commands.read_text().splitlines())
     assert ("npm run build" in invoked) == frontend
-    assert ("-m pytest -q -n auto" in invoked) == backend
+    assert ("-m pytest -q -n " in invoked) == backend
     assert ("source-contract-tests.py" in invoked) == (source_contracts and not backend)
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
@@ -1337,6 +1337,7 @@ def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
 def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
     hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
     run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
+    assert "export ANTEROOM_HOSTED_PREBUILD=1" in run_step
     assert "--project=desktop" in run_step and "--project=phone" in run_step
     assert "ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195" in run_step
     assert "ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197" in run_step
