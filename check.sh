@@ -47,7 +47,7 @@ BIN="$(dirname "$PY")"
 
 FAILED=()
 SKIPPED=()
-BG_LOGS="$(mktemp -d)"
+BG_LOGS="$(mktemp -d)" || exit 1
 trap 'rm -rf "$BG_LOGS"' EXIT
 BG_NAMES=()
 BG_PIDS=()
@@ -189,16 +189,10 @@ if component backend; then
   # own packages (CI's "Install cloud runner dependencies" step).
   run "Anteroom cloud runner dependencies" bash -c "
     cd anteroom/server/anteroom/cloud_runner || exit 1
-    stamp=node_modules/.anteroom-lock.sha256
-    lock_hash=\$(shasum -a 256 package-lock.json | awk '{print \$1}')
-    if [[ -f \"\$stamp\" ]] && [[ \"\$(cat \"\$stamp\")\" == \"\$lock_hash\" ]] && node -e \"require('impit')\" >/dev/null 2>&1; then
-      exit 0
-    fi
     # npm ls accepts a missing optional native binding.
     if ! npm ls --all >/dev/null 2>&1 || ! node -e \"require('impit')\" >/dev/null 2>&1; then
       npm ci --include=optional --no-audit --no-fund && node -e \"require('impit')\"
     fi
-    printf '%s\n' \"\$lock_hash\" > \"\$stamp\"
   "
   run_bg "Anteroom cloud runner" bash -c "
     if [[ -x anteroom/node_modules/.bin/oxlint ]]; then
