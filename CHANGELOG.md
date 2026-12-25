@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1651 — 2026-12-25
+
+- Validate the `Origin` header on `/api/mcp` requests on both hosted Anteroom and the Mac app, rejecting disallowed browser origins with `403 Forbidden` while continuing to allow non-browser MCP clients.
+
 ## 0.1.1650 — 2026-12-25
 
 - Sped up inventory loading, Home/Needs Attention, and sales sync by batching unchanged order-sync reads with zero no-op writes, removing duplicate whole-shop reads and SAVEPOINT round trips, reading compact stored listing fields in desktop facets and price-drift checks, and adding composite indexes for sale sync, cover photos, duplicate photo checks, and latest-job lookups.

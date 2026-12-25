@@ -1,1 +1,0 @@
-- Validate the `Origin` header on `/api/mcp` requests on both hosted Anteroom and the Mac app, rejecting disallowed browser origins with `403 Forbidden` while continuing to allow non-browser MCP clients.
