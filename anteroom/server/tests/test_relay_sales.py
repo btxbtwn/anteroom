@@ -514,5 +514,182 @@ class AutodelistOptionTest(unittest.TestCase):
         self.assertIn("Connect Chrome first.", notes[created[0]])
 
 
+class BatchFindListingIdsTest(unittest.TestCase):
+    def _count_queries(self, engine, fn):
+        from sqlalchemy import event
+
+        queries: list[str] = []
+
+        def listener(_conn, _cursor, statement, _parameters, _context, _executemany):
+            queries.append(statement)
+
+        event.listen(engine, "before_cursor_execute", listener)
+        try:
+            result = fn()
+        finally:
+            event.remove(engine, "before_cursor_execute", listener)
+        return result, queries
+
+    def test_reconcile_unmatched_query_count_is_constant_for_5_vs_25_sales(self):
+        counts = {}
+        for n in (5, 25):
+            engine = _engine()
+            Session = sessionmaker(bind=engine)
+            with Session() as db:
+                for i in range(n):
+                    db.add(MarketplaceSale(
+                        marketplace="ebay",
+                        order_id=f"ord-{i}",
+                        line_id=f"line-{i}",
+                        listing_id=f"100000000{i:03d}",
+                        state="new",
+                    ))
+                db.commit()
+                linked, queries = self._count_queries(
+                    engine, lambda: relay_sales.reconcile_unmatched(db, marketplace="ebay")
+                )
+                self.assertEqual(linked, 0)
+                counts[n] = len(queries)
+        self.assertEqual(counts[5], counts[25])
+        self.assertLessEqual(counts[25], 6)
+
+    def test_find_listing_ids_multi_marketplace_and_connection_filtering(self):
+        from anteroom.models.marketplace_connection import MarketplaceListingHistory
+        from anteroom.models.marketplace_listing import MarketplaceListing
+
+        engine = _engine()
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            conv_ebay_a = ConversationRepo(db).create(title="eBay A")
+            conv_ebay_b = ConversationRepo(db).create(title="eBay B")
+            conv_hist = ConversationRepo(db).create(title="Etsy Hist")
+            conv_notes = _listing(db, "Depop Notes", {"depop": "https://www.depop.com/products/seller-tee-99/"})
+
+            db.add_all([
+                MarketplaceListing(
+                    conversation_id=conv_ebay_a.id, marketplace="ebay", listing_id="1111111111", connection_id="conn-a"
+                ),
+                MarketplaceListing(
+                    conversation_id=conv_ebay_b.id, marketplace="ebay", listing_id="1111111111", connection_id="conn-b"
+                ),
+                MarketplaceListingHistory(
+                    conversation_id=conv_hist.id, marketplace="etsy", listing_id="222222", connection_id="conn-e"
+                ),
+            ])
+            db.commit()
+
+            keys = [
+                ("ebay", "1111111111", "conn-a"),
+                ("ebay", "1111111111", "conn-b"),
+                ("ebay", "1111111111", None),  # ambiguous across conn-a and conn-b
+                ("etsy", "222222", "conn-e"),
+                ("etsy", "222222", "conn-other"),
+                # Conversation.notes is NOT filtered by connection_id
+                ("depop", "seller-tee-99", "conn-any"),
+                ("ebay", None, None),
+            ]
+            with self.assertLogs("anteroom.relay_sales", level="WARNING") as logs:
+                resolved = relay_sales.find_listing_ids(db, keys)
+
+            self.assertEqual(resolved[("ebay", "1111111111", "conn-a")], conv_ebay_a.id)
+            self.assertEqual(resolved[("ebay", "1111111111", "conn-b")], conv_ebay_b.id)
+            self.assertIsNone(resolved[("ebay", "1111111111", None)])
+            self.assertTrue(any("ambiguous listing ownership" in msg for msg in logs.output))
+            self.assertEqual(resolved[("etsy", "222222", "conn-e")], conv_hist.id)
+            self.assertIsNone(resolved[("etsy", "222222", "conn-other")])
+            self.assertEqual(resolved[("depop", "seller-tee-99", "conn-any")], conv_notes.id)
+            self.assertIsNone(resolved[("ebay", None, None)])
+
+    def test_find_listing_ids_poshmark_case_insensitivity(self):
+        from anteroom.models.marketplace_listing import MarketplaceListing
+
+        engine = _engine()
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            conv_direct = ConversationRepo(db).create(title="Posh Direct")
+            conv_notes = _listing(
+                db, "Posh Notes", {"poshmark": "https://poshmark.com/listing/Tee-66f0aabbccddeeff00112233"}
+            )
+            db.add(MarketplaceListing(
+                conversation_id=conv_direct.id,
+                marketplace="poshmark",
+                listing_id="55aabbccddeeff0011223344",
+            ))
+            db.commit()
+
+            resolved = relay_sales.find_listing_ids(db, [
+                ("poshmark", "55AABBCCDDEEFF0011223344", None),
+                ("poshmark", "66F0AABBCCDDEEFF00112233", None),
+            ])
+            self.assertEqual(resolved[("poshmark", "55AABBCCDDEEFF0011223344", None)], conv_direct.id)
+            self.assertEqual(resolved[("poshmark", "66F0AABBCCDDEEFF00112233", None)], conv_notes.id)
+
+    def test_find_listing_ids_ignores_orphaned_marketplace_rows(self):
+        from sqlalchemy import text
+        from anteroom.models.marketplace_connection import MarketplaceListingHistory
+        from anteroom.models.marketplace_listing import MarketplaceListing
+
+        engine = _engine()
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            db.execute(text("PRAGMA foreign_keys=OFF"))
+            db.add(MarketplaceListing(
+                conversation_id="missing-conv-1", marketplace="ebay", listing_id="9999999991"
+            ))
+            db.add(MarketplaceListingHistory(
+                conversation_id="missing-conv-2", marketplace="ebay", listing_id="9999999992"
+            ))
+            db.commit()
+
+            resolved = relay_sales.find_listing_ids(db, [
+                ("ebay", "9999999991", None),
+                ("ebay", "9999999992", None),
+            ])
+            self.assertIsNone(resolved[("ebay", "9999999991", None)])
+            self.assertIsNone(resolved[("ebay", "9999999992", None)])
+
+    def test_reconcile_unmatched_ambiguity_leaves_unmatched_even_with_conversation_id(self):
+        from anteroom.models.marketplace_listing import MarketplaceListing
+
+        engine = _engine()
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            conv_a = ConversationRepo(db).create(title="Dup A")
+            conv_b = ConversationRepo(db).create(title="Dup B")
+            db.add_all([
+                MarketplaceListing(conversation_id=conv_a.id, marketplace="ebay", listing_id="7777777777"),
+                MarketplaceListing(conversation_id=conv_b.id, marketplace="ebay", listing_id="7777777777"),
+                MarketplaceSale(
+                    marketplace="ebay", order_id="ord-dup", line_id="line-dup", listing_id="7777777777", state="new"
+                ),
+            ])
+            db.commit()
+
+            with self.assertLogs("anteroom.relay_sales", level="WARNING") as logs:
+                linked = relay_sales.reconcile_unmatched(db, conversation_id=conv_a.id, marketplace="ebay")
+            self.assertEqual(linked, 0)
+            self.assertTrue(any("ambiguous listing ownership" in msg for msg in logs.output))
+            sale = db.query(MarketplaceSale).filter_by(order_id="ord-dup").one()
+            self.assertIsNone(sale.conversation_id)
+
+    def test_find_listing_ids_chunks_large_batches(self):
+        from anteroom.models.marketplace_listing import MarketplaceListing
+
+        engine = _engine()
+        Session = sessionmaker(bind=engine)
+        with Session() as db:
+            expected = {}
+            for i in range(7):
+                conv = ConversationRepo(db).create(title=f"Item {i}")
+                lid = f"300000000{i:02d}"
+                db.add(MarketplaceListing(conversation_id=conv.id, marketplace="ebay", listing_id=lid))
+                expected[("ebay", lid, None)] = conv.id
+            db.commit()
+
+            with mock.patch.object(relay_sales, "_FIND_BATCH_CHUNK_SIZE", 3):
+                resolved = relay_sales.find_listing_ids(db, list(expected.keys()))
+            self.assertEqual(resolved, expected)
+
+
 if __name__ == "__main__":
     unittest.main()
