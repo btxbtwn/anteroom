@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1674 — 2026-12-25
+
+- Faster batch draft generation over MCP by preloading readiness checks and photo roles in constant queries instead of per-item lookups.
+
 ## 0.1.1673 — 2026-12-25
 
 - Speed up local and automated code-quality verification checks.
