@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
+import threading
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from sqlalchemy import event, func, select, text
 from sqlalchemy.orm import Session
 
 from anteroom.routes.api_contract import (
@@ -64,8 +67,75 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
     return _conv_response(conv)
 
 
+_DESKTOP_INVENTORY_LOCK = threading.Lock()
+_DESKTOP_DB_COMMIT_EPOCH = 0
+_DESKTOP_INVENTORY_CACHE: tuple[tuple, str, bytes] | None = None
+_SUMMARY_LIST_ADAPTER = TypeAdapter(list[ConversationSummary])
+
+
+@event.listens_for(Session, "after_commit")
+def _bump_desktop_commit_epoch(_session: Session) -> None:
+    global _DESKTOP_DB_COMMIT_EPOCH
+    with _DESKTOP_INVENTORY_LOCK:
+        _DESKTOP_DB_COMMIT_EPOCH += 1
+
+
+def _desktop_inventory_key(db: Session) -> tuple | None:
+    """Cheap invalidation key for desktop SQLite inventory polls, or None when uncacheable."""
+    if db.new or db.dirty or db.deleted:
+        return None
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "sqlite":
+        return None
+    try:
+        data_version = db.execute(text("PRAGMA data_version")).scalar()
+    except Exception:
+        return None
+    from anteroom.config import user_data_root
+    from anteroom.version import app_version
+
+    settings_path = user_data_root() / "user_settings.json"
+    try:
+        st = os.stat(settings_path)
+        settings_sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        settings_sig = None
+    with _DESKTOP_INVENTORY_LOCK:
+        epoch = _DESKTOP_DB_COMMIT_EPOCH
+    return (app_version(), id(bind), str(bind.url), epoch, data_version, settings_sig)
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    target = etag.strip()
+    if target.startswith("W/"):
+        target = target[2:].strip()
+    for candidate in if_none_match.split(","):
+        tag = candidate.strip()
+        if tag == "*":
+            return True
+        if tag.startswith("W/"):
+            tag = tag[2:].strip()
+        if tag == target:
+            return True
+    return False
+
+
 @router.get("", response_model=list[ConversationSummary])
-def list_conversations(db: Session = Depends(get_db)):
+def list_conversations(db: Session = Depends(get_db), request: Request = None):  # type: ignore[assignment]
+    global _DESKTOP_INVENTORY_CACHE
+    cache_key = _desktop_inventory_key(db) if request is not None else None
+    if cache_key is not None:
+        with _DESKTOP_INVENTORY_LOCK:
+            cached = _DESKTOP_INVENTORY_CACHE
+        if cached is not None and cached[0] == cache_key:
+            _key, etag, payload = cached
+            headers = {"ETag": etag, "Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+            if _etag_matches(request.headers.get("if-none-match"), etag):
+                return Response(status_code=304, headers=headers)
+            return Response(content=payload, media_type="application/json", headers=headers)
+
     from dataclasses import replace
 
     from anteroom.models.marketplace_listing import LIVE_STATES
@@ -128,7 +198,7 @@ def list_conversations(db: Session = Depends(get_db)):
     drift = DriftReader(db, live_conv_ids=live_conv_ids, base_prices=base_prices)
     floor_hits = PriceFloorReader(db, conv_ids=floor_conv_ids)
     bundle_info = bundles.bundle_summaries(db, {c.id for c in conversations})
-    return [
+    result = [
         _conv_response(c, {
             **_extras(
                 _cover_photo_url(covers.get(c.id)), facets.get(c.id), revisions.get(c.id), c.id in unsent,
@@ -142,6 +212,18 @@ def list_conversations(db: Session = Depends(get_db)):
         }, parsed_notes=parsed_notes.get(c.id))
         for c in conversations
     ]
+    if request is None:
+        return result
+    payload = _SUMMARY_LIST_ADAPTER.dump_json(_SUMMARY_LIST_ADAPTER.validate_python(result))
+    etag = f'"{hashlib.sha256(payload).hexdigest()[:24]}"'
+    after_key = _desktop_inventory_key(db)
+    if after_key is not None:
+        with _DESKTOP_INVENTORY_LOCK:
+            _DESKTOP_INVENTORY_CACHE = (after_key, etag, payload)
+    headers = {"ETag": etag, "Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=payload, media_type="application/json", headers=headers)
 
 
 @router.get("/{conv_id}", response_model=Conversation, responses=NOT_FOUND)
