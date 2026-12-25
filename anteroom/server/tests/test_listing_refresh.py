@@ -453,3 +453,137 @@ async def test_rewrite_credit_limit_preserves_paid_comps_on_retry(db, monkeypatc
     assert db.query(MarketplaceRefresh).one().status == "staged"
     assert refresh_research.sold_prices.await_count == 1
     assert refresh_research.rewrite.await_count == 1
+
+
+def _count_discover_queries(migrated_engine, n: int, mode: str) -> int:
+    from sqlalchemy import event
+    from anteroom.models.automation import RelistScheduleCadence
+
+    sessions = sessionmaker(bind=migrated_engine)
+    with sessions() as db:
+        db.add(MarketplaceRelistRule(
+            marketplace="poshmark", enabled=True, refresh_enabled=True,
+            daily_cap=50, max_regenerations_per_day=50,
+            price_floor=20, price_adjust_mode="amount", price_adjust_value=2,
+        ))
+        db.add(RelistScheduleCadence(preparation_daily_cap=10))
+        for i in range(n):
+            item = new_id()
+            db.add(Conversation(id=item, status="listed", title=f"Coat {i}"))
+            db.flush()
+            db.add(Photo(
+                conversation_id=item, stored_filename=f"coat_{i}.jpg",
+                original_filename=f"coat_{i}.jpg", mime_type="image/jpeg",
+                size_bytes=100, display_order=0,
+            ))
+            base_doc = {
+                "title": f"Coat {i}", "description": "Charcoal coat", "price": 20,
+                "sku": f"AB-{i}", "quantity": 1, "brand": "Example",
+                "seller_fields": ["sku", "brand"],
+            }
+            rev = listing_persistence.save_revision(db, item, base_doc, "manual").id
+            live_rev = rev
+            published_rev = None
+            if mode == "manual_diff":
+                pub = listing_persistence.save_revision(
+                    db, item, {**base_doc, "title": f"Coat {i} refreshed"},
+                    "auto_relist_refresh", parent_revision_id=rev,
+                ).id
+                rev2 = listing_persistence.save_revision(
+                    db, item, {**base_doc, "title": f"Coat {i} seller edit"},
+                    "auto_relist", parent_revision_id=pub,
+                ).id
+                published_rev = pub
+                rev = rev2
+            old = f"a{i:023d}"
+            db.add(MarketplaceListing(
+                conversation_id=item, marketplace="poshmark", state="published",
+                revision_id=live_rev, listed_at=NOW - timedelta(days=40),
+                listed_price=20, listing_id=old,
+                listing_url="https://poshmark.com/listing/" + old,
+            ))
+            db.add(MarketplaceRelistLog(
+                conversation_id=item, marketplace="poshmark", status="completed",
+                old_price=22, new_price=20, new_listing_id=old, price_revision_id=live_rev,
+                created_at=NOW - timedelta(days=40),
+            ))
+            parent = ListingRefresh(
+                id=new_id(), conversation_id=item, source_revision_id=rev,
+                input_fingerprint=listing_refresh.fingerprint(db, item, base_doc),
+                status="review_needed" if mode == "review_needed" else "queued",
+                reason="comps_unavailable" if mode == "review_needed" else None,
+                published_revision_id=published_rev,
+                midpoint=30.0 if mode == "ready_staged" else None,
+                price=40.0 if mode == "ready_staged" else None,
+                comps_at=NOW if mode == "ready_staged" else None,
+                copy_json=COPY if mode == "ready_staged" else None,
+                copy_at=NOW if mode == "ready_staged" else None,
+            )
+            db.add(parent)
+            db.flush()
+            db.add(MarketplaceRefresh(
+                conversation_id=item, marketplace="poshmark", listing_id=old,
+                refresh_id=parent.id, source_revision_id=rev,
+                status="review_needed" if mode == "review_needed" else "queued",
+                reason="comps_unavailable" if mode == "review_needed" else None,
+                cycles=0, extra_cycles=0,
+            ))
+        db.commit()
+        db.expire_all()
+        rules = db.query(MarketplaceRelistRule).all()
+        queries: list[str] = []
+
+        def on_exec(conn, cursor, statement, params, context, executemany):
+            queries.append(statement)
+
+        event.listen(migrated_engine, "before_cursor_execute", on_exec)
+        try:
+            listing_refresh.discover(db, rules, NOW)
+        finally:
+            event.remove(migrated_engine, "before_cursor_execute", on_exec)
+
+        rows = db.query(MarketplaceRefresh).all()
+        if mode == "ready_staged":
+            assert len(rows) == n and all(r.status == "staged" for r in rows)
+        elif mode == "manual_diff":
+            assert len(rows) == n and all(r.status == "review_needed" and r.reason == "manual_pending" for r in rows)
+        elif mode == "review_needed":
+            assert len(rows) == n and all(r.status == "review_needed" for r in rows)
+        return len(queries)
+
+
+@pytest.mark.parametrize("mode", ["review_needed", "ready_staged", "manual_diff"])
+def test_discover_staging_query_count_is_constant(tmp_path, migrated_engine, mode):
+    from sqlalchemy import create_engine
+
+    def run_for(n: int) -> int:
+        path = tmp_path / f"{mode}_{n}.db"
+        with migrated_engine.connect() as conn:
+            conn.exec_driver_sql(f"VACUUM INTO '{path}'")
+        engine = create_engine(f"sqlite:///{path}")
+        try:
+            return _count_discover_queries(engine, n, mode)
+        finally:
+            engine.dispose()
+
+    q5 = run_for(5)
+    q25 = run_for(25)
+    assert q25 == q5, f"{mode}: expected O(1) queries (5 items={q5}, 25 items={q25})"
+
+
+def test_discover_shares_listing_refresh_across_rules_in_single_pass(db):
+    from anteroom.models.automation import RelistScheduleCadence
+
+    item_queued = seed(db)
+    seed(db, "mercari", item=item_queued)
+    # Even when preparation_daily_cap=0 (no task admitted during Rule 1),
+    # Rule 2's per-rule preload must see Rule 1's flushed ListingRefresh and share it.
+    db.add(RelistScheduleCadence(preparation_daily_cap=0))
+    db.commit()
+    assert not prepare(db)
+    db.expire_all()
+    parents = db.query(ListingRefresh).filter_by(conversation_id=item_queued).all()
+    rows = db.query(MarketplaceRefresh).filter_by(conversation_id=item_queued).all()
+    assert len(parents) == 1
+    assert {r.marketplace for r in rows} == {"poshmark", "mercari"}
+    assert {r.refresh_id for r in rows} == {parents[0].id}
