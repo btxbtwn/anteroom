@@ -1,1 +1,0 @@
-- Sped up scheduled Auto-Relist cadence passes by reusing eligible candidates computed during schedule sync instead of re-querying each due listing individually.

@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1684 — 2026-12-25
+
+- Sped up scheduled Auto-Relist cadence passes by reusing eligible candidates computed during schedule sync instead of re-querying each due listing individually.
+
 ## 0.1.1683 — 2026-12-25
 
 - Speed up order sync, order recovery, and unmatched sale reconciliation by batching marketplace listing lookups instead of querying per sale line.
