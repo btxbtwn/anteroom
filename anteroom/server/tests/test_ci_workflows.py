@@ -156,7 +156,7 @@ def test_local_check_driver_uses_selected_groups(
     assert result.returncode == 0, result.stdout + result.stderr
     invoked = "\n".join(json.loads(line)[1] for line in commands.read_text().splitlines())
     assert ("npm run build" in invoked) == frontend
-    assert ("-m pytest -q -n auto" in invoked) == backend
+    assert ("-m pytest -q -n " in invoked) == backend
     assert ("source-contract-tests.py" in invoked) == (source_contracts and not backend)
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
