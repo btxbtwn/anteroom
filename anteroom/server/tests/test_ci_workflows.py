@@ -1336,16 +1336,16 @@ def test_ci_uses_tmpfs_postgres_and_cached_uv_locked_installs() -> None:
 
 def test_hosted_browser_ci_runs_desktop_and_phone_on_isolated_ports() -> None:
     hosted = workflow("ci.yml")["jobs"]["studio-browser-hosted"]
-    entries = hosted["strategy"]["matrix"]["include"]
-    projects = {entry["project"]: entry for entry in entries}
-    assert set(projects) == {"desktop", "phone"}
-    assert projects["desktop"]["api_port"] != projects["phone"]["api_port"]
-    assert projects["desktop"]["web_port"] != projects["phone"]["web_port"]
-    run_step = next(step for step in hosted["steps"] if step.get("name") == "Hosted layout (${{ matrix.project }})")
-    assert "--project=${{ matrix.project }}" in run_step["run"]
-    assert run_step["env"]["ANTEROOM_SANDBOX_PREBUILT"] == "1"
-    assert run_step["env"]["ANTEROOM_PORT"] == "${{ matrix.api_port }}"
-    assert run_step["env"]["ANTEROOM_WEB_PORT"] == "${{ matrix.web_port }}"
+    run_step = next(step for step in hosted["steps"] if step.get("name") == "Desktop and phone layouts (hosted)")["run"]
+    assert "export ANTEROOM_HOSTED_PREBUILD=1" in run_step
+    assert "--project=desktop" in run_step and "--project=phone" in run_step
+    assert "ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195" in run_step
+    assert "ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop" in run_step
+    assert "PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone" in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop"' in run_step
+    assert 'VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone"' in run_step
+    assert "wait \"$pid_desktop\"" in run_step and "wait \"$pid_phone\"" in run_step
 
 
 def test_queue_ready_prs_pauses_when_main_ci_is_red_with_fix_main_escape_hatch() -> None:

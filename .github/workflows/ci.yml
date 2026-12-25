@@ -390,31 +390,15 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_ENGINES }}-${{ steps.pw-version.outputs.version }}
+      - name: Install Playwright OS dependencies
+        run: |
+          read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
+          npx playwright install-deps "${browsers[@]}"
       - name: Install Playwright browser binaries
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: |
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install "${browsers[@]}"
-      - name: Install missing Playwright OS dependencies
-        run: |
-          missing=0
-          for engine in $PLAYWRIGHT_ENGINES; do
-            if [ "$engine" = "chromium" ]; then
-              bin=$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome -o -name chrome-headless-shell \) -print -quit)
-            else
-              bin=$(find "$HOME/.cache/ms-playwright" -type f -name MiniBrowser -print -quit)
-            fi
-            if [ -z "$bin" ] || ldd "$bin" 2>/dev/null | grep -q '=> not found'; then
-              missing=1
-              break
-            fi
-          done
-          if [ "$missing" -eq 1 ]; then
-            read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
-            npx playwright install-deps "${browsers[@]}"
-          else
-            echo "All Playwright OS shared libraries already satisfied; skipping install-deps."
-          fi
       - name: Build frontend bundle and verify Bridge in Chromium
         if: matrix.project == 'desktop'
         run: |
@@ -468,20 +452,10 @@ jobs:
           retention-days: 7
 
   studio-browser-hosted:
-    name: Studio browser execution (hosted ${{ matrix.project }})
+    name: Studio browser execution (hosted)
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"hosted"')
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - project: desktop
-            api_port: "4341"
-            web_port: "5195"
-          - project: phone
-            api_port: "4343"
-            web_port: "5197"
     env:
       PLAYWRIGHT_ENGINES: chromium
     defaults:
@@ -522,58 +496,52 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_ENGINES }}-${{ steps.pw-version.outputs.version }}
+      - name: Install Playwright OS dependencies
+        run: |
+          read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
+          npx playwright install-deps "${browsers[@]}"
       - name: Install Playwright browser binaries
         if: steps.pw-cache.outputs.cache-hit != 'true'
         run: |
           read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
           npx playwright install "${browsers[@]}"
-      - name: Install missing Playwright OS dependencies
+      - name: Desktop and phone layouts (hosted)
         run: |
-          missing=0
-          for engine in $PLAYWRIGHT_ENGINES; do
-            if [ "$engine" = "chromium" ]; then
-              bin=$(find "$HOME/.cache/ms-playwright" -type f \( -name chrome -o -name chrome-headless-shell \) -print -quit)
-            else
-              bin=$(find "$HOME/.cache/ms-playwright" -type f -name MiniBrowser -print -quit)
-            fi
-            if [ -z "$bin" ] || ldd "$bin" 2>/dev/null | grep -q '=> not found'; then
-              missing=1
-              break
-            fi
+          export ANTEROOM_HOSTED_PREBUILD=1
+          mkdir -p e2e/results/hosted "$RUNNER_TEMP/hosted-browser-logs"
+          ANTEROOM_PORT=4341 ANTEROOM_WEB_PORT=5195 \
+            PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-desktop \
+            PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/desktop \
+            VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-desktop" \
+            npm run e2e:hosted -- --project=desktop \
+            >"$RUNNER_TEMP/hosted-browser-logs/desktop.log" 2>&1 &
+          pid_desktop=$!
+          ANTEROOM_PORT=4343 ANTEROOM_WEB_PORT=5197 \
+            PLAYWRIGHT_HOSTED_OUTPUT_DIR=e2e/results/hosted-phone \
+            PLAYWRIGHT_HTML_OUTPUT_DIR=e2e/report/phone \
+            VITE_CACHE_DIR="$RUNNER_TEMP/vite-hosted-phone" \
+            npm run e2e:hosted -- --project=phone \
+            >"$RUNNER_TEMP/hosted-browser-logs/phone.log" 2>&1 &
+          pid_phone=$!
+          rc_desktop=0
+          rc_phone=0
+          wait "$pid_desktop" || rc_desktop=$?
+          wait "$pid_phone" || rc_phone=$?
+          for project in desktop phone; do
+            echo "::group::Hosted browser project: $project"
+            cat "$RUNNER_TEMP/hosted-browser-logs/$project.log" || true
+            echo "::endgroup::"
           done
-          if [ "$missing" -eq 1 ]; then
-            read -r -a browsers <<< "$PLAYWRIGHT_ENGINES"
-            npx playwright install-deps "${browsers[@]}"
-          else
-            echo "All Playwright OS shared libraries already satisfied; skipping install-deps."
+          if [ "$rc_desktop" -ne 0 ] || [ "$rc_phone" -ne 0 ]; then
+            echo "Hosted browser project exit codes: desktop=$rc_desktop phone=$rc_phone" >&2
+            exit 1
           fi
-      - name: Build hosted frontend bundle
-        env:
-          ANTEROOM_HOSTED_BUILD: "1"
-          VITE_SUPABASE_URL: http://127.0.0.1:${{ matrix.api_port }}/local
-          VITE_SUPABASE_PUBLISHABLE_KEY: sandbox-public
-          VITE_ANTEROOM_SANDBOX: "1"
-          VITE_CACHE_DIR: ${{ runner.temp }}/vite-hosted-${{ matrix.project }}
-          VITE_OUT_DIR: dist-hosted
-        run: ./node_modules/.bin/vite build
-      - name: Hosted layout (${{ matrix.project }})
-        env:
-          ANTEROOM_SANDBOX_PREBUILT: "1"
-          VITE_OUT_DIR: dist-hosted
-          ANTEROOM_PORT: ${{ matrix.api_port }}
-          ANTEROOM_WEB_PORT: ${{ matrix.web_port }}
-          PLAYWRIGHT_HOSTED_OUTPUT_DIR: e2e/results/hosted-${{ matrix.project }}
-          PLAYWRIGHT_HTML_OUTPUT_DIR: e2e/report/${{ matrix.project }}
-          VITE_CACHE_DIR: ${{ runner.temp }}/vite-hosted-${{ matrix.project }}
-        run: |
-          mkdir -p e2e/results/hosted
-          npm run e2e:hosted -- --project=${{ matrix.project }}
-      - name: Keep marketplace-session ${{ matrix.project }} screenshots
+      - name: Keep marketplace-session desktop and phone screenshots
         if: always()
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: hosted-marketplace-sessions-screenshots-${{ matrix.project }}
+          name: hosted-marketplace-sessions-screenshots
           path: anteroom/e2e/results/hosted/session-*.png
           if-no-files-found: ignore
           retention-days: 7
@@ -582,7 +550,7 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: studio-browser-report-hosted-${{ matrix.project }}
+          name: studio-browser-report-hosted
           path: |
             anteroom/e2e/report
             anteroom/e2e/results
