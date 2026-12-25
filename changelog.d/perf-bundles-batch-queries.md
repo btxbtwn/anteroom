@@ -1,0 +1,1 @@
+- Sped up bundle preview, creation, viewing, and component edits by batching per-item database queries.
