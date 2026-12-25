@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import sqlite3
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -70,6 +71,7 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
 _DESKTOP_INVENTORY_LOCK = threading.Lock()
 _DESKTOP_DB_COMMIT_EPOCH = 0
 _DESKTOP_INVENTORY_CACHE: tuple[tuple, str, bytes] | None = None
+_SQLITE_OBSERVERS: dict[str, tuple[int, sqlite3.Connection]] = {}
 _SUMMARY_LIST_ADAPTER = TypeAdapter(list[ConversationSummary])
 
 
@@ -80,6 +82,75 @@ def _bump_desktop_commit_epoch(_session: Session) -> None:
         _DESKTOP_DB_COMMIT_EPOCH += 1
 
 
+def _stat_sig(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _sqlite_external_version(db: Session, engine) -> tuple | None:
+    """Database-wide SQLite change signature using a stable read-only observer connection.
+
+    ``PRAGMA data_version`` is connection-local, so reading it from a pooled
+    SQLAlchemy session misses or collides with writes on other connections.
+    Reading it from a dedicated read-only observer connection per DB path
+    guarantees it advances on every commit from any connection or process.
+    """
+    db_path = engine.url.database
+    if not db_path or db_path == ":memory:":
+        try:
+            return (db.execute(text("PRAGMA data_version")).scalar(),)
+        except Exception:
+            return None
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    wal_sig = _stat_sig(f"{db_path}-wal")
+    shm_sig = _stat_sig(f"{db_path}-shm")
+    with _DESKTOP_INVENTORY_LOCK:
+        entry = _SQLITE_OBSERVERS.get(db_path)
+        if entry is None or entry[0] != st.st_ino:
+            if entry is not None:
+                try:
+                    entry[1].close()
+                except Exception:
+                    pass
+                _SQLITE_OBSERVERS.pop(db_path, None)
+            if len(_SQLITE_OBSERVERS) >= 8:
+                oldest_path, (_old_ino, old_conn) = next(iter(_SQLITE_OBSERVERS.items()))
+                try:
+                    old_conn.close()
+                except Exception:
+                    pass
+                _SQLITE_OBSERVERS.pop(oldest_path, None)
+            try:
+                conn = sqlite3.connect(
+                    f"file:{db_path}?mode=ro",
+                    uri=True,
+                    check_same_thread=False,
+                    timeout=1.0,
+                )
+            except sqlite3.Error:
+                return None
+            _SQLITE_OBSERVERS[db_path] = (st.st_ino, conn)
+        else:
+            conn = entry[1]
+        try:
+            row = conn.execute("PRAGMA data_version").fetchone()
+            data_version = row[0] if row is not None else None
+        except sqlite3.Error:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            _SQLITE_OBSERVERS.pop(db_path, None)
+            return None
+    return (st.st_ino, data_version, wal_sig, shm_sig)
+
+
 def _desktop_inventory_key(db: Session) -> tuple | None:
     """Cheap invalidation key for desktop SQLite inventory polls, or None when uncacheable."""
     if db.new or db.dirty or db.deleted:
@@ -87,23 +158,17 @@ def _desktop_inventory_key(db: Session) -> tuple | None:
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "sqlite":
         return None
-    try:
-        data_version = db.execute(text("PRAGMA data_version")).scalar()
-    except Exception:
+    engine = bind.engine
+    ext_version = _sqlite_external_version(db, engine)
+    if ext_version is None:
         return None
-    from anteroom.config import user_data_root
+    from anteroom.services.user_settings import settings_path
     from anteroom.version import app_version
 
-    settings_path = user_data_root() / "user_settings.json"
-    try:
-        st = os.stat(settings_path)
-        settings_sig = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        settings_sig = None
+    settings_sig = _stat_sig(str(settings_path()))
     with _DESKTOP_INVENTORY_LOCK:
         epoch = _DESKTOP_DB_COMMIT_EPOCH
-    engine = bind.engine
-    return (app_version(), id(engine), str(engine.url), epoch, data_version, settings_sig)
+    return (app_version(), id(engine), str(engine.url), epoch, ext_version, settings_sig)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
@@ -218,7 +283,7 @@ def list_conversations(db: Session = Depends(get_db), request: Request = None): 
     payload = _SUMMARY_LIST_ADAPTER.dump_json(_SUMMARY_LIST_ADAPTER.validate_python(result))
     etag = f'"{hashlib.sha256(payload).hexdigest()[:24]}"'
     after_key = _desktop_inventory_key(db)
-    if after_key is not None:
+    if cache_key is not None and after_key is not None and after_key == cache_key:
         with _DESKTOP_INVENTORY_LOCK:
             _DESKTOP_INVENTORY_CACHE = (after_key, etag, payload)
     headers = {"ETag": etag, "Cache-Control": "no-store", "Vary": "Accept-Encoding"}
