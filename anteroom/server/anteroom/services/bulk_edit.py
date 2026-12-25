@@ -923,6 +923,7 @@ def preview(db: Session, body: PreviewRequest) -> dict:
                 .where(BackgroundTask.conversation_id.in_(present_ids), BackgroundTask.status.in_(ACTIVE_TASK_STATUSES))
                 .distinct()
             )
+            if row[0] is not None
         }
         active_jobs = {
             row[0] for row in db.execute(
@@ -930,6 +931,7 @@ def preview(db: Session, body: PreviewRequest) -> dict:
                 .where(Job.conversation_id.in_(present_ids), Job.status.in_(ACTIVE_JOB_STATUSES))
                 .distinct()
             )
+            if row[0] is not None
         }
         records_by_conv = MarketplaceListingRepo(db).for_conversations(present_ids)
         for conv_id, rev in db.execute(
