@@ -1,0 +1,1 @@
+- Batched category tree and schema database lookups during catalog search and draft category selection so generating listings needs far fewer database round trips.

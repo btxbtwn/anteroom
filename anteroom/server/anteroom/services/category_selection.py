@@ -52,27 +52,51 @@ _APPAREL_INTENT_RE = re.compile(
 )
 
 
-def _terminal_node(db, marketplace: str, path: str) -> CategoryTreeNode | None:
+def _terminal_nodes(db, marketplace: str, paths: list[str]) -> list[CategoryTreeNode]:
     from sqlalchemy import func
 
-    path = str(path or "").strip()
-    if not path:
-        return None
-    node = db.query(CategoryTreeNode).filter_by(marketplace=marketplace, path=path).first()
-    if node and node.is_leaf and not node.has_children:
-        return node
-    # Tree extracts sometimes differ in casing ("Tops & blouses" vs "Tops & Blouses").
-    node = (
+    cleaned = [str(path or "").strip() for path in paths]
+    cleaned = [path for path in cleaned if path]
+    if not cleaned:
+        return []
+
+    exact_rows = (
         db.query(CategoryTreeNode)
         .filter(
             CategoryTreeNode.marketplace == marketplace,
-            func.lower(CategoryTreeNode.path) == path.casefold(),
+            CategoryTreeNode.path.in_(set(cleaned)),
             CategoryTreeNode.is_leaf.is_(True),
             CategoryTreeNode.has_children.is_(False),
         )
-        .first()
+        .all()
     )
-    return node
+    by_exact: dict[str, CategoryTreeNode] = {}
+    for row in exact_rows:
+        by_exact.setdefault(row.path, row)
+
+    missing_folded = {path.casefold() for path in cleaned if path not in by_exact}
+    by_folded: dict[str, CategoryTreeNode] = {}
+    if missing_folded:
+        # Tree extracts sometimes differ in casing ("Tops & blouses" vs "Tops & Blouses").
+        ci_rows = (
+            db.query(CategoryTreeNode)
+            .filter(
+                CategoryTreeNode.marketplace == marketplace,
+                func.lower(CategoryTreeNode.path).in_(missing_folded),
+                CategoryTreeNode.is_leaf.is_(True),
+                CategoryTreeNode.has_children.is_(False),
+            )
+            .all()
+        )
+        for row in ci_rows:
+            by_folded.setdefault((row.path or "").casefold(), row)
+
+    resolved: list[CategoryTreeNode] = []
+    for path in cleaned:
+        node = by_exact.get(path) or by_folded.get(path.casefold())
+        if node is not None:
+            resolved.append(node)
+    return resolved
 
 
 def _selection_stream(provider, messages: list[dict]) -> AsyncIterator[object]:
@@ -429,13 +453,29 @@ def _collect_choices(
             seen_ids.add(node.category_id)
             ordered.append(node)
 
-        for path in _preferred_seed_paths(marketplace, analysis, notes, override):
-            _take(_terminal_node(db, marketplace, path))
+        seed_paths = _preferred_seed_paths(marketplace, analysis, notes, override)
+        for node in _terminal_nodes(db, marketplace, seed_paths):
+            _take(node)
+
+        hit_ids = {str(hit.get("id") or "") for hit in hits if hit.get("id")}
+        hit_nodes_by_id: dict[str, CategoryTreeNode] = {}
+        if hit_ids:
+            for node in (
+                db.query(CategoryTreeNode)
+                .filter(
+                    CategoryTreeNode.marketplace == marketplace,
+                    CategoryTreeNode.category_id.in_(hit_ids),
+                    CategoryTreeNode.is_leaf.is_(True),
+                    CategoryTreeNode.has_children.is_(False),
+                )
+                .all()
+            ):
+                hit_nodes_by_id[node.category_id] = node
 
         search_nodes: list[CategoryTreeNode] = []
         for hit in hits:
-            node = db.get(CategoryTreeNode, (marketplace, str(hit.get("id") or "")))
-            if node is None or not node.is_leaf or node.has_children:
+            node = hit_nodes_by_id.get(str(hit.get("id") or ""))
+            if node is None:
                 continue
             if not _usable_search_node(
                 node, apparel=apparel, women_tops=women_tops, context=context,
@@ -497,7 +537,18 @@ def _model_picks(
 
 
 def _first_choices(db, marketplaces: list[str], analysis: str, notes: str, override: str):
-    missing = [mp for mp in marketplaces if not (tree := db.get(CategoryTree, mp)) or tree.status != "complete"]
+    trees_by_mp = (
+        {
+            tree.marketplace: tree
+            for tree in db.query(CategoryTree).filter(CategoryTree.marketplace.in_(marketplaces)).all()
+        }
+        if marketplaces
+        else {}
+    )
+    missing = [
+        mp for mp in marketplaces
+        if (tree := trees_by_mp.get(mp)) is None or tree.status != "complete"
+    ]
     if missing:
         raise RuntimeError("Finish category-tree extraction before generating: " + ", ".join(missing))
 
