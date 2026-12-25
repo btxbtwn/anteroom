@@ -96,7 +96,8 @@ def _size_pools(listing: dict, groups: list, key) -> list[list]:
     fit = key(details.get("sizeType") or bottoms_fit(listing) or listing.get("sizeType") or "standard")
     if fit == "regular":
         fit = "standard"
-    labelled = lambda *labels: [group for group in groups if key(group["label"]) in labels]  # noqa: E731
+    def labelled(*labels: str) -> list[dict]:
+        return [group for group in groups if key(group["label"]) in labels]
     if fit != "standard":
         sized = labelled(fit)
         return [sized] if sized or not is_bottoms(listing) else [labelled("standard")]

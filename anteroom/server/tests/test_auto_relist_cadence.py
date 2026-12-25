@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from anteroom.database import Base, get_db, load_models
@@ -515,6 +515,134 @@ class AutoRelistCadenceTest(unittest.TestCase):
         remaining = auto_relist.list_scheduled_relists(self.db)
         self.assertEqual([r["conversation_id"] for r in remaining], [c3.id])
         self.assertEqual(remaining[0]["scheduled_for"], _utc_naive(2026, 12, 7, 14, 0).isoformat() + "Z")
+
+    def _measure_cadence_plan_load(self, count: int, *, respect_backoff: bool = True) -> tuple[list[dict], int, int, list[dict]]:
+        monday_8am = _utc_naive(2026, 12, 7, 8, 0)
+        monday_905am = _utc_naive(2026, 12, 7, 9, 5)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine = create_engine(
+                f"sqlite:///{tmpdir}/cadence_perf.db",
+                connect_args={"check_same_thread": False},
+            )
+            load_models()
+            Base.metadata.create_all(engine)
+            Session = sessionmaker(bind=engine, expire_on_commit=False)
+            db = Session()
+            try:
+                for idx in range(count):
+                    conv = Conversation(id=new_id(), title=f"Cadence Item {idx}", status="listed")
+                    db.add(conv)
+                    rev = ListingRevision(
+                        id=new_id(),
+                        conversation_id=conv.id,
+                        listing_json={"title": f"Cadence Item {idx}", "price": 50.0, "condition": "Good"},
+                        source="seller",
+                    )
+                    db.add(rev)
+                    db.flush()
+                    db.add(Listing(conversation_id=conv.id, current_revision_id=rev.id))
+                    listing_id = f"5f000000000000000000{idx:04d}"
+                    db.add(MarketplaceListing(
+                        id=new_id(),
+                        conversation_id=conv.id,
+                        marketplace="poshmark",
+                        state="published",
+                        listing_id=listing_id,
+                        listing_url=f"https://poshmark.com/listing/{listing_id}",
+                        listed_at=monday_8am - timedelta(days=50 + idx),
+                        listed_price=50.0,
+                    ))
+                rule = MarketplaceRelistRule(
+                    id=new_id(),
+                    marketplace="poshmark",
+                    enabled=True,
+                    min_age_days=30,
+                    daily_cap=50,
+                    price_adjust_mode="amount",
+                    price_adjust_value=5.0,
+                )
+                db.add(rule)
+                db.commit()
+
+                auto_relist.save_cadence(
+                    db,
+                    enabled=True,
+                    window_start="09:00",
+                    window_end="09:00",
+                    weekdays=[0, 1, 2, 3, 4, 5, 6],
+                    timezone="America/Chicago",
+                    start_next_day=False,
+                    now=monday_8am,
+                )
+
+                sql_count = 0
+
+                @event.listens_for(engine, "before_cursor_execute")
+                def _on_execute(_conn, _cursor, _statement, _params, _context, _executemany):
+                    nonlocal sql_count
+                    sql_count += 1
+
+                orig_eligible = auto_relist._eligible_candidates
+                eligible_calls = 0
+
+                def _counting_eligible(*args, **kwargs):
+                    nonlocal eligible_calls
+                    eligible_calls += 1
+                    return orig_eligible(*args, **kwargs)
+
+                with patch.object(auto_relist, "_eligible_candidates", side_effect=_counting_eligible):
+                    plan = auto_relist._load_enabled_rules_and_candidates(
+                        db,
+                        monday_905am,
+                        marketplace="poshmark",
+                        scheduled=True,
+                        respect_backoff=respect_backoff,
+                    )
+                load_sql_count = sql_count
+                event.remove(engine, "before_cursor_execute", _on_execute)
+
+                cadence = auto_relist._effective_cadence(db)
+                direct_items = []
+                for entry in plan:
+                    matched = orig_eligible(
+                        db,
+                        rule,
+                        monday_905am,
+                        conv_id=entry["conversation_id"],
+                        respect_backoff=respect_backoff,
+                        cadence=cadence,
+                    )
+                    self.assertEqual(len(matched), 1)
+                    direct_items.append({
+                        "rule_id": rule.id,
+                        "marketplace": rule.marketplace,
+                        "new_price": auto_relist.compute_relist_price(matched[0]["price"], rule),
+                        "scheduled_for": entry["scheduled_for"],
+                        **matched[0],
+                    })
+                return plan, eligible_calls, load_sql_count, direct_items
+            finally:
+                db.close()
+                engine.dispose()
+
+    def test_load_enabled_rules_and_candidates_reuses_synced_candidates_in_o1_queries(self):
+        plan_5, calls_5, sql_5, direct_5 = self._measure_cadence_plan_load(5, respect_backoff=True)
+        plan_20, calls_20, sql_20, direct_20 = self._measure_cadence_plan_load(20, respect_backoff=True)
+
+        self.assertEqual(len(plan_5), 5)
+        self.assertEqual(len(plan_20), 20)
+        self.assertEqual(calls_5, 1)
+        self.assertEqual(calls_20, 1)
+        self.assertEqual(sql_5, sql_20)
+        self.assertEqual(plan_5, direct_5)
+        self.assertEqual(plan_20, direct_20)
+
+    def test_load_enabled_rules_and_candidates_respect_backoff_false_falls_back(self):
+        plan_5, calls_5, _sql_5, direct_5 = self._measure_cadence_plan_load(5, respect_backoff=False)
+        self.assertEqual(len(plan_5), 5)
+        # 1 call inside sync_relist_schedules + 1 per-schedule fallback call with respect_backoff=False.
+        self.assertEqual(calls_5, 6)
+        self.assertEqual(plan_5, direct_5)
 
     async def _run_in_session(self, fn, *args, **kwargs):
         s = self.Session()
