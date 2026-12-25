@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -34,6 +35,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy.exc import DBAPIError, DisconnectionError, InterfaceError, OperationalError
@@ -49,6 +51,7 @@ OPERATOR = "ccanizares@myanteroom.com"
 DEFAULT_FROM_ADDRESS = "alerts@myanteroom.com"
 RESEND_API_URL = "https://api.resend.com/emails"
 EMAIL_SEND_DEADLINE = 60.0
+WEBHOOK_SEND_DEADLINE = 10.0
 MAX_MESSAGE = 2000
 MAX_STACK = 12000
 # Loggers whose errors are reported. Each is attached directly so a logger
@@ -281,8 +284,21 @@ def resend_api_key() -> str:
     return os.environ.get("ANTEROOM_RESEND_API_KEY", "").strip()
 
 
+def error_webhook_url() -> str:
+    return os.environ.get("ANTEROOM_ERROR_WEBHOOK_URL", "").strip()
+
+
+def error_webhook_secret() -> str:
+    return os.environ.get("ANTEROOM_ERROR_WEBHOOK_SECRET", "").strip()
+
+
 def _resend_transport() -> httpx.AsyncBaseTransport | None:
     """Hook for unit tests to substitute an in-memory HTTP transport."""
+    return None
+
+
+def _webhook_transport() -> httpx.AsyncBaseTransport | None:
+    """Hook for unit tests to substitute an in-memory HTTP transport for error webhooks."""
     return None
 
 
@@ -358,6 +374,54 @@ def send_email(subject: str, body: str, *, sender: str = "Anteroom Errors", time
         loop.run_until_complete(deliver())
 
 
+def send_error_webhook(payload: dict[str, Any], *, timeout: float = 5.0) -> None:
+    """Best-effort, optional HTTPS webhook fired after an ERROR email flush commits.
+
+    Disabled by default and always disabled in sandboxes. Redirects are disabled
+    so neither the webhook URL nor the HMAC signature can be forwarded.
+    """
+    if os.environ.get("ANTEROOM_SANDBOX") == "1":
+        return
+    url = error_webhook_url()
+    if not url:
+        return
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return
+
+    body_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "Anteroom-Error-Webhook",
+    }
+    secret = error_webhook_secret()
+    if secret:
+        digest = hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+        headers["X-Anteroom-Signature-256"] = f"sha256={digest}"
+    deadline = max(0.05, min(float(timeout), float(WEBHOOK_SEND_DEADLINE)))
+
+    async def deliver() -> None:
+        transport = _webhook_transport()
+        client_kwargs: dict[str, Any] = {}
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(deadline),
+            follow_redirects=False,
+            **client_kwargs,
+        ) as client:
+            try:
+                async with asyncio.timeout(deadline):
+                    response = await client.post(url, headers=headers, content=body_bytes)
+            except httpx.TimeoutException:
+                raise TimeoutError("Error webhook timed out") from None
+        if not (200 <= response.status_code < 300):
+            raise RuntimeError(f"Error webhook HTTP {response.status_code}")
+
+    with closing(asyncio.new_event_loop()) as loop:
+        loop.run_until_complete(deliver())
+
+
 def _storage_unavailable(exc: Exception) -> bool:
     return (
         isinstance(exc, (ConnectionError, DisconnectionError, InterfaceError, OperationalError, PoolTimeout))
@@ -395,7 +459,8 @@ class AlertHandler(logging.Handler):
                                       daily_limit=int(os.environ.get('ANTEROOM_ERROR_EMAIL_DAILY_LIMIT', '0'))
                                       if daily_limit is None else daily_limit,
                                       enable_lifecycle=os.environ.get('ANTEROOM_ERROR_EMAIL_LIFECYCLE') == '1',
-                                      is_configured=(lambda: bool(resend_api_key())) if send is send_email else None)
+                                      is_configured=(lambda: bool(resend_api_key())) if send is send_email else None,
+                                      on_error_sent=send_error_webhook if send is send_email else None)
         self.max_queue = max(1, int(max_queue))
         role = os.environ.get("ANTEROOM_PROCESS_ROLE", "all") if process_role is None else process_role
         self._prune_occurrences = (role != "web") if prune_occurrences is None else bool(prune_occurrences)
