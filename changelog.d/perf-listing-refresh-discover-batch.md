@@ -1,0 +1,1 @@
+- Batch per-rule database preloads in Auto-Relist floor-refresh discovery to reduce lock hold time and query round-trips.
