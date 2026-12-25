@@ -85,6 +85,26 @@ def rejected_items(db: Session, marketplace: str, listing_id: str) -> set[str]:
         ImportReview.decision == NOT_MATCH)))
 
 
+def rejected_items_for_listings(
+    db: Session, marketplace: str, listing_ids: list[str] | set[str],
+) -> dict[str, set[str]]:
+    """Batch-load rejected conversation IDs for every listing ID on an import page."""
+    unique_ids = list(dict.fromkeys(str(lid) for lid in listing_ids if lid))
+    out: dict[str, set[str]] = {}
+    if not unique_ids:
+        return out
+    for lid, conv_id in db.execute(
+        select(ImportReview.listing_id, ImportReview.conversation_id).where(
+            ImportReview.marketplace == marketplace,
+            ImportReview.listing_id.in_(unique_ids),
+            ImportReview.decision == NOT_MATCH,
+        )
+    ):
+        if lid and conv_id:
+            out.setdefault(lid, set()).add(conv_id)
+    return out
+
+
 def resolve(db: Session, marketplace: str, listing_id: str) -> None:
     """The listing now belongs to an item (linked or imported): nothing about it is left to review. The caller commits."""
     db.execute(delete(ImportReview).where(
