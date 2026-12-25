@@ -1,1 +1,0 @@
-- Keep hosted background workers within memory limits by enforcing a process-wide cloud runner concurrency cap, loading listing photos only after a runner slot is acquired, and bounding concurrent cloud sale checks.

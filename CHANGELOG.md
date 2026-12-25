@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1669 — 2026-12-25
+
+- Reduce local check memory usage on lower-RAM computers by capping concurrent test and build workers automatically.
+
+## 0.1.1668 — 2026-12-25
+
+- Keep hosted background workers within memory limits by enforcing a process-wide cloud runner concurrency cap, loading listing photos only after a runner slot is acquired, and bounding concurrent cloud sale checks.
+
 ## 0.1.1667 — 2026-12-25
 
 - Faster response to hosted reliability issues via optional operator error-alert webhooks.
