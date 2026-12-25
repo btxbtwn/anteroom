@@ -43,27 +43,27 @@ class InventoryTests(unittest.TestCase):
     def test_cross_shard_union_and_observations_fail_closed(self):
         shards = [record([i]) for i in range(4)]
         profiles = [{key: .1 for key in item['selected']} for item in shards]
-        self.assertEqual(validate_profile(shards, profiles, shards[0]['provenance']), 4)
+        self.assertEqual(validate_profile(shards, profiles, shards[0]['provenance'], expected_shards=4), 4)
         for case, inventories in [('overlap', [record([0, 1]), *shards[1:]]),
                                   ('incomplete', [record([0]), record([1]), record([2]), record([2])])]:
             observations = [dict.fromkeys(item['selected'], .1) for item in inventories]
             with self.subTest(coverage=case), self.assertRaisesRegex(ValueError, '^Shard union is incomplete or overlaps$'):
-                validate_profile(inventories, observations, shards[0]['provenance'])
+                validate_profile(inventories, observations, shards[0]['provenance'], expected_shards=4)
         for inventories, observations in [(shards[:3], profiles), (shards, []),
                                          (shards, [{}, *profiles[1:]]),
                                          (shards, [{digest('unknown'): .1}, *profiles[1:]])]:
             with self.assertRaises(ValueError):
-                validate_profile(inventories, observations, shards[0]['provenance'])
+                validate_profile(inventories, observations, shards[0]['provenance'], expected_shards=4)
         for value in (float('nan'), float('inf'), -1, True, 'PRIVATE_SENTINEL'):
             bad = copy.deepcopy(profiles)
             bad[0][shards[0]['selected'][0]] = value
             with self.assertRaises(ValueError):
-                validate_profile(shards, bad, shards[0]['provenance'])
+                validate_profile(shards, bad, shards[0]['provenance'], expected_shards=4)
         for field in shards[0]['provenance']:
             bad = copy.deepcopy(shards[1])
             bad['provenance'][field] = 'different'
             with self.assertRaises(ValueError):
-                validate_profile([shards[0], bad, shards[2], shards[3]], profiles, shards[0]['provenance'])
+                validate_profile([shards[0], bad, shards[2], shards[3]], profiles, shards[0]['provenance'], expected_shards=4)
 
     def test_reused_successful_shards_allow_only_same_run_head_lock_and_bounded_attempts(self):
         for attempts in ((2, 2, 2, 2), (1, 2, 1, 2), (1, 1, 1, 1)):
@@ -72,19 +72,20 @@ class InventoryTests(unittest.TestCase):
                 item['provenance']['attempt'] = str(attempt)
             profiles = [dict.fromkeys(item['selected'], .1) for item in inventories]
             expected = {**inventories[0]['provenance'], 'attempt': '2'}
-            self.assertEqual(validate_profile(inventories, profiles, expected), 4)
+            self.assertEqual(validate_profile(inventories, profiles, expected, expected_shards=4), 4)
             for field, value in [('attempt', '0'), ('attempt', '3'), ('commit', 'c' * 40),
                                  ('lock_sha256', 'd' * 64), ('run_id', '99')]:
                 bad = copy.deepcopy(inventories)
                 bad[0]['provenance'][field] = value
                 with self.assertRaises(ValueError):
-                    validate_profile(bad, profiles, expected)
+                    validate_profile(bad, profiles, expected, expected_shards=4)
 
     def test_real_xdist_collection_hashes_without_changing_selection(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'uv.lock').write_text('synthetic lock\n')
-            (root / 'test_sample.py').write_text('import pytest\n@pytest.mark.parametrize("i", range(8), ids=["PRIVATE_SENTINEL" + str(i) for i in range(8)])\ndef test_sample(i):\n    assert i >= 0\n')
+            total_tests = SHARD_COUNT * 2
+            (root / 'test_sample.py').write_text(f'import pytest\n@pytest.mark.parametrize("i", range({total_tests}), ids=["PRIVATE_SENTINEL" + str(i) for i in range({total_tests})])\ndef test_sample(i):\n    assert i >= 0\n')
             subprocess.run(['git', 'init', '-q', str(root)], check=True)
             subprocess.run(['git', '-C', str(root), '-c', 'user.name=Probe', '-c', 'user.email=probe@example.com',
                             'commit', '--allow-empty', '-qm', 'probe'], check=True)
@@ -110,7 +111,7 @@ class InventoryTests(unittest.TestCase):
                 self.assertNotIn('PRIVATE_SENTINEL', (root / f'verification-{group}.json').read_text())
                 inventories.append(item)
                 profiles.append(hashed)
-            self.assertEqual(validate_profile(inventories, profiles, inventories[0]['provenance']), 8)
+            self.assertEqual(validate_profile(inventories, profiles, inventories[0]['provenance']), total_tests)
             zero = root / 'zero.json'
             self.assertNotEqual(self.probe(root, zero, root / 'zero-durations.json', 1, workers=0).returncode, 0)
             self.assertFalse(zero.exists())
@@ -131,7 +132,7 @@ class InventoryTests(unittest.TestCase):
             root = Path(folder)
             lock = root / 'uv.lock'
             lock.write_text('synthetic lock')
-            items = [record([i]) for i in range(SHARD_COUNT)]
+            items = [record([i], total=SHARD_COUNT) for i in range(SHARD_COUNT)]
             for group, item in enumerate(items, 1):
                 item['provenance']['lock_sha256'] = hashlib.sha256(lock.read_bytes()).hexdigest()
                 directory = root / str(group)

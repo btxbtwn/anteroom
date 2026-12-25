@@ -73,14 +73,8 @@ CI_ALWAYS_REQUIRED_JOBS = frozenset({"Changed components", "Changelog", "Repo ch
 CI_COMPONENT_JOBS: dict[str, tuple[str, ...]] = {
     "frontend": ("Studio frontend",),
     "backend": (
-        "Studio backend (1/4)",
-        "Studio backend (2/4)",
-        "Studio backend (3/4)",
-        "Studio backend (4/4)",
-        "Studio backend Postgres (1/4)",
-        "Studio backend Postgres (2/4)",
-        "Studio backend Postgres (3/4)",
-        "Studio backend Postgres (4/4)",
+        *(f"Studio backend ({i}/8)" for i in range(1, 9)),
+        *(f"Studio backend Postgres ({i}/8)" for i in range(1, 9)),
     ),
     "browser": ("Studio browser tests (sandbox)", "Studio browser tests (hosted)"),
     "health": ("Studio code health",),

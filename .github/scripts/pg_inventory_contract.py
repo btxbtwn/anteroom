@@ -3,7 +3,7 @@ import math
 import re
 
 PROVENANCE = {'commit', 'lock_sha256', 'run_id', 'attempt', 'python', 'pytest', 'pytest-xdist', 'pytest-split', 'worker_count'}
-SHARD_COUNT = 4
+SHARD_COUNT = 8
 
 
 def validate_record(record):
