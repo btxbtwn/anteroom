@@ -189,9 +189,9 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
 
 
 @router.get("", response_model=list[ConversationSummary])
-def list_conversations(db: Session = Depends(get_db), request: Request = None):  # type: ignore[assignment]
+def list_conversations(request: Request, db: Session = Depends(get_db)):
     global _DESKTOP_INVENTORY_CACHE
-    cache_key = _desktop_inventory_key(db) if request is not None else None
+    cache_key = _desktop_inventory_key(db)
     if cache_key is not None:
         with _DESKTOP_INVENTORY_LOCK:
             cached = _DESKTOP_INVENTORY_CACHE
@@ -278,8 +278,6 @@ def list_conversations(db: Session = Depends(get_db), request: Request = None): 
         }, parsed_notes=parsed_notes.get(c.id))
         for c in conversations
     ]
-    if request is None:
-        return result
     payload = _SUMMARY_LIST_ADAPTER.dump_json(_SUMMARY_LIST_ADAPTER.validate_python(result))
     etag = f'"{hashlib.sha256(payload).hexdigest()[:24]}"'
     after_key = _desktop_inventory_key(db)
