@@ -1633,10 +1633,40 @@ def _preview_candidates(db: Session, rule: MarketplaceRelistRule, remaining: int
     details = []
     selected_items = (within_cap + blocked)[:limit]
     restarts = listing_refresh.staged_prices(db, {item["conversation_id"] for item, _ in selected_items if item.get("refresh_due")})
+    proposed_prices: dict[str, float | None] = {}
+    staged_data: dict[str, tuple[dict, dict]] = {}
+    batch_items: list[tuple[Any, dict]] = []
     for item, state in selected_items:
-        new_price = restarts.get((item["conversation_id"], market), compute_relist_price(item["price"], rule))
+        conv_id = item["conversation_id"]
+        new_price = restarts.get((conv_id, market), compute_relist_price(item["price"], rule))
+        proposed_prices[conv_id] = new_price
+        if state == "within_cap" and item["revision_id"] is not None:
+            original_data = item["listing_fields"]
+            data = original_data
+            current_val = price_for(original_data, market)
+            price_changes = new_price is not None and (
+                current_val is None or round(float(current_val), 2) != round(new_price, 2)
+            )
+            if price_changes and new_price is not None:
+                data = _snapshot_with_relist_price(data, market, new_price)
+            if market == "mercari" and mercari_smart_pricing_meets_price(data):
+                if data is original_data:
+                    data = copy.deepcopy(data)
+                _disable_mercari_smart_pricing_at_floor(data)
+            staged_data[conv_id] = (original_data, data)
+            batch_items.append((item["conversation"], data))
+
+    prepared_snapshots, preflight_context = (
+        direct_preflight.prepare_many(db, batch_items, market)
+        if batch_items
+        else ({}, direct_preflight.Context(db=db))
+    )
+
+    for item, state in selected_items:
+        conv_id = item["conversation_id"]
+        new_price = proposed_prices[conv_id]
         detail = {
-            "conversation_id": item["conversation_id"], "title": item["title"], "listing_id": item["listing_id"],
+            "conversation_id": conv_id, "title": item["title"], "listing_id": item["listing_id"],
             "revision_id": item["revision_id"], "listed_at": _iso(item["listed_at"]),
             "price": item["price"], "proposed_price": new_price, "status": state,
         }
@@ -1644,20 +1674,9 @@ def _preview_candidates(db: Session, rule: MarketplaceRelistRule, remaining: int
             if item["revision_id"] is None:
                 gaps = [direct_preflight.gap("listing", "Save the listing's fields before relisting.")]
             else:
-                original_data = item["listing_fields"]
-                data = original_data
-                current_val = price_for(original_data, market)
-                price_changes = new_price is not None and (
-                    current_val is None or round(float(current_val), 2) != round(new_price, 2)
-                )
-                if price_changes and new_price is not None:
-                    data = _snapshot_with_relist_price(data, market, new_price)
-                if market == "mercari" and mercari_smart_pricing_meets_price(data):
-                    if data is original_data:
-                        data = copy.deepcopy(data)
-                    _disable_mercari_smart_pricing_at_floor(data)
-                prepared = direct_preflight.prepare(db, item["conversation"], data, market)
-                gaps = direct_preflight.gaps(prepared, market, direct_preflight.Context(db=db))
+                original_data, data = staged_data[conv_id]
+                prepared = prepared_snapshots[conv_id]
+                gaps = direct_preflight.gaps(prepared, market, preflight_context)
                 if market == "mercari" and (note := _mercari_smart_pricing_disabled_note(original_data, data, future=True)):
                     gaps.append(direct_preflight.gap("mercari_specifics.smartPricing.enabled", note, blocking=False))
             detail.update(local_fields_ready=not direct_preflight.blocking(gaps), listing_gaps=gaps)

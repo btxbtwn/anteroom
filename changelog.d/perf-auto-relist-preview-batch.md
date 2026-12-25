@@ -1,0 +1,1 @@
+- Sped up the Auto-Relist preview by batch-loading candidate readiness data instead of querying each listing separately.
