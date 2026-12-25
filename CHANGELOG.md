@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1649 — 2026-12-25
+
+- Emit structured JSON audit logs (`anteroom.mcp.audit`) for every MCP `tools/call` invocation with seller ID, caller auth type, token/OAuth ID and label, tool name, target conversation IDs, permission result, outcome, and duration without logging secrets or listing payloads.
+
 ## 0.1.1648 — 2026-12-24
 
 - Back hosted MCP and photo-upload failed-auth rate limiting with a shared PostgreSQL table (`anteroom_private.mcp_auth_failures`) and bounded cleanup so brute-force limits hold consistently across multiple Fly.io replicas without blocking the async event loop.
