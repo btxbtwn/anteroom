@@ -55,6 +55,9 @@ async def _refresh(marketplace: str) -> None:
     except Exception:
         log.warning("Recent %s orders could not read the connection; the next catch-up will retry", name)
         return
+    now = time.monotonic()
+    if key in _running or now < _due.get(key, 0):
+        return
     _running.add(key)
     _due[key] = now + INTERVAL_S
     factory = context.session_factory if context else SessionLocal

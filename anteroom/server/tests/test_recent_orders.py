@@ -217,3 +217,23 @@ def test_due_tick_respects_disabled_detection_and_reconnect_triggers_immediately
     asyncio.run(sync.refresh())
     assert detection.call_count == 1
     assert recover.await_count == 2
+
+
+def test_overlapping_refreshes_during_sale_detection_lookup_do_not_duplicate_recovery(setup_sync, monkeypatch):
+    import threading
+
+    recover, _factory, _clock = setup_sync
+    barrier = threading.Barrier(2, timeout=5)
+
+    def slow_detection(_name):
+        barrier.wait()
+        return True
+
+    monkeypatch.setattr(sync, "sale_detection_enabled", slow_detection)
+
+    async def run():
+        await asyncio.gather(sync.refresh(), sync.refresh())
+
+    asyncio.run(run())
+    assert recover.await_count == 1
+    assert sync.order_amounts.backfill.await_count == 1

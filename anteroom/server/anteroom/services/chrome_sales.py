@@ -217,6 +217,9 @@ async def check_due(*, marketplaces: tuple[str, ...] | None = None) -> None:
             clear_check_error(marketplace)
             _next.pop(_market_key(marketplace), None)
             continue
+        now = time.time()
+        if _next.get(_market_key(marketplace), 0) > now:
+            continue
         arm_next(marketplace, now)
         try:
             await check_marketplace(marketplace)

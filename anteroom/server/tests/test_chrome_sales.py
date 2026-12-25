@@ -501,3 +501,28 @@ def test_checking_sales_on_a_missing_listing_answers_not_found():
     reply = client.post("/api/conversations/no-such-listing/marketplace-listings/check-sales")
     assert reply.status_code == 404
     assert reply.json()["detail"] == "Conversation not found"
+
+
+def test_overlapping_check_due_during_sale_detection_lookup_does_not_duplicate_check():
+    import threading
+
+    chrome_sales._next.clear()
+    barrier = threading.Barrier(2, timeout=5)
+
+    def slow_detection(_name):
+        barrier.wait()
+        return True
+
+    check_marketplace = mock.AsyncMock(return_value=True)
+    with mock.patch("anteroom.services.mac_workspace.account_shown", return_value=False), \
+            mock.patch.object(chrome_sales, "sale_detection_enabled", slow_detection), \
+            mock.patch.object(chrome_sales, "check_marketplace", check_marketplace):
+        async def run():
+            await asyncio.gather(
+                chrome_sales.check_due(marketplaces=("poshmark",)),
+                chrome_sales.check_due(marketplaces=("poshmark",)),
+            )
+
+        asyncio.run(run())
+    chrome_sales._next.clear()
+    assert check_marketplace.await_count == 1
