@@ -668,28 +668,55 @@ def list_open_gaps(db: Session) -> list[dict]:
     return [_gap_view(row) for row in rows]
 
 
-def approval_snapshot(db: Session, conv_id: str, marketplaces: list[str], *, includes_prices: bool = True) -> tuple[str, dict]:
+def approval_snapshot(
+    db: Session,
+    conv_id: str,
+    marketplaces: list[str],
+    *,
+    includes_prices: bool = True,
+    conv: Conversation | None = None,
+    known: dict | None = None,
+    current_revision_id: str | None = None,
+    has_preloaded_revision: bool = False,
+    images: list[tuple] | None = None,
+    videos: list[tuple] | None = None,
+) -> tuple[str, dict]:
     from anteroom.models.conversation import Photo
     from anteroom.models.listing_video import ListingVideo
     from anteroom.services.marketplace_delist import listings
 
-    conv = ConversationRepo(db).get(conv_id)
+    if conv is None:
+        conv = ConversationRepo(db).get(conv_id)
     if conv is None:
         raise AutomationError("This item is no longer in Anteroom.", 404)
     from anteroom.services.marketplace_identity import listing_reference
 
-    known = listings(db, conv_id)
+    known_map = known if known is not None else listings(db, conv_id)
     targets = {}
     for name in marketplaces:
-        entry = known.get(name) or {}
+        entry = known_map.get(name) or {}
         reference = listing_reference(name, entry.get("url"))
         targets[name] = {key: entry.get(key) for key in ("listing_id", "state", "sold_here")}
         targets[name]["url"] = reference[1] if reference else None
-    images = db.query(Photo).filter(Photo.conversation_id == conv_id).order_by(Photo.display_order, Photo.id).all()
-    videos = db.query(ListingVideo).filter_by(conversation_id=conv_id).order_by(ListingVideo.id).all()
-    snapshot = [_current_revision(db, conv_id), conv.title, conv.notes, conv.status, conv.settled_at,
-                [(image.id, image.checksum, image.stored_filename, image.display_order) for image in images],
-                [(video.id, video.checksum, video.stored_filename) for video in videos], targets]
+    image_tuples = (
+        images
+        if images is not None
+        else [
+            (image.id, image.checksum, image.stored_filename, image.display_order)
+            for image in db.query(Photo).filter(Photo.conversation_id == conv_id).order_by(Photo.display_order, Photo.id).all()
+        ]
+    )
+    video_tuples = (
+        videos
+        if videos is not None
+        else [
+            (video.id, video.checksum, video.stored_filename)
+            for video in db.query(ListingVideo).filter_by(conversation_id=conv_id).order_by(ListingVideo.id).all()
+        ]
+    )
+    rev_id = current_revision_id if has_preloaded_revision else _current_revision(db, conv_id)
+    snapshot = [rev_id, conv.title, conv.notes, conv.status, conv.settled_at,
+                image_tuples, video_tuples, targets]
     if includes_prices:
         from anteroom.services.pricing_rules import active_rules
 

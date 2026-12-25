@@ -165,7 +165,13 @@ def override_measurement_cover(roles: list[str], photos: Sequence[Any]) -> None:
         roles[0] = MEASUREMENT
 
 
-def roles_for_conversation(db: Any, conv_id: str, photos: Sequence[Any] | None = None) -> list[str]:
+def roles_for_conversation(
+    db: Any,
+    conv_id: str,
+    photos: Sequence[Any] | None = None,
+    *,
+    messages: Sequence[Any] | None = None,
+) -> list[str]:
     """The roles of a draft's item photos in display order."""
     from anteroom.repositories.queries import ConversationRepo
 
@@ -178,10 +184,13 @@ def roles_for_conversation(db: Any, conv_id: str, photos: Sequence[Any] | None =
         from anteroom.models.conversation import Message
         from anteroom.services.listing_generate import latest_photo_analysis, photo_fingerprint
 
-        messages = (db.query(Message)
-                    .filter(Message.conversation_id == conv_id, Message.role == "system")
-                    .order_by(Message.created_at).all())
-        analysis = latest_photo_analysis(messages, fingerprint=photo_fingerprint(rows))
+        if messages is None:
+            system_messages = (db.query(Message)
+                               .filter(Message.conversation_id == conv_id, Message.role == "system")
+                               .order_by(Message.created_at).all())
+        else:
+            system_messages = [msg for msg in messages if getattr(msg, "role", None) == "system"]
+        analysis = latest_photo_analysis(system_messages, fingerprint=photo_fingerprint(rows))
     except Exception:
         analysis = None
     roles = roles_from_analysis(analysis, rows) if analysis else None

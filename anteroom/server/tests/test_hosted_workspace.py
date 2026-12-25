@@ -1397,3 +1397,325 @@ def test_hosted_conversations_return_actual_etsy_eligible(cloud, signing_keys): 
 
     assert client.get(f'/api/conversations/{modern_id}/screen', headers=auth).json()['conversation']['etsy_eligible'] is False
     assert client.get(f'/api/conversations/{vintage_id}/screen', headers=auth).json()['conversation']['etsy_eligible'] is True
+
+
+def test_screen_batches_queries_and_matches_core_reads_under_hosted_leases(cloud, signing_keys, monkeypatch):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.models.conversation import Message
+    from anteroom.models.job import Job
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.services import api_job_lock
+    from anteroom.services.listing_generate import photo_fingerprint
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    leases = api_job_lock.JobLeases('fly-machine-1', heartbeat=False)
+    monkeypatch.setattr(api_job_lock, '_process', leases)
+
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Vintage Jacket'}).json()['id']
+    path = f'/api/conversations/{identity}'
+
+    # Put a tag photo first and a front photo second so system analysis triggers a cover warning.
+    p1 = Photo(
+        id='p-tag', conversation_id=identity, user_id=USER_ID, original_filename='img1.jpg',
+        stored_filename=f'{USER_ID}/{identity}/p-tag.jpg', mime_type='image/jpeg', size_bytes=100,
+        display_order=0, checksum='aaa111222333',
+    )
+    p2 = Photo(
+        id='p-front', conversation_id=identity, user_id=USER_ID, original_filename='img2.jpg',
+        stored_filename=f'{USER_ID}/{identity}/p-front.jpg', mime_type='image/jpeg', size_bytes=100,
+        display_order=1, checksum='bbb111222333',
+    )
+    fp = photo_fingerprint([p1, p2])
+    now = datetime.now(UTC).replace(tzinfo=None)
+    future_lease = now + timedelta(minutes=5)
+    expired_lease = now - timedelta(minutes=5)
+
+    saved = client.put(f'{path}/listing', headers=alice, json={
+        'expected_revision_id': '',
+        'listing': {'title': 'Vintage Jacket', 'price': 45},
+    })
+    assert saved.status_code == 200, saved.text
+    rev_id = saved.json()['revision_id']
+    publish_at = now + timedelta(days=2)
+
+    with Session(engine) as db:
+        db.add_all([p1, p2])
+        db.add_all([
+            Message(id='m-user', conversation_id=identity, user_id=USER_ID, role='user', text='Draft this'),
+            Message(
+                id='m-sys', conversation_id=identity, user_id=USER_ID, role='system',
+                text='Photo analysis:\n- photos checked for flaws: 1 tag; 2 front',
+                photo_fingerprint=fp,
+            ),
+        ])
+        for idx, market in enumerate(('ebay', 'etsy', 'poshmark', 'mercari', 'depop')):
+            job_id = f'job-{market}'
+            created = now - timedelta(seconds=idx)
+            if market == 'ebay':
+                # Active remote lease on another machine -> running=True.
+                job = Job(
+                    id=job_id, conversation_id=identity, user_id=USER_ID, approved_revision_id='rev-seed',
+                    listing_snapshot={}, status='dispatched', current_step='native_ebay_list',
+                    lease_owner='fly-machine-2', leased_until=future_lease,
+                    created_at=created, updated_at=created,
+                )
+            elif market == 'etsy':
+                # Expired remote lease -> running=False.
+                job = Job(
+                    id=job_id, conversation_id=identity, user_id=USER_ID, approved_revision_id='rev-seed',
+                    listing_snapshot={}, status='dispatched', current_step='native_etsy_list',
+                    lease_owner='fly-machine-2', leased_until=expired_lease,
+                    created_at=created, updated_at=created,
+                )
+            else:
+                job = Job(
+                    id=job_id, conversation_id=identity, user_id=USER_ID, approved_revision_id='rev-seed',
+                    listing_snapshot={}, status='completed', current_step=f'native_{market}_list',
+                    created_at=created, updated_at=created,
+                )
+            db.add(job)
+            db.add(MarketplaceListing(
+                conversation_id=identity, user_id=USER_ID, marketplace=market,
+                state='published', listing_id=f'ext-{idx}', listing_url=f'https://example.com/{market}/{idx}',
+                job_id=job_id,
+            ))
+        row = db.get(Listing, identity)
+        assert row is not None
+        row.scheduled_status = 'scheduled'
+        row.scheduled_revision_id = rev_id
+        row.scheduled_publish_at = publish_at
+        row.draft_hold_reason = 'Check collar'
+        db.commit()
+
+    # Verify JobLeases.running_ids directly on this DB as well.
+    with Session(engine) as db:
+        assert leases.running_ids(db, ['job-ebay', 'job-etsy', 'job-poshmark', 'missing']) == {'job-ebay'}
+        assert leases.running_ids(db, []) == set()
+
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        response = client.get(f'{path}/screen', headers=alice)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # Bounded query assertions: single messages read, single listings read, batched job lease read,
+    # and reused jobs/revision_id in activity_response.
+    assert sum('FROM messages' in sql for sql in statements) == 1, statements
+    assert sum('FROM listings' in sql for sql in statements) == 1, statements
+    assert sum('FROM jobs' in sql for sql in statements) <= 3, statements  # 1 batched lease + 1 job list + 1 requested_by for active ebay job
+    assert sum('SELECT jobs.id, jobs.status, jobs.lease_owner, jobs.leased_until' in sql for sql in statements) == 1, statements
+    assert not any('SELECT jobs.status, jobs.lease_owner, jobs.leased_until' in sql for sql in statements), statements
+    assert sum('FROM listing_revisions' in sql for sql in statements) <= 1, statements  # count(*) only; revision came from listings outerjoin
+
+    assert body['conversation']['draft_hold_reason'] == 'Check collar'
+    assert body['conversation']['scheduled_publish_at'] is not None
+    assert body['native_marketplaces']['ebay']['running'] is True
+    assert body['native_marketplaces']['etsy']['running'] is False
+    assert any('Make photo 2 the cover' in w['message'] for w in body['listing']['warnings'])
+
+    # Full parity with individual endpoints.
+    for key, suffix in (
+        ('listing', '/listing'),
+        ('photos', '/photos'),
+        ('messages', '/messages'),
+        ('activity', '/activity'),
+        ('marketplace_listings', '/marketplace-listings'),
+        ('native_marketplaces', '/native-marketplaces'),
+    ):
+        assert body[key] == client.get(path + suffix, headers=alice).json(), key
+    assert body['jobs'] == client.get('/api/jobs', params={'conversation_id': identity}, headers=alice).json()
+    assert body['marketplace_sales'] == client.get(
+        '/api/marketplace-sales', params={'state': 'new', 'conversation_id': identity}, headers=alice,
+    ).json()
+
+
+def test_screen_and_get_conversation_preserve_hold_when_current_revision_is_none(cloud, signing_keys):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Hold Draft'}).json()['id']
+    path = f'/api/conversations/{identity}'
+
+    with Session(engine) as db:
+        db.add(Listing(
+            conversation_id=identity,
+            user_id=USER_ID,
+            current_revision_id=None,
+            draft_hold_reason='Needs measurement',
+            # SQL NULL = NULL is false; scheduled_publish_at must remain None even with both revision ids null.
+            scheduled_status='scheduled',
+            scheduled_revision_id=None,
+            scheduled_publish_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1),
+        ))
+        db.commit()
+
+    screen = client.get(f'{path}/screen', headers=alice)
+    assert screen.status_code == 200, screen.text
+    assert screen.json()['conversation']['draft_hold_reason'] == 'Needs measurement'
+    assert screen.json()['conversation']['scheduled_publish_at'] is None
+    assert screen.json()['activity']['listing_revision_id'] is None
+
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        conv = client.get(path, headers=alice)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+    assert conv.status_code == 200, conv.text
+    assert conv.json()['draft_hold_reason'] == 'Needs measurement'
+    assert conv.json()['scheduled_publish_at'] is None
+    assert sum('listings.draft_hold_reason' in sql for sql in statements) == 1, statements
+
+
+def test_screen_falls_back_to_active_jobs_query_when_job_history_hits_100(cloud, signing_keys):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+
+    from anteroom.models.job import Job
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Busy History'}).json()['id']
+    path = f'/api/conversations/{identity}'
+
+    base = datetime.now(UTC).replace(tzinfo=None)
+    with Session(engine) as db:
+        # 1 older active job + 100 newer completed jobs -> active job is outside the limit(100) window.
+        db.add(Job(
+            id='job-old-active', conversation_id=identity, user_id=USER_ID, approved_revision_id='rev-0',
+            listing_snapshot={}, status='dispatched', current_step='native_poshmark_list',
+            created_at=base - timedelta(minutes=200), updated_at=base - timedelta(minutes=200),
+        ))
+        db.add_all([
+            Job(
+                id=f'job-done-{i:03d}', conversation_id=identity, user_id=USER_ID, approved_revision_id='rev-0',
+                listing_snapshot={}, status='completed', current_step='native_ebay_list',
+                created_at=base - timedelta(minutes=100 - i), updated_at=base - timedelta(minutes=100 - i),
+            )
+            for i in range(100)
+        ])
+        db.commit()
+
+    screen = client.get(f'{path}/screen', headers=alice)
+    assert screen.status_code == 200, screen.text
+    body = screen.json()
+    assert len(body['jobs']) == 100
+    assert body['activity']['busy'] is True
+    assert any('Poshmark' in item for item in body['activity']['items'])
+    assert body['activity'] == client.get(f'{path}/activity', headers=alice).json()
+
+
+def test_save_listing_batches_photo_and_listing_reads_and_preserves_validate_media_422_order(cloud, signing_keys):  # noqa: F811
+    client, engine = cloud
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Jacket'}).json()['id']
+    path = f'/api/conversations/{identity}/listing'
+
+    with Session(engine) as db:
+        db.add_all([
+            Photo(
+                id='p1', conversation_id=identity, user_id=USER_ID, original_filename='front.jpg',
+                stored_filename=f'{USER_ID}/{identity}/p1.jpg', mime_type='image/jpeg', size_bytes=100,
+                display_order=0, checksum='aaa111222333',
+            ),
+            Photo(
+                id='p2', conversation_id=identity, user_id=USER_ID, original_filename='back.jpg',
+                stored_filename=f'{USER_ID}/{identity}/p2.jpg', mime_type='image/jpeg', size_bytes=100,
+                display_order=1, checksum='bbb111222333',
+            ),
+            Photo(
+                id='p-posh', conversation_id=identity, user_id=USER_ID, original_filename='posh.jpg',
+                stored_filename=f'{USER_ID}/{identity}/p-posh.jpg', mime_type='image/jpeg', size_bytes=100,
+                display_order=2, checksum='ccc111222333', marketplace='poshmark',
+            ),
+        ])
+        db.commit()
+
+    first = client.put(path, headers=alice, json={
+        'expected_revision_id': '',
+        'listing': {
+            'title': 'Jacket',
+            'price': 40,
+            'marketplace_photos': {
+                m: ['p1', 'p2'] for m in ('ebay', 'etsy', 'poshmark', 'mercari', 'depop')
+            },
+        },
+    })
+    assert first.status_code == 200, first.text
+    rev_id = first.json()['revision_id']
+
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', record)
+    try:
+        second = client.put(path, headers=alice, json={
+            'expected_revision_id': rev_id,
+            'listing': {
+                'title': 'Denim Jacket',
+                'price': 55,
+                'marketplace_photos': {
+                    m: ['p1', 'p2'] for m in ('ebay', 'etsy', 'poshmark', 'mercari', 'depop')
+                },
+            },
+        })
+    finally:
+        event.remove(engine, 'before_cursor_execute', record)
+
+    assert second.status_code == 200, second.text
+    rev_id = second.json()['revision_id']
+    # Photos loaded once (not 5 per-marketplace checks + 1 validation reload) and Listing+Revision joined once.
+    assert sum('FROM photos' in sql for sql in statements) == 1, statements
+    assert sum('FROM listing_revisions' in sql for sql in statements) == 0, statements
+    assert len(statements) <= 16, statements
+
+    # Structural validation runs BEFORE DB photo existence checks.
+    bad_shape = client.put(path, headers=alice, json={
+        'expected_revision_id': rev_id,
+        'listing': {
+            'title': 'Denim Jacket',
+            'price': 55,
+            'marketplace_photos': {'ebay': ['nonexistent-photo'], 'poshmark': ['p1', 'p1']},
+        },
+    })
+    assert bad_shape.status_code == 422
+    assert bad_shape.json()['detail'] == 'Choose each photo once, in the order to send it'
+
+    # Unknown photo ID and cross-marketplace photo ID are still rejected with the exact 422 message.
+    missing = client.put(path, headers=alice, json={
+        'expected_revision_id': rev_id,
+        'listing': {
+            'title': 'Denim Jacket',
+            'price': 55,
+            'marketplace_photos': {'ebay': ['nonexistent-photo']},
+        },
+    })
+    assert missing.status_code == 422
+    assert missing.json()['detail'] == 'Choose photos from this listing and marketplace form'
+
+    wrong_market = client.put(path, headers=alice, json={
+        'expected_revision_id': rev_id,
+        'listing': {
+            'title': 'Denim Jacket',
+            'price': 55,
+            'marketplace_photos': {'ebay': ['p-posh']},
+        },
+    })
+    assert wrong_market.status_code == 422
+    assert wrong_market.json()['detail'] == 'Choose photos from this listing and marketplace form'

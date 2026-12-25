@@ -1061,3 +1061,56 @@ def test_error_recurring_after_24h_before_expire_sent_mails_immediately(store):
     assert len(sent) == 4
 
 
+def test_idle_tick_performs_single_read_without_write_transactions(store):
+    from sqlalchemy import event
+
+    now, sent = [1000.0], []
+    delivery = EmailDelivery(store, lambda *args: sent.append(args), daily_limit=100, clock=lambda: now[0])
+    # First tick on a fresh store activates lifecycle once; afterwards idle ticks are pure reads.
+    delivery.tick()
+
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement.strip())
+
+    event.listen(store.engine, 'before_cursor_execute', record)
+    try:
+        # Completely empty queue: 1 lightweight read, 0 writes or locks.
+        delivery.tick()
+        assert len(statements) == 1
+        assert statements[0].upper().startswith('SELECT')
+        assert not any(
+            kw in statements[0].upper()
+            for kw in ('INSERT', 'UPDATE', 'DELETE', 'FOR UPDATE', 'BEGIN IMMEDIATE')
+        )
+
+        # Queued future-due warning and muted error: still 1 lightweight read, 0 writes.
+        event.remove(store.engine, 'before_cursor_execute', record)
+        delivery.add(report(logging.WARNING, line=1))
+        muted = report(logging.ERROR, line=2)
+        delivery.add(muted)
+        assert store.triage('ERROR', muted['fingerprint'], status='muted')
+        statements.clear()
+        event.listen(store.engine, 'before_cursor_execute', record)
+
+        delivery.tick()
+        assert len(statements) == 1
+        assert statements[0].upper().startswith('SELECT')
+        assert not any(
+            kw in statements[0].upper()
+            for kw in ('INSERT', 'UPDATE', 'DELETE', 'FOR UPDATE', 'BEGIN IMMEDIATE')
+        )
+        assert sent == []
+    finally:
+        if event.contains(store.engine, 'before_cursor_execute', record):
+            event.remove(store.engine, 'before_cursor_execute', record)
+
+    # Once the warning becomes due, tick() delivers promptly.
+    now[0] += 86400
+    delivery.tick()
+    assert len(sent) == 1
+    assert 'Warnings' in sent[0][0]
+
+
+
