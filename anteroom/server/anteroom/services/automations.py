@@ -26,7 +26,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, overload
 
-from sqlalchemy import String, cast, select, update
+from sqlalchemy import String, cast, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -799,12 +799,7 @@ def list_pending_approvals(db: Session) -> list[dict]:
         .order_by(AutomationApproval.created_at.asc())
         .all()
     )
-    rules = None
-    if any(row.action == "update" for row in rows):
-        from anteroom.services.pricing_rules import active_rules
-
-        rules = active_rules()
-    return [_approval_view(row, db=db, rules=rules) for row in rows]
+    return _approval_views(db, rows)
 
 
 def get_approval(db: Session, approval_id: str) -> AutomationApproval:
@@ -834,37 +829,60 @@ def mark_approval(db: Session, row: AutomationApproval, status: str) -> dict:
     return _approval_view(row, db=db)
 
 
-def _record_dismissal(db: Session, row: AutomationApproval) -> None:
-    """Mark the pending approval outcome once in the run history, without any marketplace attempt."""
-    runs = db.query(AutomationRun).filter(
-        AutomationRun.automation_id == row.automation_id, cast(AutomationRun.summary, String).contains(row.id),
-    ).all()
+def _record_dismissals(db: Session, rows: list[AutomationApproval]) -> None:
+    """Mark pending approval outcomes in the run history in one batched query, without any marketplace attempt."""
+    if not rows:
+        return
+    automation_ids = {row.automation_id for row in rows}
+    runs = (
+        db.query(AutomationRun)
+        .filter(
+            AutomationRun.automation_id.in_(automation_ids),
+            or_(*(cast(AutomationRun.summary, String).contains(row.id) for row in rows)),
+        )
+        .all()
+    )
+    by_auto_and_conv: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        by_auto_and_conv.setdefault((row.automation_id, row.conversation_id), set()).add(row.id)
     for run in runs:
+        if not isinstance(run.summary, dict):
+            continue
         summary = copy.deepcopy(run.summary)
+        changed = False
         for item in summary.get("items") or []:
-            if item.get("conversation_id") != row.conversation_id:
+            conv_id = item.get("conversation_id")
+            if not conv_id:
                 continue
-            matching = [remote for remote in item.get("remote") or [] if remote.get("approval_id") == row.id]
+            dismissed_ids = by_auto_and_conv.get((run.automation_id, conv_id))
+            if not dismissed_ids:
+                continue
+            matching = [
+                remote for remote in item.get("remote") or []
+                if remote.get("approval_id") in dismissed_ids
+            ]
             if not matching:
                 continue
             item["state"] = "dismissed"
             for remote in matching:
                 if remote.get("type") == "approval":
                     remote["state"] = "dismissed"
-        run.summary = summary
+            changed = True
+        if changed:
+            run.summary = summary
 
 
 def dismiss_approval(db: Session, approval_id: str) -> dict:
     """Dismiss a pending proposal locally. Never calls a marketplace."""
     row = _dismiss_pending_approvals(db, [approval_id])[0]
-    return _approval_view(row, db=db)
+    return _approval_views(db, [row])[0]
 
 
 def bulk_dismiss_approvals(db: Session, approval_ids: list[str]) -> list[dict]:
     """Dismiss several pending proposals together; refuse all if any is no longer pending."""
     ids = list(dict.fromkeys(approval_ids))
     rows = _dismiss_pending_approvals(db, ids)
-    return [_approval_view(row, db=db) for row in rows]
+    return _approval_views(db, rows)
 
 
 def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[AutomationApproval]:
@@ -887,13 +905,16 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
         if len(existing) < len(approval_ids):
             raise AutomationError("That approval is gone.", 404)
         raise AutomationError("This approval was already decided.", 409)
-    db.expire_all()
-    rows = [
-        row for row_id in approval_ids
-        if (row := db.get(AutomationApproval, row_id)) is not None
-    ]
+    loaded = (
+        db.query(AutomationApproval)
+        .filter(AutomationApproval.id.in_(approval_ids))
+        .populate_existing()
+        .all()
+    )
+    rows_by_id = {row.id: row for row in loaded}
+    rows = [rows_by_id[row_id] for row_id in approval_ids if row_id in rows_by_id]
+    _record_dismissals(db, rows)
     for row in rows:
-        _record_dismissal(db, row)
         item_events.record_event(
             db,
             row.conversation_id,
@@ -901,7 +922,13 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
             payload={"approval_id": row.id, "decision": "dismissed", "marketplaces": row.marketplaces},
         )
     db.commit()
-    return rows
+    refreshed = (
+        db.query(AutomationApproval)
+        .filter(AutomationApproval.id.in_(approval_ids))
+        .all()
+    )
+    refreshed_by_id = {row.id: row for row in refreshed}
+    return [refreshed_by_id[row_id] for row_id in approval_ids if row_id in refreshed_by_id]
 
 
 def record_approval_result(db: Session, row: AutomationApproval, result: dict) -> None:
@@ -953,7 +980,14 @@ def _brief_field(value: Any) -> str | None:
     return text if len(text) <= 160 else text[:159] + "…"
 
 
-def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_RULES) -> dict | None:
+def _approval_changes(
+    db: Session,
+    row: AutomationApproval,
+    rules: Any = _UNSET_RULES,
+    *,
+    records_by_conv: dict[str, dict[str, dict[str, Any]]] | None = None,
+    revisions_by_id: dict[str, ListingRevision] | None = None,
+) -> dict | None:
     """What the reviewed Update changes from each marketplace's last-sent revision.
 
     Comparing against the last-sent revision rather than the new revision's local
@@ -962,22 +996,43 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     """
     if row.action != "update" or not row.revision_id:
         return None
-    revision = ListingRepo(db).get_revision(row.revision_id)
+    revision = (
+        revisions_by_id.get(row.revision_id)
+        if revisions_by_id is not None
+        else ListingRepo(db).get_revision(row.revision_id)
+    )
     if revision is None or not isinstance(revision.listing_json, dict):
         return None
-    parent = ListingRepo(db).get_revision(revision.parent_revision_id) if revision.parent_revision_id else None
+    if revision.parent_revision_id:
+        parent = (
+            revisions_by_id.get(revision.parent_revision_id)
+            if revisions_by_id is not None
+            else ListingRepo(db).get_revision(revision.parent_revision_id)
+        )
+    else:
+        parent = None
     parent_json = parent.listing_json if parent is not None and isinstance(parent.listing_json, dict) else None
     after = revision.listing_json
 
-    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    if records_by_conv is not None:
+        records = records_by_conv.get(row.conversation_id) or {}
+    else:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
-    records = MarketplaceListingRepo(db).for_conversation(row.conversation_id)
+        records = MarketplaceListingRepo(db).for_conversation(row.conversation_id)
     baselines: dict[str, dict | None] = {}
     known_baselines: list[tuple[datetime, dict]] = []
     for name in row.marketplaces or []:
         record = records.get(name) or {}
         sent_id = record.get("revision_id")
-        sent = ListingRepo(db).get_revision(sent_id) if sent_id else None
+        if sent_id:
+            sent = (
+                revisions_by_id.get(sent_id)
+                if revisions_by_id is not None
+                else ListingRepo(db).get_revision(sent_id)
+            )
+        else:
+            sent = None
         body = sent.listing_json if sent is not None and isinstance(sent.listing_json, dict) else None
         if body is None:
             body = parent_json
@@ -1047,7 +1102,62 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     return {"price": price, "fields": fields, "marketplaces": marketplaces}
 
 
-def _approval_view(row: AutomationApproval, *, db: Session | None = None, rules: Any = _UNSET_RULES) -> dict:
+def _approval_views(db: Session, rows: list[AutomationApproval]) -> list[dict]:
+    if not rows:
+        return []
+    update_rows = [row for row in rows if row.action == "update" and row.revision_id]
+    rules: Any = _UNSET_RULES
+    records_by_conv: dict[str, dict[str, dict[str, Any]]] | None = None
+    revisions_by_id: dict[str, ListingRevision] | None = None
+    if update_rows:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+        from anteroom.services.pricing_rules import active_rules
+
+        rules = active_rules()
+        conv_ids = {row.conversation_id for row in update_rows}
+        records_by_conv = MarketplaceListingRepo(db).for_conversations(conv_ids)
+        rev_ids: set[str] = {row.revision_id for row in update_rows if row.revision_id}
+        for row in update_rows:
+            records = records_by_conv.get(row.conversation_id) or {}
+            for name in row.marketplaces or []:
+                sent_id = (records.get(name) or {}).get("revision_id")
+                if sent_id:
+                    rev_ids.add(sent_id)
+        revisions_by_id = {}
+        if rev_ids:
+            loaded = db.query(ListingRevision).filter(ListingRevision.id.in_(rev_ids)).all()
+            revisions_by_id.update({rev.id: rev for rev in loaded})
+        parent_ids = {
+            rev.parent_revision_id
+            for row in update_rows
+            if row.revision_id
+            and (rev := revisions_by_id.get(row.revision_id)) is not None
+            and rev.parent_revision_id
+            and rev.parent_revision_id not in revisions_by_id
+        }
+        if parent_ids:
+            loaded_parents = db.query(ListingRevision).filter(ListingRevision.id.in_(parent_ids)).all()
+            revisions_by_id.update({rev.id: rev for rev in loaded_parents})
+    return [
+        _approval_view(
+            row,
+            db=db,
+            rules=rules,
+            records_by_conv=records_by_conv,
+            revisions_by_id=revisions_by_id,
+        )
+        for row in rows
+    ]
+
+
+def _approval_view(
+    row: AutomationApproval,
+    *,
+    db: Session | None = None,
+    rules: Any = _UNSET_RULES,
+    records_by_conv: dict[str, dict[str, dict[str, Any]]] | None = None,
+    revisions_by_id: dict[str, ListingRevision] | None = None,
+) -> dict:
     return {
         "id": row.id,
         "automation_id": row.automation_id,
@@ -1061,7 +1171,13 @@ def _approval_view(row: AutomationApproval, *, db: Session | None = None, rules:
         "marketplaces": row.marketplaces or [],
         "status": row.status,
         "state": WAITING_APPROVAL if row.status == "pending" else row.status,
-        "changes": _approval_changes(db, row, rules) if db is not None else None,
+        "changes": _approval_changes(
+            db,
+            row,
+            rules,
+            records_by_conv=records_by_conv,
+            revisions_by_id=revisions_by_id,
+        ) if db is not None else None,
         "created_at": _iso(row.created_at),
         "decided_at": _iso(row.decided_at),
     }
