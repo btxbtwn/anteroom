@@ -188,3 +188,13 @@ test('reads take only their own inputs and no job', async () => {
   await s.connect();
   assert.deepEqual((await s.page('status')).supportedActions, ['marketplace.actions', 'marketplace.regions', 'marketplace.sessions', 'marketplace.sales_history', 'marketplace.promotions', 'marketplace.import', 'marketplace.form.read', 'marketplace.signed_commands', 'marketplace.cloud_connect']);
 });
+
+test('binary and base64 photos share one aggregate relay budget', () => {
+  // Reuse a single buffer to test the 60 MB boundary without allocating 60 MB.
+  const bytes = new Uint8Array(3_000_000);
+  const batch = Array.from({ length: 20 }, (_, i) => ({ id: String(i), mime_type: photo.mime_type, bytes }));
+  assert.equal(CloudMarketplaceProtocol.photos(batch) === batch, true);
+  assert.equal(CloudMarketplaceProtocol.photos([...batch, photo]) === null, true);
+  assert.equal(CloudMarketplaceProtocol.photos([photo, ...batch]) === null, true);
+  assert.equal(CloudMarketplaceProtocol.photos([...batch.slice(1), photo]) !== null, true);
+});

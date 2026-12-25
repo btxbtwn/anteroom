@@ -178,12 +178,11 @@
     return value;
   }
   const MAX_PHOTO_BYTES = 21_000_000;
-  const MAX_TOTAL_PHOTO_BYTES = 60_000_000;
   const MAX_PHOTO_BASE64 = 28_000_000;
   const MAX_TOTAL_PHOTO_BASE64 = 80_000_000;
   function photos(value) {
     if (!Array.isArray(value) || value.length > 30) return null;
-    let totalBytes = 0;
+    // Charge both representations against the original encoded batch limit.
     let totalBase64 = 0;
     for (const photo of value) {
       if (!plain(photo) || Object.keys(photo).some(key => !['id', 'mime_type', 'base64', 'bytes'].includes(key))
@@ -192,8 +191,9 @@
       const hasBase64 = typeof photo.base64 === 'string';
       if (hasBytes === hasBase64) return null;
       if (hasBytes) {
-        totalBytes += photo.bytes.byteLength;
-        if (photo.bytes.byteLength > MAX_PHOTO_BYTES || totalBytes > MAX_TOTAL_PHOTO_BYTES) return null;
+        if (photo.bytes.byteLength > MAX_PHOTO_BYTES) return null;
+        totalBase64 += 4 * Math.ceil(photo.bytes.byteLength / 3);
+        if (totalBase64 > MAX_TOTAL_PHOTO_BASE64) return null;
       } else {
         // Enforce size cap before regex/decode so oversized strings are rejected cheaply.
         totalBase64 += photo.base64.length;
