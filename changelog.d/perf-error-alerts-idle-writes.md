@@ -1,0 +1,1 @@
+- Reduce idle database write traffic from hosted error-alert polling so background alert checks stay read-only when no alerts are due.

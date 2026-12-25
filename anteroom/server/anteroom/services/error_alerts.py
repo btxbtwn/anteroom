@@ -370,8 +370,21 @@ class AlertHandler(logging.Handler):
 
     MAX_QUEUE = 500
     MAX_BATCH = 50
+    IDLE_TICK_INTERVAL = 30.0
+    WEB_IDLE_TICK_INTERVAL = 120.0
 
-    def __init__(self, send=send_email, *, store=None, daily_limit=None, clock=time.time, max_queue: int = MAX_QUEUE):
+    def __init__(
+        self,
+        send=send_email,
+        *,
+        store=None,
+        daily_limit=None,
+        clock=time.time,
+        max_queue: int = MAX_QUEUE,
+        process_role: str | None = None,
+        idle_interval: float | None = None,
+        prune_occurrences: bool | None = None,
+    ):
         super().__init__(logging.WARNING)
         from collections import deque
         from anteroom.repositories.error_email import EmailStore
@@ -384,6 +397,12 @@ class AlertHandler(logging.Handler):
                                       enable_lifecycle=os.environ.get('ANTEROOM_ERROR_EMAIL_LIFECYCLE') == '1',
                                       is_configured=(lambda: bool(resend_api_key())) if send is send_email else None)
         self.max_queue = max(1, int(max_queue))
+        role = os.environ.get("ANTEROOM_PROCESS_ROLE", "all") if process_role is None else process_role
+        self._prune_occurrences = (role != "web") if prune_occurrences is None else bool(prune_occurrences)
+        if idle_interval is None:
+            self._idle_interval = self.WEB_IDLE_TICK_INTERVAL if role == "web" else self.IDLE_TICK_INTERVAL
+        else:
+            self._idle_interval = max(0.05, float(idle_interval))
         self._cond = threading.Condition()
         self._errors: deque[dict[str, Any]] = deque()
         self._warnings: deque[dict[str, Any]] = deque()
@@ -475,12 +494,12 @@ class AlertHandler(logging.Handler):
         while not (self.stopping.is_set() and not batch and not self._has_queued()):
             try:
                 if not batch:
-                    batch = self._take_batch(timeout=30)
+                    batch = self._take_batch(timeout=self._idle_interval)
                 if batch:
                     self._store_batch(batch)
                 if not self.stopping.is_set():
                     self.delivery.tick()
-                    if time.monotonic() >= prune_after:
+                    if self._prune_occurrences and time.monotonic() >= prune_after:
                         self.delivery.store.prune_occurrences(self.delivery.clock())
                         prune_after = time.monotonic() + 1800
             except Exception as exc:
@@ -509,14 +528,14 @@ def _report_uncaught(exc_type, exc, tb, *, thread: str | None = None) -> None:
         "Uncaught exception%s", f" in thread {thread}" if thread else "", exc_info=(exc_type, exc, tb))
 
 
-def install_alerts() -> AlertHandler | None:
+def install_alerts(*, process_role: str | None = None) -> AlertHandler | None:
     """Enable delivery on the hosted operator only; sandbox and Mac never send."""
     global _handler, _previous_hooks
     if os.environ.get("ANTEROOM_ERROR_EMAIL") != "1" or os.environ.get("ANTEROOM_SANDBOX") == "1":
         return None
     if _handler is not None:
         return _handler
-    _handler = AlertHandler()
+    _handler = AlertHandler(process_role=process_role)
     for name in LOGGERS:
         logging.getLogger(name).addHandler(_handler)
     previous_hook, previous_thread_hook = _previous_hooks = sys.excepthook, threading.excepthook
