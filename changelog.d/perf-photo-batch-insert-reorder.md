@@ -1,0 +1,1 @@
+- Speed up multi-photo uploads and photo reordering by batching photo inserts and order updates into constant database round-trips.

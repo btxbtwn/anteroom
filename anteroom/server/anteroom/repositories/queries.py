@@ -12,6 +12,7 @@ import logging
 from sqlalchemy import and_, case, event, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from anteroom.database import json_value
 from anteroom.models.conversation import (
@@ -434,6 +435,46 @@ class ConversationRepo:
         self.db.add(photo)
         return photo
 
+    def insert_photos(
+        self,
+        conv_id: str,
+        stored: list[dict[str, Any]],
+        *,
+        marketplace: str | None = None,
+        uploaded_by: str | None = None,
+        upload_surface: str | None = None,
+    ) -> list[Photo]:
+        """Insert multiple photos with sequential display_order using a single max-order read."""
+        if not stored:
+            return []
+        own = Photo.marketplace.is_(None) if marketplace is None else Photo.marketplace == marketplace
+        highest = (
+            self.db.query(func.max(Photo.display_order))
+            .filter(Photo.conversation_id == conv_id, own)
+            .scalar()
+        )
+        start_order = 0 if highest is None else highest + 1
+        photos = [
+            Photo(
+                conversation_id=conv_id,
+                original_filename=meta["original_filename"],
+                stored_filename=meta["stored_filename"],
+                mime_type=meta["mime_type"],
+                size_bytes=meta["size_bytes"],
+                display_order=start_order + offset,
+                checksum=meta.get("checksum"),
+                width=meta.get("width"),
+                height=meta.get("height"),
+                marketplace=marketplace,
+                uploaded_by=uploaded_by,
+                upload_surface=upload_surface,
+                taken_at=meta.get("taken_at"),
+            )
+            for offset, meta in enumerate(stored)
+        ]
+        self.db.add_all(photos)
+        return photos
+
 
     def get_photos(self, conv_id: str) -> list[Photo]:
         """The item's photos, in item order. Photos added on one marketplace's form are not among them."""
@@ -478,11 +519,32 @@ class ConversationRepo:
 
     def update_photo_order(self, conv_id: str, ordered_ids: list[str]) -> None:
         """Update the item photo order in the caller's transaction."""
-        for idx, photo_id in enumerate(ordered_ids):
-            photo = self.db.query(Photo).filter(Photo.id == photo_id, Photo.conversation_id == conv_id,
-                                                Photo.marketplace.is_(None)).first()
-            if photo:
-                photo.display_order = idx
+        if not ordered_ids:
+            return
+        # Last occurrence wins to match sequential per-ID assignment when duplicates appear.
+        positions = {photo_id: idx for idx, photo_id in enumerate(ordered_ids)}
+        self.db.execute(
+            update(Photo)
+            .where(
+                Photo.conversation_id == conv_id,
+                Photo.marketplace.is_(None),
+                Photo.id.in_(positions),
+            )
+            .values(display_order=case(positions, value=Photo.id)),
+            execution_options={"synchronize_session": False},
+        )
+        for obj in self.db.identity_map.values():
+            if not isinstance(obj, Photo):
+                continue
+            obj_dict = obj.__dict__
+            photo_id = obj_dict.get("id")
+            if (
+                photo_id in positions
+                and obj_dict.get("conversation_id") == conv_id
+                and "marketplace" in obj_dict
+                and obj_dict["marketplace"] is None
+            ):
+                set_committed_value(obj, "display_order", positions[photo_id])
 
 
 class RevisionConflict(ValueError):
