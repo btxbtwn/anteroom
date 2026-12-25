@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1656 — 2026-12-25
+
+- Inventory CSV export now reads compact indexed listing fields instead of full marketplace form JSON blobs, cutting export time and peak memory on large shops.
+
 ## 0.1.1655 — 2026-12-25
 
 - Bulk marketplace preview (`list`, `delist`, `relist`, `update`, `not_listed`) now batch-preloads conversations, revisions, photos, videos, and marketplace listings in constant queries instead of 6–12 queries per item.

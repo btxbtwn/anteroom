@@ -1,1 +1,0 @@
-- Inventory CSV export now reads compact indexed listing fields instead of full marketplace form JSON blobs, cutting export time and peak memory on large shops.
