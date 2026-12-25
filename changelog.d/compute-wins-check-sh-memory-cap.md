@@ -1,0 +1,1 @@
+- Reduce local check memory usage on lower-RAM computers by capping concurrent test and build workers automatically.
