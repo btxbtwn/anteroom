@@ -753,3 +753,69 @@ def test_read_response_returns_etag_304_and_isolates_sellers(monkeypatch):
             assert updated.headers['etag'] != etag
 
     asyncio.run(run())
+
+
+def test_read_response_changes_etag_when_refresh_seconds_payload_changes_without_version_bump(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    now = [100.0]
+    day_state = ['day-1']
+    builds: list[str] = []
+
+    monkeypatch.setattr(snapshots, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(snapshots, '_version', lambda _owner, _name: (('home', 'v1'), ()))
+    monkeypatch.setattr(snapshots, '_load', lambda owner, fn: fn(owner))
+
+    def load(_owner):
+        builds.append(day_state[0])
+        return {'today': day_state[0]}
+
+    def req(if_none_match: str | None = None) -> Request:
+        raw_headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/home', 'headers': raw_headers})
+
+    async def run():
+        with use(context('alice')):
+            first = await cache.read_response(req(), 'home', load, refresh_seconds=60.0)
+            assert first.status_code == 200
+            assert b'day-1' in first.body
+            etag1 = first.headers['etag']
+            assert len(builds) == 1
+
+            # Within refresh_seconds: 304 without rebuilding.
+            now[0] = 130.0
+            cached_304 = await cache.read_response(req(etag1), 'home', load, refresh_seconds=60.0)
+            assert cached_304.status_code == 304
+            assert cached_304.headers['etag'] == etag1
+            assert len(builds) == 1
+
+            # refresh_seconds expires with the SAME DB version, but time-based payload changed.
+            now[0] = 200.0
+            day_state[0] = 'day-2'
+            refreshed = await cache.read_response(req(etag1), 'home', load, refresh_seconds=60.0)
+            assert refreshed.status_code == 200
+            assert b'day-2' in refreshed.body
+            etag2 = refreshed.headers['etag']
+            assert etag2 != etag1
+            assert len(builds) == 2
+
+            # Subsequent poll with the old ETag still gets 200 + day-2; new ETag gets 304.
+            stale_poll = await cache.read_response(req(etag1), 'home', load, refresh_seconds=60.0)
+            assert stale_poll.status_code == 200
+            assert b'day-2' in stale_poll.body
+            assert stale_poll.headers['etag'] == etag2
+
+            fresh_poll = await cache.read_response(req(etag2), 'home', load, refresh_seconds=60.0)
+            assert fresh_poll.status_code == 304
+            assert fresh_poll.headers['etag'] == etag2
+            assert len(builds) == 2
+
+            # If refresh_seconds expires again and payload is unchanged, returns 304 with etag2.
+            now[0] = 300.0
+            unchanged = await cache.read_response(req(etag2), 'home', load, refresh_seconds=60.0)
+            assert unchanged.status_code == 304
+            assert unchanged.headers['etag'] == etag2
+            assert len(builds) == 3
+
+    asyncio.run(run())

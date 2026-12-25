@@ -238,8 +238,9 @@ def _load(context, read):
 _TYPE_ADAPTERS: dict[Any, TypeAdapter[Any]] = {}
 
 
-def _snapshot_etag(seller_id: str, name: str, version: Any) -> str:
-    raw = f'{_app_version()}:{seller_id}:{name}:{version!r}'.encode()
+def _snapshot_etag(seller_id: str, name: str, version: Any, payload: bytes) -> str:
+    payload_hash = hashlib.sha256(payload).hexdigest()[:24]
+    raw = f'{_app_version()}:{seller_id}:{name}:{version!r}:{payload_hash}'.encode()
     return f'"{hashlib.sha256(raw).hexdigest()[:24]}"'
 
 
@@ -302,7 +303,6 @@ class SellerReadSnapshots:
             raise HTTPException(503, 'Cloud data is temporarily unavailable', headers={
                 'Retry-After': '5', 'X-Anteroom-Reason': 'database_unavailable'}) from None
 
-        etag = _snapshot_etag(context.seller_id, name, version)
         now = monotonic()
         encoded = self.serialized.get(key)
         encoded_fresh = (
@@ -310,17 +310,13 @@ class SellerReadSnapshots:
             and encoded[0] == version
             and (refresh_seconds is None or now - encoded[3] < refresh_seconds)
         )
-        headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
-
-        if if_none_match and (refresh_seconds is None or encoded_fresh):
-            if _etag_matches(if_none_match, etag):
-                if encoded_fresh:
-                    self.serialized.move_to_end(key)
+        if encoded_fresh and encoded is not None:
+            etag = encoded[1]
+            headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
+            self.serialized.move_to_end(key)
+            if if_none_match and _etag_matches(if_none_match, etag):
                 note(snapshot=family(name), etag_304=1)
                 return Response(status_code=304, headers=headers)
-
-        if encoded_fresh and encoded is not None:
-            self.serialized.move_to_end(key)
             note(snapshot=family(name), json_cache_hit=1)
             return Response(content=encoded[2], media_type='application/json', headers=headers)
 
@@ -329,15 +325,17 @@ class SellerReadSnapshots:
         completed = self.completed.get(key)
         if completed is not None:
             cached_version, _cached_result, cached_ts = completed
-            etag = _snapshot_etag(context.seller_id, name, cached_version)
-            headers['ETag'] = etag
+            etag = _snapshot_etag(context.seller_id, name, cached_version, payload)
             self.serialized[key] = (cached_version, etag, payload, cached_ts)
             self.serialized.move_to_end(key)
             while len(self.serialized) > 128:
                 self.serialized.popitem(last=False)
-            if if_none_match and _etag_matches(if_none_match, etag):
-                note(snapshot=family(name), etag_304=1)
-                return Response(status_code=304, headers=headers)
+        else:
+            etag = _snapshot_etag(context.seller_id, name, version, payload)
+        headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
+        if if_none_match and _etag_matches(if_none_match, etag):
+            note(snapshot=family(name), etag_304=1)
+            return Response(status_code=304, headers=headers)
         return Response(content=payload, media_type='application/json', headers=headers)
 
     async def read(self, name: str, load: Callable, *, refresh_seconds: float | None = None):
