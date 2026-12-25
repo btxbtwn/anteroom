@@ -43,6 +43,114 @@ def owner(db: Session, marketplace: str, listing_id: str):
     return matches[0] if matches else None
 
 
+def owners_for_listings(
+    db: Session, marketplace: str, listing_ids: list[str],
+) -> dict[str, list[str]]:
+    """Batch-resolve owning conversation IDs for a page of marketplace listing IDs.
+
+    Mirrors ``owner(db, marketplace, listing_id)`` across direct records,
+    ended listing history, journaled Etsy draft URLs, and seller notes in 3
+    constant SQL queries instead of O(rows) LIKE scans.
+    """
+    from sqlalchemy import select
+
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.marketplace_connection import MarketplaceListingHistory
+    from anteroom.models.marketplace_listing import MarketplaceListing
+    from anteroom.services.marketplace_identity import listing_id as listing_id_from_url
+    from anteroom.services.vendoo_import import parse_notes
+
+    norm = (lambda value: value.lower()) if marketplace == "poshmark" else (lambda value: value)
+    wanted_by_norm: dict[str, list[str]] = {}
+    for raw_id in listing_ids:
+        if not raw_id:
+            continue
+        wanted_by_norm.setdefault(norm(raw_id), []).append(raw_id)
+    if not wanted_by_norm:
+        return {}
+
+    etsy_draft_url_to_id: dict[str, str] = {}
+    if marketplace == "etsy":
+        for lid in listing_ids:
+            if lid:
+                etsy_draft_url_to_id[f"https://www.etsy.com/your/shops/me/listing-editor/edit/{lid}"] = lid
+                etsy_draft_url_to_id[f"https://www.etsy.com/your/shops/me/listing-editor/edit/{lid}/"] = lid
+
+    # Track matching conversation IDs per normalized listing ID, preserving existence checks.
+    hits_by_norm: dict[str, set[str]] = {key: set() for key in wanted_by_norm}
+
+    def record(candidate: str | None, conv_id: str | None) -> None:
+        if not candidate or not conv_id:
+            return
+        key = norm(candidate)
+        bucket = hits_by_norm.get(key)
+        if bucket is not None:
+            bucket.add(conv_id)
+
+    for conv_id, lid, ebay_id, url, draft_url in db.execute(
+        select(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.listing_id,
+            MarketplaceListing.ebay_listing_id,
+            MarketplaceListing.listing_url,
+            MarketplaceListing.draft_url,
+        ).where(MarketplaceListing.marketplace == marketplace)
+    ):
+        record(lid, conv_id)
+        record(ebay_id, conv_id)
+        if url:
+            record(listing_id_from_url(marketplace, url), conv_id)
+        if etsy_draft_url_to_id and draft_url:
+            matched_etsy = etsy_draft_url_to_id.get(draft_url)
+            if matched_etsy:
+                record(matched_etsy, conv_id)
+
+    for conv_id, lid, ebay_id, url in db.execute(
+        select(
+            MarketplaceListingHistory.conversation_id,
+            MarketplaceListingHistory.listing_id,
+            MarketplaceListingHistory.ebay_listing_id,
+            MarketplaceListingHistory.listing_url,
+        ).where(MarketplaceListingHistory.marketplace == marketplace)
+    ):
+        record(lid, conv_id)
+        record(ebay_id, conv_id)
+        if url:
+            record(listing_id_from_url(marketplace, url), conv_id)
+
+    for conv_id, raw_notes in db.execute(
+        select(Conversation.id, Conversation.notes).where(Conversation.notes.isnot(None), Conversation.notes != "")
+    ):
+        if not isinstance(raw_notes, str):
+            continue
+        if "vendooListingUrls" not in raw_notes and "marketplaceMarks" not in raw_notes:
+            continue
+        notes = parse_notes(raw_notes)
+        urls = notes.get("vendooListingUrls") or {}
+        marks = notes.get("marketplaceMarks") or {}
+        mark = marks.get(marketplace) if isinstance(marks, dict) else None
+        linked = (
+            urls.get(marketplace) if isinstance(urls, dict) else None,
+            mark.get("url") if isinstance(mark, dict) and mark.get("state") == "listed" else None,
+        )
+        for url in linked:
+            if url:
+                record(listing_id_from_url(marketplace, url), conv_id)
+
+    # Filter out any orphaned MarketplaceListing / History rows whose Conversation was deleted.
+    all_conv_ids = {cid for bucket in hits_by_norm.values() for cid in bucket}
+    existing_convs: set[str] = set()
+    if all_conv_ids:
+        existing_convs = set(db.scalars(select(Conversation.id).where(Conversation.id.in_(all_conv_ids))))
+
+    out: dict[str, list[str]] = {}
+    for key, raw_ids in wanted_by_norm.items():
+        valid = sorted(cid for cid in hits_by_norm[key] if cid in existing_convs)
+        for raw_id in raw_ids:
+            out[raw_id] = valid
+    return out
+
+
 async def download_photos(urls: list[str], collection_id: str) -> list[dict]:
     limit = asyncio.Semaphore(4)
     async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT_SEC, follow_redirects=False, trust_env=False) as client:
@@ -89,8 +197,9 @@ def _match(db: Session, marketplace: str, listing_id: str, snapshot: dict,
     items = [(conv_id, local, title_tokens(local)) for conv_id, local in changed if local and local.strip()]
     value = snapshot.get("price")
     price = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-    match = suggested_match(db, marketplace, listing_id, title, price, items) if items else None
-    close = frozenset(conv_id for _, conv_id, _ in close_titles(title, items)) if compared is None else compared.close
+    close_hits = close_titles(title, items) if items else []
+    match = suggested_match(db, marketplace, listing_id, title, price, items, precomputed_close=close_hits) if close_hits else None
+    close = frozenset(conv_id for _, conv_id, _ in close_hits) if compared is None else compared.close
     if match:
         # Kept for the seller to review on any device, and for their assistant.
         import_reviews.hold(db, marketplace, listing_id, title, price, match)

@@ -974,31 +974,74 @@ def pending_photos(body: Any) -> list[tuple[list[Any], int]]:
     return found
 
 
-def load_pending_photos(pending: list[tuple[list[Any], int]], *, deadline: float) -> None:
-    """Replace each placeholder with its downscaled JPEG, or a line naming a photo that failed.
+_PHOTO_FETCH_CONCURRENCY = 6
 
-    Runs after the call's database session is closed: photo bytes may come from
-    Storage over the network. ``deadline`` is a ``time.monotonic()`` value.
-    """
+
+def _load_one_photo(photo: dict[str, Any], *, deadline: float) -> dict[str, Any]:
     import base64
     import time
 
     from anteroom.services import image_decode
 
-    for content, index in pending:
-        photo = content[index][_PHOTO_PLACEHOLDER]
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            content[index] = {"type": "text", "text": f"Photo {photo['id']} was not loaded in time. Ask for it again."}
-            continue
-        try:
-            # Mac uploads keep the camera's bytes, EXIF orientation included.
-            jpeg = image_decode.jpeg(read_photo(photo["key"], timeout=remaining),
-                                     max_side=photo["max_side"], quality=82)
-        except Exception:  # noqa: BLE001 - one unreadable photo must not fail the others
-            content[index] = {"type": "text", "text": f"Photo {photo['id']} could not be loaded."}
-            continue
-        content[index] = {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return {"type": "text", "text": f"Photo {photo['id']} was not loaded in time. Ask for it again."}
+    try:
+        # Mac uploads keep the camera's bytes, EXIF orientation included.
+        jpeg = image_decode.jpeg(
+            read_photo(photo["key"], timeout=remaining),
+            max_side=photo["max_side"],
+            quality=82,
+        )
+    except Exception:  # noqa: BLE001 - one unreadable photo must not fail the others
+        return {"type": "text", "text": f"Photo {photo['id']} could not be loaded."}
+    return {"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}
+
+
+def load_pending_photos(pending: list[tuple[list[Any], int]], *, deadline: float) -> None:
+    """Replace each placeholder with its downscaled JPEG, or a line naming a photo that failed.
+
+    Runs after the call's database session is closed: photo bytes may come from
+    Storage over the network. ``deadline`` is a ``time.monotonic()`` value.
+    Fetches and decodes multiple photos concurrently with a bounded thread pool
+    (while ``image_decode`` bounds concurrent Pillow decodes) so multi-photo
+    listings do not pay N sequential Storage round-trips.
+    """
+    import concurrent.futures
+    import contextvars
+    import math
+    import time
+
+    if not pending:
+        return
+    if len(pending) == 1:
+        content, index = pending[0]
+        content[index] = _load_one_photo(content[index][_PHOTO_PLACEHOLDER], deadline=deadline)
+        return
+
+    workers = min(len(pending), _PHOTO_FETCH_CONCURRENCY)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="mcp-photos")
+    futures: list[tuple[list[Any], int, dict[str, Any], concurrent.futures.Future[dict[str, Any]]]] = []
+    try:
+        for content, index in pending:
+            photo = content[index][_PHOTO_PLACEHOLDER]
+            ctx = contextvars.copy_context()
+            futures.append((content, index, photo, pool.submit(ctx.run, _load_one_photo, photo, deadline=deadline)))
+
+        timeout = None if math.isinf(deadline) else max(0.0, deadline - time.monotonic())
+        done, _not_done = concurrent.futures.wait([f for _, _, _, f in futures], timeout=timeout)
+        for content, index, photo, fut in futures:
+            if fut in done:
+                try:
+                    content[index] = fut.result()
+                except Exception:  # noqa: BLE001 - one unreadable photo must not fail the others
+                    content[index] = {"type": "text", "text": f"Photo {photo['id']} could not be loaded."}
+            else:
+                fut.cancel()
+                content[index] = {"type": "text", "text": f"Photo {photo['id']} was not loaded in time. Ask for it again."}
+    finally:
+        # Don't block past the caller's deadline if a stalled fetch is still winding down.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def read_photo(key: str, *, timeout: float) -> bytes:

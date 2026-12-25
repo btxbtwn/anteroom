@@ -13,6 +13,7 @@ Seller-enabled automations (``promotion_automations``) review and send through
 the same functions. Nothing here lists, publishes or delists.
 """
 from __future__ import annotations
+from collections.abc import Iterable, Mapping
 from typing import cast as type_cast
 from sqlalchemy.engine import CursorResult
 
@@ -247,20 +248,17 @@ def live_entry(entry: dict, marketplace: str) -> tuple[str | None, str | None]:
     return str(entry["listing_id"]), None
 
 
-def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new_like_at: datetime | None = None) -> str | None:
-    """Why this action may not be sent on this listing now, if anything stops it."""
-    now = _now()
-    eligible = ListingPromotion.state.in_(("sending", "unknown", "done"))
-    if (marketplace, action) == ("mercari", "offer"):
-        # Do not load the listing's lifetime of skipped previews. Recognized
-        # hints last at most 72 hours plus the rounding allowance.
-        eligible = or_(eligible, and_(ListingPromotion.state == "skipped",
-                                      ListingPromotion.finished_at > now - timedelta(hours=73),
-                                      ListingPromotion.finished_at <= now))
-    rows = db.query(ListingPromotion).filter(
-        ListingPromotion.marketplace == marketplace, ListingPromotion.listing_id == listing_id,
-        ListingPromotion.action == action, eligible,
-    ).all()
+_BLOCKING_QUERY_CHUNK_SIZE = 400
+
+
+def _blocking_reason(
+    rows: list[ListingPromotion],
+    marketplace: str,
+    action: str,
+    now: datetime,
+    *,
+    new_like_at: datetime | None = None,
+) -> str | None:
     if any(row.state in ("sending", "unknown") for row in rows):
         return f"An earlier {action} on this listing is unconfirmed. Check it first."
     if marketplace == "mercari" and action == "offer":
@@ -273,10 +271,56 @@ def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new
                     and isinstance(row.finished_at, datetime) and row.finished_at.tzinfo is None
                     and timedelta(0) <= now - row.finished_at < wait):
                 return MERCARI_COOLDOWN_NOTE
-    if action in ("offer", "bundle_offer") and any(row.sent_at and row.sent_at > _now() - OFFER_COOLDOWN
-                                 and (new_like_at is None or row.sent_at >= new_like_at) for row in rows):
+    if action in ("offer", "bundle_offer") and any(
+        row.sent_at and row.sent_at > now - OFFER_COOLDOWN
+        and (new_like_at is None or row.sent_at >= new_like_at)
+        for row in rows
+    ):
         return "An offer was sent on this listing in the last 24 hours."
     return None
+
+
+def blocking_many(
+    db: Session,
+    marketplace: str,
+    listing_ids: Iterable[str],
+    action: str,
+    *,
+    new_like_ats: Mapping[str, datetime | None] | None = None,
+) -> dict[str, str]:
+    """Map each blocked listing_id to why this action may not be sent now."""
+    unique_ids = list(dict.fromkeys(listing_ids))
+    if not unique_ids:
+        return {}
+    now = _now()
+    eligible = ListingPromotion.state.in_(("sending", "unknown", "done"))
+    if (marketplace, action) == ("mercari", "offer"):
+        # Do not load the listing's lifetime of skipped previews. Recognized
+        # hints last at most 72 hours plus the rounding allowance.
+        eligible = or_(eligible, and_(ListingPromotion.state == "skipped",
+                                      ListingPromotion.finished_at > now - timedelta(hours=73),
+                                      ListingPromotion.finished_at <= now))
+    rows_by_listing: dict[str, list[ListingPromotion]] = {}
+    for start in range(0, len(unique_ids), _BLOCKING_QUERY_CHUNK_SIZE):
+        chunk = unique_ids[start:start + _BLOCKING_QUERY_CHUNK_SIZE]
+        for row in db.query(ListingPromotion).filter(
+            ListingPromotion.marketplace == marketplace,
+            ListingPromotion.listing_id.in_(chunk),
+            ListingPromotion.action == action,
+            eligible,
+        ).all():
+            rows_by_listing.setdefault(row.listing_id, []).append(row)
+    blocked: dict[str, str] = {}
+    for listing_id, rows in rows_by_listing.items():
+        new_like_at = new_like_ats.get(listing_id) if new_like_ats is not None else None
+        if reason := _blocking_reason(rows, marketplace, action, now, new_like_at=new_like_at):
+            blocked[listing_id] = reason
+    return blocked
+
+
+def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new_like_at: datetime | None = None) -> str | None:
+    """Why this action may not be sent on this listing now, if anything stops it."""
+    return blocking_many(db, marketplace, [listing_id], action, new_like_ats={listing_id: new_like_at}).get(listing_id)
 
 
 def likes_at_last_offer(db: Session, marketplace: str, listing_id: str) -> int | None:
@@ -286,18 +330,20 @@ def likes_at_last_offer(db: Session, marketplace: str, listing_id: str) -> int |
     return row.like_count if row else None
 
 
-def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[str, dict]:
-    """Each selected item's live listing and its saved offer floor."""
+def _load_floors(
+    db: Session,
+    ids: list[str],
+    marketplace: str,
+) -> tuple[list[Conversation], dict[str, tuple[str | None, str | None]], dict[str, MarketplaceOfferFloor]]:
     from anteroom.services.marketplace_delist import listings_for
 
-    ids = list(dict.fromkeys(conversation_ids[:MAX_ITEMS]))
     if not ids:
-        return {}
+        return [], {}, {}
     convs = db.query(Conversation).filter(Conversation.id.in_(ids)).all()
     by_id = {conv.id: conv for conv in convs}
     ordered = [by_id[conv_id] for conv_id in ids if conv_id in by_id]
     if not ordered:
-        return {}
+        return [], {}, {}
     known = listings_for(db, ordered)
     chosen: dict[str, tuple[str | None, str | None]] = {}
     listing_ids: set[str] = set()
@@ -316,31 +362,93 @@ def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[s
             MarketplaceOfferFloor.listing_id.in_(listing_ids),
         ):
             saved_by_listing[saved.listing_id] = saved
+    return ordered, chosen, saved_by_listing
+
+
+def _floors_payload(
+    ordered: list[Conversation],
+    chosen: dict[str, tuple[str | None, str | None]],
+    saved_by_listing: dict[str, MarketplaceOfferFloor],
+) -> dict[str, dict]:
     result = {}
     for conv in ordered:
         listing_id, reason = chosen[conv.id]
         saved = saved_by_listing.get(listing_id) if listing_id else None
-        result[conv.id] = {"title": conv.title, "listing_id": listing_id, "reason": reason,
-                           "floor": _money(saved.floor_cents) if saved else None}
+        result[conv.id] = {
+            "title": conv.title,
+            "listing_id": listing_id,
+            "reason": reason,
+            "floor": _money(saved.floor_cents) if saved else None,
+        }
     return result
+
+
+def floors(db: Session, conversation_ids: list[str], marketplace: str) -> dict[str, dict]:
+    """Each selected item's live listing and its saved offer floor."""
+    ids = list(dict.fromkeys(conversation_ids[:MAX_ITEMS]))
+    ordered, chosen, saved_by_listing = _load_floors(db, ids, marketplace)
+    return _floors_payload(ordered, chosen, saved_by_listing)
 
 
 def save_floors(db: Session, marketplace: str, prices: dict[str, str]) -> dict[str, dict]:
     """Save the lowest accepted price for each item's live listing. Sends nothing."""
-    for conv_id, given in list(prices.items())[:MAX_ITEMS]:
-        conv = db.get(Conversation, conv_id)
-        listing_id = live_listing(db, conv, marketplace)[0] if conv else None
+    items = list(prices.items())[:MAX_ITEMS]
+    ids = [conv_id for conv_id, _ in items]
+    ordered, chosen, saved_by_listing = _load_floors(db, ids, marketplace)
+    if not ordered:
+        return {}
+
+    # Validate all applicable prices before mutating any rows so a 400 leaves no partial writes.
+    # Collapse duplicate listing_ids in input order (last-write-wins) to avoid UNIQUE conflicts.
+    final_ops: dict[str, tuple[str, int | None]] = {}
+    for conv_id, given in items:
+        listing_id = chosen[conv_id][0] if conv_id in chosen else None
         if not listing_id or given is None:
             continue
         if given == "":
-            db.query(MarketplaceOfferFloor).filter_by(marketplace=marketplace, listing_id=listing_id).delete()
-            db.commit()
+            final_ops[listing_id] = (conv_id, None)
             continue
         try:
-            _save_floor(db, marketplace, listing_id, conv_id, money_cents(given))
+            cents = money_cents(given)
         except ValueError as exc:
             raise PromotionError(400, "Enter each floor as a price, such as 25 or 25.00.") from exc
-    return floors(db, list(prices), marketplace)
+        final_ops[listing_id] = (conv_id, cents)
+
+    to_delete: list[str] = []
+    mutated = False
+    for listing_id, (conv_id, cents) in final_ops.items():
+        existing = saved_by_listing.get(listing_id)
+        if cents is None:
+            if existing is not None:
+                to_delete.append(listing_id)
+                del saved_by_listing[listing_id]
+                db.expunge(existing)
+                mutated = True
+            continue
+        if existing is not None:
+            existing.floor_cents, existing.conversation_id = cents, conv_id
+        else:
+            row = MarketplaceOfferFloor(
+                marketplace=marketplace,
+                listing_id=listing_id,
+                conversation_id=conv_id,
+                floor_cents=cents,
+            )
+            db.add(row)
+            saved_by_listing[listing_id] = row
+        mutated = True
+
+    if to_delete:
+        db.query(MarketplaceOfferFloor).filter(
+            MarketplaceOfferFloor.marketplace == marketplace,
+            MarketplaceOfferFloor.listing_id.in_(to_delete),
+        ).delete(synchronize_session=False)
+
+    # Build payload from in-memory state before commit() expires ORM instances.
+    result = _floors_payload(ordered, chosen, saved_by_listing)
+    if mutated:
+        db.commit()
+    return result
 
 
 def _save_floor(db: Session, marketplace: str, listing_id: str, conv_id: str, cents: int) -> None:

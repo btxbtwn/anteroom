@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -141,6 +141,26 @@ class JobLeases:
         row = db.execute(select(Job.status, Job.lease_owner, Job.leased_until).where(Job.id == job_id)).first()
         return row is not None and self._held_elsewhere(*row)
 
+    def running_ids(self, db: Session, job_ids: Iterable[str]) -> set[str]:
+        wanted = {job_id for job_id in job_ids if job_id}
+        if not wanted:
+            return set()
+        running = {job_id for job_id in wanted if job_id in self._live}
+        if self.owner is None:
+            # The only process: its memory is the whole answer, with no database read.
+            return running
+        remaining = wanted - running
+        if not remaining:
+            return running
+        now = _now()
+        rows = db.execute(
+            select(Job.id, Job.status, Job.lease_owner, Job.leased_until).where(Job.id.in_(remaining))
+        )
+        for job_id, status, lease_owner, leased_until in rows:
+            if self._held_elsewhere(status, lease_owner, leased_until, now):
+                running.add(job_id)
+        return running
+
     def interrupt(self, db: Session, job_id: str, error: str, now: datetime) -> bool:
         """Fail a running job no process holds. False when its owner renewed it first."""
         if job_id in self._live:
@@ -245,6 +265,10 @@ def release_api_job(job_id: str) -> None:
 
 def job_is_live(db: Session, job_id: str) -> bool:
     return _process.is_running(db, job_id)
+
+
+def live_job_ids(db: Session, job_ids: Iterable[str]) -> set[str]:
+    return _process.running_ids(db, job_ids)
 
 
 def request_job_cancel(db: Session, job_id: str) -> bool:

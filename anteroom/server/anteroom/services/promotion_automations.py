@@ -1409,12 +1409,15 @@ def _filter_like_events(
             ListingPromotion.note.is_(None),
             ~ListingPromotion.note.startswith("no new likers since the last offer")),
     ).group_by(ListingPromotion.listing_id).all())
-    return {
+    candidates = {
         key: at for key, at in events.items()
         if key in covered
         and not (key in checked and at < checked[key].replace(microsecond=checked[key].microsecond // 1000 * 1000))
-        and not promotions.blocking(db, marketplace, key, "offer", new_like_at=at)
     }
+    if not candidates:
+        return {}
+    blocked = promotions.blocking_many(db, marketplace, list(candidates), "offer", new_like_ats=candidates)
+    return {key: at for key, at in candidates.items() if key not in blocked}
 
 
 async def check_new_likes(

@@ -7,6 +7,10 @@ if [[ -z "${RUNNER_TEMP:-}" ]]; then
   trap 'rm -rf "$RUNNER_TEMP"' EXIT
 fi
 
+echo "Test option picker search"
+xcrun swiftc Sources/Editor/OptionSearch.swift Tests/OptionSearchTests.swift -o "$RUNNER_TEMP/option-tests"
+"$RUNNER_TEMP/option-tests"
+
 echo "Test stream framing"
 xcrun swiftc Sources/API/StreamFrame.swift Tests/StreamFramesTests.swift -o "$RUNNER_TEMP/stream-tests"
 "$RUNNER_TEMP/stream-tests"

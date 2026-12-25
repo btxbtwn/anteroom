@@ -438,7 +438,7 @@ class ConversationRepo:
     def get_photos(self, conv_id: str) -> list[Photo]:
         """The item's photos, in item order. Photos added on one marketplace's form are not among them."""
         return (self.db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None))
-                .order_by(Photo.display_order).all())
+                .order_by(Photo.display_order, Photo.id).all())
 
     def get_all_photos(self, conv_id: str) -> list[Photo]:
         """The item's photos, then each marketplace's own, in the order they were added."""

@@ -24,11 +24,13 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.repositories.queries import ConversationRepo
 from anteroom.services.service_context import current
 
 _PLACEHOLDER = "_anteroom_generation"
+_QUERY_CHUNK_SIZE = 400
 # The hosted app's per-seller budget for new background work, set by the route:
 # each draft queued here takes from it, as each Generate in the app does.
 submission_limit: ContextVar[Callable[[], None] | None] = ContextVar("mcp_submission_limit", default=None)
@@ -129,21 +131,48 @@ def _reads(args: dict[str, Any]) -> dict[str, Any] | None:
     return {**wanted, "garment": garment}
 
 
-def _why_not(db: Session, conv_id: str) -> str | None:
+def _preload_readiness(
+    db: Session, ids: list[str],
+) -> tuple[dict[str, Conversation], set[str], dict[str, list[Photo]]]:
+    """Batch-load conversations, live-marketplace flags, and item photos (marketplace is None)."""
+    convs: dict[str, Conversation] = {}
+    live_ids: set[str] = set()
+    photos_by_conv: dict[str, list[Photo]] = {cid: [] for cid in ids}
+    for start in range(0, len(ids), _QUERY_CHUNK_SIZE):
+        chunk = ids[start:start + _QUERY_CHUNK_SIZE]
+        for conv in db.scalars(select(Conversation).where(Conversation.id.in_(chunk))):
+            convs[conv.id] = conv
+        live_ids.update(db.scalars(
+            select(MarketplaceListing.conversation_id)
+            .where(MarketplaceListing.conversation_id.in_(chunk), MarketplaceListing.state.in_(LIVE_STATES))
+            .distinct()
+        ))
+        for photo in db.scalars(
+            select(Photo)
+            .where(Photo.conversation_id.in_(chunk), Photo.marketplace.is_(None))
+            .order_by(Photo.display_order)
+        ):
+            photos_by_conv.setdefault(photo.conversation_id, []).append(photo)
+    return convs, live_ids, photos_by_conv
+
+
+def _why_not(
+    conv_id: str,
+    conv: Conversation | None,
+    *,
+    is_live: bool,
+    has_photos: bool,
+) -> str | None:
     """Why this item is not generated, or None when it is a draft with photos."""
-    repo = ConversationRepo(db)
-    conv = repo.get(conv_id)
     if conv is None:
         return "Listing not found."
     if conv.status == "in_progress" or _reading_on_the_mac(conv_id):
         return "Already generating."
     if conv.status != "draft":
         return f"Not a draft (it is {conv.status}): generating would rewrite a listing buyers see."
-    live = db.scalar(select(MarketplaceListing.id).where(
-        MarketplaceListing.conversation_id == conv_id, MarketplaceListing.state.in_(LIVE_STATES)).limit(1))
-    if live is not None:
+    if is_live:
         return "Live on a marketplace: generating would rewrite a listing buyers see."
-    if not repo.get_photos(conv_id):
+    if not has_photos:
         return "No photos to generate from. Add its photos first."
     return None
 
@@ -158,16 +187,25 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
     skipped: list[dict[str, str]] = []
     ready: list[str] = []
     warnings: list[dict[str, str]] = []
-    from anteroom.services.photo_roles import roles_for_conversation, warning_for_roles
+    from anteroom.services.photo_roles import roles_for_conversations, warning_for_roles
 
+    convs, live_ids, photos_by_conv = _preload_readiness(db, ids)
     for conv_id in ids:
-        reason = _why_not(db, conv_id)
+        reason = _why_not(
+            conv_id,
+            convs.get(conv_id),
+            is_live=conv_id in live_ids,
+            has_photos=bool(photos_by_conv.get(conv_id)),
+        )
         if reason is not None:
             skipped.append({"conversation_id": conv_id, "reason": reason})
         else:
             ready.append(conv_id)
-            if message := warning_for_roles(roles_for_conversation(db, conv_id)):
-                warnings.append({"conversation_id": conv_id, "field": "photos", "message": message})
+
+    roles_by_conv = roles_for_conversations(db, ready, photos_by_conv=photos_by_conv)
+    for conv_id in ready:
+        if message := warning_for_roles(roles_by_conv.get(conv_id, ())):
+            warnings.append({"conversation_id": conv_id, "field": "photos", "message": message})
     db.rollback()
     if current() is None:
         # On the Mac generation runs in this process: start it once the session is closed.

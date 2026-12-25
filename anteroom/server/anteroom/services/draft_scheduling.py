@@ -22,12 +22,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
 from anteroom.models.automation import DraftScheduleCadence, ScheduledPublishLog
-from anteroom.models.conversation import Conversation, Photo, new_id
+from anteroom.models.bundle import BundleComponent
+from anteroom.models.conversation import Conversation, Message, Photo, new_id
 from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_values import ValidationResult
@@ -1080,6 +1081,41 @@ def unschedule_on_sale(db: Session, conv_id: str | None) -> bool:
     return cleared
 
 
+_BULK_CHUNK_SIZE = 400
+
+
+def _iter_chunks(items: list[str], size: int = _BULK_CHUNK_SIZE):
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _is_sold_or_has_sale_preloaded(
+    db: Session,
+    conv: Conversation,
+    listing: Listing | None,
+    revision: ListingRevision | None,
+    sales: list[MarketplaceSale],
+) -> bool:
+    if conv.status == "sold":
+        return True
+    marks = parse_notes(conv.notes).get("marketplaceMarks")
+    if isinstance(marks, dict) and any(
+        isinstance(entry, dict) and entry.get("state") == "sold"
+        for entry in marks.values()
+    ):
+        return True
+    if sales:
+        return _is_sold_or_has_sale(db, conv)
+    if listing is None or not listing.current_revision_id or revision is None:
+        return False
+    if revision.source == "native_schema":
+        declared_qty, _baseline_at, _from_sync = _quantity_baseline(db, conv.id)
+        return declared_qty == 0
+    if not isinstance(revision.listing_json, dict):
+        return False
+    return revision_quantity(revision) == 0
+
+
 def bulk_schedule(
     db: Session,
     conv_ids: list[str],
@@ -1098,38 +1134,370 @@ def bulk_schedule(
     unique_ids = list(dict.fromkeys(str(item) for item in conv_ids if item))[:MAX_BULK_SCHEDULE]
     if not unique_ids:
         raise SchedulePublishError("Select at least one draft to schedule.")
-    scheduled: list[dict[str, Any]] = []
-    failed: list[dict[str, str]] = []
-    for conv_id in unique_ids:
-        try:
-            scheduled.append(
-                schedule_draft(
-                    db,
-                    conv_id,
-                    publish_at=publish_at,
-                    marketplaces=marketplaces,
-                    confirm=True,
-                    now=now,
-                    mode=mode,
-                    timezone=timezone,
+
+    moment = _as_naive_utc(now) if now is not None else _now()
+    when: datetime | None = None
+    try:
+        markets = _normalize_marketplaces(marketplaces)
+        if mode == "specific":
+            if publish_at is None:
+                raise SchedulePublishError("Choose a future date and time to schedule publishing.")
+            when = _as_naive_utc(publish_at)
+            if when <= moment:
+                raise SchedulePublishError("Choose a future date and time to schedule publishing.")
+    except SchedulePublishError as exc:
+        return {
+            "scheduled": [],
+            "failed": [{"conversation_id": cid, "error": exc.detail} for cid in unique_ids],
+        }
+
+    from anteroom.services import bundles
+    from anteroom.services.photo_roles import roles_for_conversation
+    from anteroom.services.pricing_rules import active_rules
+
+    convs_by_id: dict[str, Conversation] = {}
+    listings_by_id: dict[str, Listing] = {}
+    sales_by_conv: dict[str, list[MarketplaceSale]] = {}
+    component_conv_ids: set[str] = set()
+    bundle_components_map: dict[str, list[str]] = {}
+    all_photos_by_conv: dict[str, list[Photo]] = {}
+    system_msgs_by_conv: dict[str, list[Message]] = {}
+    videos_by_conv: dict[str, list[ListingVideo]] = {}
+    id_set = set(unique_ids)
+
+    for chunk in _iter_chunks(unique_ids):
+        for conv in db.query(Conversation).filter(Conversation.id.in_(chunk)).all():
+            convs_by_id[conv.id] = conv
+        for listing in (
+            db.query(Listing)
+            .filter(Listing.conversation_id.in_(chunk))
+            .order_by(Listing.conversation_id)
+            .with_for_update()
+            .all()
+        ):
+            listings_by_id[listing.conversation_id] = listing
+        for sale in (
+            db.query(MarketplaceSale)
+            .filter(
+                MarketplaceSale.conversation_id.in_(chunk),
+                MarketplaceSale.order_status.in_((*PAID_STATUSES, "cancellation_pending")),
+            )
+            .all()
+        ):
+            if sale.conversation_id is not None:
+                sales_by_conv.setdefault(sale.conversation_id, []).append(sale)
+        for bundle_id, comp_id in (
+            db.query(BundleComponent.bundle_conversation_id, BundleComponent.component_conversation_id)
+            .filter(
+                or_(
+                    BundleComponent.component_conversation_id.in_(chunk),
+                    BundleComponent.bundle_conversation_id.in_(chunk),
                 )
             )
+            .all()
+        ):
+            if comp_id in id_set:
+                component_conv_ids.add(comp_id)
+            if bundle_id in id_set:
+                bundle_components_map.setdefault(bundle_id, []).append(comp_id)
+        for photo in (
+            db.query(Photo)
+            .filter(Photo.conversation_id.in_(chunk))
+            .order_by(Photo.conversation_id, Photo.display_order, Photo.created_at, Photo.id)
+            .all()
+        ):
+            all_photos_by_conv.setdefault(photo.conversation_id, []).append(photo)
+        for msg in (
+            db.query(Message)
+            .filter(Message.conversation_id.in_(chunk), Message.role == "system")
+            .order_by(Message.conversation_id, Message.created_at)
+            .all()
+        ):
+            system_msgs_by_conv.setdefault(msg.conversation_id, []).append(msg)
+        for video in (
+            db.query(ListingVideo)
+            .filter(ListingVideo.conversation_id.in_(chunk))
+            .order_by(ListingVideo.conversation_id, ListingVideo.id)
+            .all()
+        ):
+            videos_by_conv.setdefault(video.conversation_id, []).append(video)
+
+    # Preload current revisions for all batch listings (and any bundle components not in batch).
+    extra_comp_ids = list(
+        {
+            comp_id
+            for comp_ids in bundle_components_map.values()
+            for comp_id in comp_ids
+            if comp_id not in listings_by_id
+        }
+    )
+    comp_listings_by_id: dict[str, Listing] = dict(listings_by_id)
+    for chunk in _iter_chunks(extra_comp_ids):
+        for listing in db.query(Listing).filter(Listing.conversation_id.in_(chunk)).all():
+            comp_listings_by_id[listing.conversation_id] = listing
+
+    rev_ids = list(
+        {
+            listing.current_revision_id
+            for listing in comp_listings_by_id.values()
+            if listing.current_revision_id
+        }
+    )
+    revs_by_id: dict[str, ListingRevision] = {}
+    for chunk in _iter_chunks(rev_ids):
+        for rev in db.query(ListingRevision).filter(ListingRevision.id.in_(chunk)).all():
+            revs_by_id[rev.id] = rev
+
+    current_rules = active_rules()
+    staged: list[tuple[str, Conversation, Listing, ListingRevision, ValidationResult, str | None, str]] = []
+    failed: list[dict[str, str]] = []
+
+    for conv_id in unique_ids:
+        try:
+            conv = convs_by_id.get(conv_id)
+            if conv is None:
+                raise SchedulePublishError("Listing not found.", 404)
+            listing = listings_by_id.get(conv_id)
+            revision = (
+                revs_by_id.get(listing.current_revision_id)
+                if listing is not None and listing.current_revision_id
+                else None
+            )
+            if _is_sold_or_has_sale_preloaded(db, conv, listing, revision, sales_by_conv.get(conv_id, [])):
+                raise SchedulePublishError("Sold items cannot be scheduled for publishing.", 409)
+            if conv_id in component_conv_ids:
+                raise SchedulePublishError(
+                    "This item is part of a bundle. Unbundle it before listing or selling it separately.",
+                    409,
+                )
+            if conv_id in bundle_components_map:
+                comp_jsons: list[dict[str, Any]] = []
+                for comp_id in bundle_components_map[conv_id]:
+                    comp_listing = comp_listings_by_id.get(comp_id)
+                    comp_rev = (
+                        revs_by_id.get(comp_listing.current_revision_id)
+                        if comp_listing is not None and comp_listing.current_revision_id
+                        else None
+                    )
+                    if comp_rev is not None and isinstance(comp_rev.listing_json, dict):
+                        comp_jsons.append(comp_rev.listing_json)
+                bundle_json = (
+                    revision.listing_json
+                    if revision is not None and isinstance(revision.listing_json, dict)
+                    else None
+                )
+                support_map = bundles.evaluate_bundle_marketplace_support(comp_jsons, bundle_json)
+                for market in markets:
+                    support = support_map.get(market)
+                    if support and not support["supported"]:
+                        raise SchedulePublishError(
+                            support["reason"] or f"{market.title()} does not support this bundle combination.",
+                            409,
+                        )
+            if listing is None or not listing.current_revision_id:
+                raise SchedulePublishError("Save a complete draft before marking it Ready to list.")
+            refuse_held(listing)
+            if revision is None or not isinstance(revision.listing_json, dict):
+                raise SchedulePublishError("Save a complete draft before marking it Ready to list.")
+            all_photos = all_photos_by_conv.get(conv_id, [])
+            item_photos = [p for p in all_photos if p.marketplace is None]
+            validation = validate_listing(
+                copy.deepcopy(revision.listing_json),
+                len(item_photos),
+                require_photos=True,
+                selected_marketplaces=markets,
+                photo_roles=roles_for_conversation(
+                    db, conv_id, item_photos, messages=system_msgs_by_conv.get(conv_id, [])
+                ),
+            )
+            if not validation.valid:
+                first = (
+                    validation.errors[0].get("message")
+                    if validation.errors and isinstance(validation.errors[0], dict)
+                    else "Fix validation errors first."
+                )
+                raise SchedulePublishError(f"Draft is not valid yet: {first}")
+            rate = _confirmed_ebay_rate(revision.listing_json, markets, None)
+            if listing.scheduled_status == "publishing":
+                raise SchedulePublishError("This draft is currently publishing and cannot be rescheduled yet.", 409)
+            digest, _ = _schedule_content_digest(
+                db,
+                conv_id,
+                markets,
+                rules=current_rules,
+                use_given_rules=True,
+                photos=all_photos,
+                videos=videos_by_conv.get(conv_id, []),
+            )
+            staged.append((conv_id, conv, listing, revision, validation, rate, digest))
         except SchedulePublishError as exc:
-            db.rollback()
             failed.append({"conversation_id": conv_id, "error": exc.detail})
+
+    if not staged:
+        return {"scheduled": [], "failed": failed}
+
+    if mode == "cadence":
+        if timezone and db.query(DraftScheduleCadence.id).first() is None:
+            try:
+                tz_name, _ = _validate_timezone(timezone)
+            except SchedulePublishError as exc:
+                for conv_id, *_ in staged:
+                    failed.append({"conversation_id": conv_id, "error": exc.detail})
+                return {"scheduled": [], "failed": failed}
+            default_cfg = _CadenceConfig(
+                daily_limit=DEFAULT_CADENCE_DAILY_LIMIT,
+                window_start=DEFAULT_CADENCE_WINDOW_START,
+                window_end=DEFAULT_CADENCE_WINDOW_END,
+                weekdays=DEFAULT_CADENCE_WEEKDAYS,
+                timezone=tz_name,
+                start_next_day=True,
+                configured=True,
+            )
+            _upsert_cadence_row(db, default_cfg, moment)
+
+        needs_new_pos = any(
+            not (listing.scheduled_mode == "cadence" and listing.scheduled_queue_position is not None)
+            for _, _, listing, *_ in staged
+        )
+        next_pos = 0
+        if needs_new_pos:
+            max_pos = (
+                db.query(func.max(Listing.scheduled_queue_position))
+                .filter(Listing.scheduled_status == "scheduled", Listing.scheduled_mode == "cadence")
+                .scalar()
+                or 0
+            )
+            next_pos = int(max_pos)
+
+        for _conv_id, _conv, listing, revision, validation, rate, digest in staged:
+            keep_pos = (
+                listing.scheduled_mode == "cadence"
+                and listing.scheduled_queue_position is not None
+            )
+            listing.validation_status = "valid"
+            listing.validation_errors = validation.errors + validation.warnings
+            listing.ready_to_list = True
+            listing.scheduled_marketplaces = markets
+            listing.scheduled_revision_id = revision.id
+            listing.scheduled_confirmed_at = moment
+            listing.scheduled_status = "scheduled"
+            listing.scheduled_error = None
+            listing.scheduled_content_digest = digest
+            listing.scheduled_requested_by = None
+            listing.scheduled_agent_ref = None
+            listing.scheduled_ebay_ad_rate = rate
+            if not keep_pos:
+                next_pos += 1
+                listing.scheduled_queue_position = next_pos
+            listing.scheduled_mode = "cadence"
+            listing.scheduled_publish_at = None
+
+        db.flush()
+        reflow_cadence(db, now=moment, commit=False)
+        for _conv_id, _conv, listing, *_ in staged:
+            if listing.scheduled_publish_at is None:
+                raise SchedulePublishError("Could not assign an open cadence slot for this draft.")
+    else:
+        assert when is not None
+        for _conv_id, _conv, listing, revision, validation, rate, digest in staged:
+            listing.validation_status = "valid"
+            listing.validation_errors = validation.errors + validation.warnings
+            listing.ready_to_list = True
+            listing.scheduled_marketplaces = markets
+            listing.scheduled_revision_id = revision.id
+            listing.scheduled_confirmed_at = moment
+            listing.scheduled_status = "scheduled"
+            listing.scheduled_error = None
+            listing.scheduled_content_digest = digest
+            listing.scheduled_requested_by = None
+            listing.scheduled_agent_ref = None
+            listing.scheduled_ebay_ad_rate = rate
+            listing.scheduled_mode = "specific"
+            listing.scheduled_queue_position = None
+            listing.scheduled_publish_at = when
+        db.flush()
+        reflow_cadence(db, now=moment, commit=False)
+
+    scheduled: list[dict[str, Any]] = []
+    for conv_id, conv, listing, revision, _validation, rate, _digest in staged:
+        scheduled_for = listing.scheduled_publish_at
+        assert scheduled_for is not None
+        log_results = {
+            key: value
+            for key, value in {
+                "confirmed_ebay_ad_rate": rate,
+                "mode": mode,
+            }.items()
+            if value is not None
+        }
+        db.add(ScheduledPublishLog(
+            id=new_id(),
+            conversation_id=conv_id,
+            revision_id=revision.id,
+            marketplaces=markets,
+            scheduled_for=scheduled_for,
+            status="scheduled",
+            results=log_results or None,
+            created_at=moment,
+        ))
+        scheduled.append(schedule_view(listing, conv))
+
+    db.commit()
     return {"scheduled": scheduled, "failed": failed}
 
 
 def bulk_unschedule(db: Session, conv_ids: list[str], *, reason: str | None = None) -> dict[str, Any]:
     unique_ids = list(dict.fromkeys(str(item) for item in conv_ids if item))[:MAX_BULK_SCHEDULE]
-    unscheduled: list[dict[str, Any]] = []
+    if not unique_ids:
+        return {"unscheduled": [], "failed": []}
+
+    convs_by_id: dict[str, Conversation] = {}
+    listings_by_id: dict[str, Listing] = {}
+    for chunk in _iter_chunks(unique_ids):
+        for conv in db.query(Conversation).filter(Conversation.id.in_(chunk)).all():
+            convs_by_id[conv.id] = conv
+        for listing in (
+            db.query(Listing)
+            .filter(Listing.conversation_id.in_(chunk))
+            .order_by(Listing.conversation_id)
+            .with_for_update()
+            .all()
+        ):
+            listings_by_id[listing.conversation_id] = listing
+
+    result_pairs: list[tuple[Listing | None, Conversation]] = []
     failed: list[dict[str, str]] = []
+    any_cleared = False
+    any_listing = False
+    clear_reason = reason or "Unscheduled by seller."
+
     for conv_id in unique_ids:
-        try:
-            unscheduled.append(unschedule_draft(db, conv_id, reason=reason))
-        except SchedulePublishError as exc:
-            db.rollback()
-            failed.append({"conversation_id": conv_id, "error": exc.detail})
+        conv = convs_by_id.get(conv_id)
+        if conv is None:
+            failed.append({"conversation_id": conv_id, "error": "Listing not found."})
+            continue
+        listing = listings_by_id.get(conv_id)
+        if listing is None:
+            result_pairs.append((None, conv))
+            continue
+        if listing.scheduled_status == "publishing":
+            failed.append({
+                "conversation_id": conv_id,
+                "error": "This draft is currently publishing and cannot be unscheduled.",
+            })
+            continue
+        if _clear_schedule(db, listing, reason=clear_reason):
+            any_cleared = True
+        any_listing = True
+        result_pairs.append((listing, conv))
+
+    if any_cleared:
+        db.flush()
+        reflow_cadence(db, commit=False)
+
+    unscheduled = [schedule_view(listing, conv) for listing, conv in result_pairs]
+    if any_listing:
+        db.commit()
     return {"unscheduled": unscheduled, "failed": failed}
 
 

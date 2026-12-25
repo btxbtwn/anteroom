@@ -75,25 +75,35 @@ def inventory_csv(db: Session):
     for row in load_rows(db):
         costs.setdefault(row.conversation_id, row.cost)
     links = MarketplaceListingRepo(db).listing_urls()
-    query = db.query(Conversation, ListingRevision.listing_json).outerjoin(Listing, Listing.conversation_id == Conversation.id).outerjoin(
-        ListingRevision, ListingRevision.id == Listing.current_revision_id,
-    ).order_by(Conversation.created_at, Conversation.id)
+    query = (
+        db.query(
+            Conversation.id,
+            Conversation.title,
+            Conversation.status,
+            Conversation.notes,
+            ListingRevision.inventory_fields,
+            ListingRevision.listing_json["description"],
+        )
+        .outerjoin(Listing, Listing.conversation_id == Conversation.id)
+        .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+        .order_by(Conversation.created_at, Conversation.id)
+    )
 
     def rows():
-        for conv, raw in query.yield_per(500):
-            listing = raw if isinstance(raw, dict) else {}
-            notes = parse_notes(conv.notes)
+        for conv_id, conv_title, conv_status, conv_notes, inv_fields, description in query.yield_per(500):
+            listing = inv_fields if isinstance(inv_fields, dict) else {}
+            notes = parse_notes(conv_notes)
             imported, marks, delists = notes.get("vendooListingUrls"), notes.get("marketplaceMarks"), notes.get("marketplaceDelists")
             urls = []
             for marketplace in sales_ledger.MARKETPLACES:
                 mark = marks.get(marketplace) if isinstance(marks, dict) else None
                 deleted = delists.get(marketplace) if isinstance(delists, dict) else None
-                url, _source = current_listing(marketplace, links.get(conv.id, {}).get(marketplace),
+                url, _source = current_listing(marketplace, links.get(conv_id, {}).get(marketplace),
                                                imported.get(marketplace) if isinstance(imported, dict) else None,
                                                mark if isinstance(mark, dict) else {}, deleted if isinstance(deleted, dict) else {})
                 reference = listing_reference(marketplace, url)
                 urls.append(text(reference[1]) if reference else "")
-            yield [text(conv.id), text(conv.title), text(listing.get("description")), text(conv.status), text(listing.get("sku")),
-                   number(listing.get("price")), number(costs.get(conv.id)), number(listing.get("quantity")),
+            yield [text(conv_id), text(conv_title), text(description), text(conv_status), text(listing.get("sku")),
+                   number(listing.get("price")), number(costs.get(conv_id)), number(listing.get("quantity")),
                    text(listing.get("brand")), text(listing.get("category_path")), *urls]
     return _csv(headers, rows())

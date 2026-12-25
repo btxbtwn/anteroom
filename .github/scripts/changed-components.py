@@ -36,10 +36,17 @@ LONG_SUITES = ("backend", "browser")
 # Files every job reads: a change here runs everything.
 CI_FILES = (".github/workflows/ci.yml", ".github/workflows/dependency-audit.yml", ".github/scripts/", "check.sh")
 
+# Only exempt known standalone tools. test_xcodegen_installer.py also runs
+# test_cloud_setup.py, which uses the real post-generation hook but stubs test-models.sh.
+IOS_STANDALONE_TOOLS = {
+    "anteroom-ios/tools/test-models.sh",
+    "anteroom-ios/tools/build-layout-review.sh",
+    "anteroom-ios/tools/verify-release.sh",
+}
+IOS_READ_BY_BACKEND = ("anteroom-ios/tools/", "anteroom-ios/ci_scripts/")
+
 # Changes that no test job reads. Release notes and the changelog are checked
 # by the Changelog job, which always runs.
-# Read by backend tests although no Studio code uses them (test_xcodegen_installer.py).
-IOS_READ_BY_BACKEND = ("anteroom-ios/tools/", "anteroom-ios/ci_scripts/")
 NOT_STUDIO = (
     "webhook-relay/",
     "anteroom-ios/",
@@ -100,6 +107,8 @@ def components(files: list[str]) -> dict[str, bool]:
             selected.update(COMPONENTS)
         elif path.startswith("webhook-relay/"):
             selected.add("relay")
+        elif path in IOS_STANDALONE_TOOLS:
+            continue
         elif path.startswith(STUDIO_GENERATED) or path.startswith("contracts/") or path.startswith(IOS_READ_BY_BACKEND):
             selected.update(("backend", "health"))
         elif path.startswith(NOT_STUDIO) or ("/" not in path and path.endswith(".md")):

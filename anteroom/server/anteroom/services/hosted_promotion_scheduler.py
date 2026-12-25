@@ -50,7 +50,8 @@ def _prepare_seller(db, owner: str, recovered: set[str]) -> None:
 
 async def check_seller(owner: str, recovered: set[str]) -> None:
     with use(for_seller(owner)):
-        await in_worker_session(_prepare_seller, owner, recovered)
+        if owner not in recovered:
+            await in_worker_session(_prepare_seller, owner, recovered)
         # Listed dates and live listings come from this process's copy of the seller's catalog.
         await promotion_automations.check_new_likes(skip_cloud=True)
         await promotion_automations.tick(skip_cloud=True)
@@ -137,7 +138,8 @@ async def check_cloud_seller(
 ) -> None:
     try:
         with use(for_seller(owner)):
-            await in_worker_session(_prepare_seller, owner, recovered)
+            if owner not in recovered:
+                await in_worker_session(_prepare_seller, owner, recovered)
             due_likes = _due_cloud_like_markets(owner, marketplaces, like_checks)
             if due_likes:
                 await promotion_automations.check_new_likes(marketplaces=due_likes)

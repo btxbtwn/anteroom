@@ -104,9 +104,46 @@ def conversation_response(row, listing=None, direct=None, *, notes=None, include
     return result
 
 
-def listing_response(db, identity, *, conv=None, photo_count=None, photos=None):
-    revision = hosted_drafts.current_fields_revision(db, identity)
-    raw = revision.listing_json if revision and isinstance(revision.listing_json, dict) else {}
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
+def _scheduled_publish_at(listing: Listing | None) -> datetime | None:
+    if (
+        listing is not None
+        and listing.scheduled_status == 'scheduled'
+        and listing.scheduled_revision_id is not None
+        and listing.scheduled_revision_id == listing.current_revision_id
+    ):
+        return listing.scheduled_publish_at
+    return None
+
+
+def _message_response(row, identity: str) -> dict:
+    return {'id': row.id, 'conversation_id': identity, 'role': row.role, 'text': row.text,
+            'provider': row.provider, 'model': row.model, 'created_at': row.created_at,
+            'attachments': row.attachments or []}
+
+
+def listing_response(
+    db,
+    identity,
+    *,
+    conv=None,
+    photo_count=None,
+    photos=None,
+    revision: ListingRevision | None | _Unset = _UNSET,
+    messages=None,
+):
+    resolved_revision: ListingRevision | None = (
+        hosted_drafts.current_fields_revision(db, identity)
+        if isinstance(revision, _Unset)
+        else revision
+    )
+    raw = resolved_revision.listing_json if resolved_revision and isinstance(resolved_revision.listing_json, dict) else {}
     payload = stored_listing_fields(raw)
     if 'title' not in payload:
         payload['title'] = (conv.title if conv is not None else conversation(db, identity).title) or ''
@@ -117,8 +154,8 @@ def listing_response(db, identity, *, conv=None, photo_count=None, photos=None):
     count = photo_count if photo_count is not None else len(photos)
     import copy
     validation = validate_listing(copy.deepcopy(payload), count, require_photos=True,
-                                  photo_roles=roles_for_conversation(db, identity, photos))
-    return {'conversation_id': identity, 'current_revision_id': revision.id if revision else None,
+                                  photo_roles=roles_for_conversation(db, identity, photos, messages=messages))
+    return {'conversation_id': identity, 'current_revision_id': resolved_revision.id if resolved_revision else None,
             'listing': payload, 'revision_count': db.scalar(select(func.count()).select_from(ListingRevision)
                 .where(ListingRevision.conversation_id == identity)), 'can_send': validation.can_send,
             'errors': validation.errors, 'warnings': validation.warnings, 'etsy_eligible': etsy_eligible(payload)}
@@ -335,7 +372,7 @@ def get_conversation(identity: str, db=Depends(get_seller_db, scope="function"))
     from anteroom.services.price_floor import PriceFloorReader
 
     row = conversation(db, identity)
-    revision = hosted_drafts.current_fields_revision(db, identity)
+    listing_row, revision = hosted_drafts.current_listing_and_revision(db, identity)
     listing_data = revision.listing_json if revision and isinstance(revision.listing_json, dict) else None
     drift = DriftReader(db, identity)
     floor_hits = PriceFloorReader(db, identity)
@@ -349,8 +386,8 @@ def get_conversation(identity: str, db=Depends(get_seller_db, scope="function"))
                                     price_floor_hits=floor_hits.hits(
                                         identity, direct, sold_marketplaces=sold.sold_on if sold else (),
                                     ),
-                                    scheduled_publish_at=ConversationRepo(db).scheduled_publish_at(identity),
-                                    draft_hold_reason=ConversationRepo(db).draft_hold_reason(identity))
+                                    scheduled_publish_at=_scheduled_publish_at(listing_row),
+                                    draft_hold_reason=listing_row.draft_hold_reason if listing_row is not None else None)
     if info := bundles.bundle_summaries(db, {identity}).get(identity):
         payload.update(info)
     return payload
@@ -411,16 +448,36 @@ def listing_screen(identity: str, db=Depends(get_seller_db, scope="function")):
         select(Photo).where(Photo.conversation_id == identity).order_by(Photo.display_order, Photo.id)
     ).all()
     general_photos = [photo_response(photo) for photo in all_photos if photo.marketplace is None]
-    loaded_messages = messages(identity, db)
-    listing_doc = listing_response(db, identity, conv=row, photo_count=len(all_photos), photos=all_photos)
+    message_rows = db.scalars(
+        select(Message).where(Message.conversation_id == identity).order_by(Message.created_at, Message.id)
+    ).all()
+    loaded_messages = [_message_response(msg, identity) for msg in message_rows]
+    listing_row, current_revision = hosted_drafts.current_listing_and_revision(db, identity)
+    listing_doc = listing_response(
+        db,
+        identity,
+        conv=row,
+        photo_count=len(all_photos),
+        photos=all_photos,
+        revision=current_revision,
+        messages=message_rows,
+    )
     native_records = MarketplaceListingRepo(db).for_conversation(identity)
     mp_listings = marketplace_delist.listings(db, identity, conv=row, native=native_records)
     native_status = native_marketplaces.status(identity, db, conv=row, records=copy.deepcopy(native_records))
     mp_sales = conversation_new_sales(db, row, mp_listings)
     # The contract parts read exactly as their own routes answer them, so a
     # client can seed those reads from this one.
-    publish_at = ConversationRepo(db).scheduled_publish_at(identity)
-    hold = ConversationRepo(db).draft_hold_reason(identity)
+    publish_at = _scheduled_publish_at(listing_row)
+    hold = listing_row.draft_hold_reason if listing_row is not None else None
+    job_rows = db.scalars(select(Job).options(defer(Job.listing_snapshot, raiseload=True)).where(
+        Job.conversation_id == identity).order_by(Job.created_at.desc()).limit(100)).all()
+    loaded_jobs = [job_response(job, row.title) for job in job_rows]
+    preloaded_active_jobs = (
+        [job for job in job_rows if job.status in ACTIVE_JOB_STATUSES]
+        if len(job_rows) < 100
+        else None
+    )
     payload = {
         'conversation': contract.Conversation.model_validate(
             conversation_response(
@@ -432,9 +489,15 @@ def listing_screen(identity: str, db=Depends(get_seller_db, scope="function")):
         'listing': contract.ListingDocument.model_validate(listing_doc).model_dump(mode='json'),
         'photos': [contract.ListingPhoto.model_validate(photo).model_dump(mode='json') for photo in general_photos],
         'messages': loaded_messages,
-        'jobs': jobs(identity, db),
-        'activity': activity_response(db, identity, len(loaded_messages),
-                                      loaded_messages[-1]['id'] if loaded_messages else None),
+        'jobs': loaded_jobs,
+        'activity': activity_response(
+            db,
+            identity,
+            len(loaded_messages),
+            loaded_messages[-1]['id'] if loaded_messages else None,
+            active_jobs=preloaded_active_jobs,
+            current_revision_id=current_revision.id if current_revision is not None else None,
+        ),
         'marketplace_listings': mp_listings,
         'native_marketplaces': native_status,
         'marketplace_sales': mp_sales,
@@ -478,10 +541,12 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
     payload = copy.deepcopy(editable_listing(body.listing))
     conv = conversation(db, identity, lock=True)
     assert_idle(db, identity)
+    photos = list(db.scalars(
+        select(Photo).where(Photo.conversation_id == identity).order_by(Photo.display_order, Photo.id)
+    ))
     from anteroom.services.hosted_listing_contract import validate_media
-    validate_media(db, identity, payload)
-    before = hosted_drafts.current_fields_revision(db, identity)
-    current = db.get(Listing, identity)
+    validate_media(db, identity, payload, photos=photos)
+    current, before = hosted_drafts.current_listing_and_revision(db, identity)
     # Inspect the protected pointer as well as the joined revision so a corrupt
     # soft reference cannot be silently replaced as if no listing existed.
     expected = current.current_revision_id if current else ''
@@ -535,9 +600,6 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
         updated_at=datetime.now(UTC).replace(tzinfo=None)))
     # Compute validation inside this transaction so saving never opens a second
     # transaction (BEGIN + set_config + revision reload + counts) after commit.
-    photos = list(db.scalars(
-        select(Photo).where(Photo.conversation_id == identity).order_by(Photo.display_order, Photo.id)
-    ))
     stored = stored_listing_fields(payload)
     if 'title' not in stored:
         stored['title'] = title or ''
@@ -569,9 +631,7 @@ def _save_listing(identity: str, body: contract.ListingSave, db, *, restore: boo
 def messages(identity: str, db=Depends(get_seller_db, scope="function")):
     conversation(db, identity)
     rows = db.scalars(select(Message).where(Message.conversation_id == identity).order_by(Message.created_at, Message.id)).all()
-    return [{'id': row.id, 'conversation_id': identity, 'role': row.role, 'text': row.text,
-             'provider': row.provider, 'model': row.model, 'created_at': row.created_at,
-             'attachments': row.attachments or []} for row in rows]
+    return [_message_response(row, identity) for row in rows]
 
 
 @router.get('/conversations/{identity}/activity')
@@ -582,21 +642,39 @@ def activity(identity: str, db=Depends(get_seller_db, scope="function")):
     return activity_response(db, identity, count, last)
 
 
-def activity_response(db, identity, count, last):
+def activity_response(
+    db,
+    identity,
+    count,
+    last,
+    *,
+    active_jobs=None,
+    current_revision_id: str | None | _Unset = _UNSET,
+):
     # Status only: each job's listing copy can be megabytes, and this polls every second while busy.
-    jobs = db.scalars(select(Job).options(defer(Job.listing_snapshot, raiseload=True)).where(
-        Job.conversation_id == identity, Job.status.in_(ACTIVE_JOB_STATUSES))).all()
+    if active_jobs is None:
+        active_jobs = db.scalars(
+            select(Job)
+            .options(defer(Job.listing_snapshot, raiseload=True))
+            .where(Job.conversation_id == identity, Job.status.in_(ACTIVE_JOB_STATUSES))
+            .order_by(Job.created_at.desc())
+        ).all()
     from anteroom.models.background_task import BackgroundTask
     tasks = db.scalars(select(BackgroundTask).where(
         BackgroundTask.conversation_id == identity, BackgroundTask.status.in_(('queued', 'running')))).all()
     labels = [f'{row.kind}: {row.status}' for row in tasks]
     from anteroom.services.native_marketplaces import is_direct_action, step_label
 
-    items = [step_label(str(row.current_step or '')) or row.current_step or row.status for row in jobs]
-    writing = bool(tasks) or any(not is_direct_action(str(row.current_step or '')) for row in jobs)
-    return {'busy': bool(jobs or tasks), 'writing': writing, 'items': items + labels,
+    items = [step_label(str(row.current_step or '')) or row.current_step or row.status for row in active_jobs]
+    writing = bool(tasks) or any(not is_direct_action(str(row.current_step or '')) for row in active_jobs)
+    revision_id = (
+        hosted_drafts.current_fields_revision_id(db, identity)
+        if isinstance(current_revision_id, _Unset)
+        else current_revision_id
+    )
+    return {'busy': bool(active_jobs or tasks), 'writing': writing, 'items': items + labels,
             'message_count': count, 'last_message_id': last, 'agents': [],
-            'listing_revision_id': hosted_drafts.current_fields_revision_id(db, identity)}
+            'listing_revision_id': revision_id}
 
 
 class UiInput(BaseModel):
