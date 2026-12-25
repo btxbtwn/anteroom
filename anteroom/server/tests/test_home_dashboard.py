@@ -2051,3 +2051,209 @@ def test_cloud_session_reuse_and_failed_latest_jobs_note_reuse_parity(monkeypatc
     job_queries = [s.lower() for s in statements if "from jobs" in s.lower()]
     assert job_queries
     assert all("join conversations" not in s for s in job_queries)
+
+
+def test_batch_attention_mutations_o1_queries_and_single_commit():
+    """MCP dismiss/resolve/restore stay O(1) SQL queries and 1 commit across 5 vs 25 keys."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session as OrmSession
+
+    from anteroom.database import engine
+    from anteroom.models.similar_item import SimilarItemReview
+    from anteroom.services import mcp_http
+
+    def _run_batch(n_regular: int, n_dup: int) -> dict[str, tuple[int, int, int]]:
+        with SessionLocal() as db:
+            for model in (SimilarItemReview, AttentionDismissal, Job, Listing, ListingRevision, Conversation):
+                db.query(model).delete()
+            db.commit()
+
+            now = datetime.now(UTC).replace(tzinfo=None)
+            reg_keys: list[str] = []
+            for i in range(n_regular):
+                cid = f"batch-reg-{i}"
+                conv = Conversation(id=cid, title=f"Item {i}", status="draft")
+                db.add(conv)
+                db.flush()
+                rev_id = _add_listing(db, conv, {"title": f"Item {i}"})
+                job = Job(
+                    conversation_id=cid,
+                    approved_revision_id=rev_id,
+                    listing_snapshot={"title": f"Item {i}"},
+                    status="failed",
+                    created_at=now,
+                )
+                db.add(job)
+                db.flush()
+                reg_keys.append(f"failed-job:{cid}:{job.id}")
+
+            dup_keys: list[str] = []
+            for i in range(n_dup):
+                a, b = f"batch-dup-{i:02d}-a", f"batch-dup-{i:02d}-b"
+                title = f"Vintage Cashmere Sweater {i:02d} Blue Medium"
+                for cid in (a, b):
+                    conv = Conversation(id=cid, title=title, status="active")
+                    db.add(conv)
+                    db.flush()
+                    _add_listing(db, conv, {
+                        "title": title, "brand": f"Brand{i}", "category_path": "Tops", "size": "M", "price": 40.0,
+                    })
+                dup_keys.append(f"duplicate:{a}:{b}")
+            db.commit()
+
+            all_items = home_dashboard.attention_items(db)
+            all_keys = [k for k in reg_keys + dup_keys if k in all_items]
+            assert len(all_keys) == n_regular + n_dup
+
+            def _measure(fn):
+                sql_count = 0
+                commit_count = 0
+
+                def _on_sql(_conn, _cursor, _stmt, _params, _ctx, _execmany):
+                    nonlocal sql_count
+                    sql_count += 1
+
+                def _on_commit(_session):
+                    nonlocal commit_count
+                    commit_count += 1
+
+                event.listen(engine, "before_cursor_execute", _on_sql)
+                event.listen(OrmSession, "after_commit", _on_commit)
+                try:
+                    result = fn()
+                finally:
+                    event.remove(engine, "before_cursor_execute", _on_sql)
+                    event.remove(OrmSession, "after_commit", _on_commit)
+                return result, sql_count, commit_count
+
+            dismiss_res, dismiss_sql, dismiss_commits = _measure(
+                lambda: mcp_http._tool_dismiss_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(dismiss_res["dismissed"]) == len(all_keys)
+            assert dismiss_res["not_found"] == []
+
+            restore1_res, restore1_sql, restore1_commits = _measure(
+                lambda: mcp_http._tool_restore_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(restore1_res["restored"]) == len(all_keys)
+            assert restore1_res["not_hidden"] == []
+
+            resolve_res, resolve_sql, resolve_commits = _measure(
+                lambda: mcp_http._tool_resolve_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(resolve_res["resolved"]) == len(all_keys)
+            assert resolve_res["not_found"] == []
+
+            restore2_res, restore2_sql, restore2_commits = _measure(
+                lambda: mcp_http._tool_restore_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(restore2_res["restored"]) == len(all_keys)
+            assert restore2_res["not_hidden"] == []
+
+            # No-op restore must not commit.
+            noop_res, _noop_sql, noop_commits = _measure(
+                lambda: mcp_http._tool_restore_attention_items(db, {"item_keys": all_keys})
+            )
+            assert noop_res["restored"] == []
+            assert len(noop_res["not_hidden"]) == len(all_keys)
+            assert noop_commits == 0
+
+            return {
+                "dismiss": (len(all_keys), dismiss_sql, dismiss_commits),
+                "restore_after_dismiss": (len(all_keys), restore1_sql, restore1_commits),
+                "resolve": (len(all_keys), resolve_sql, resolve_commits),
+                "restore_after_resolve": (len(all_keys), restore2_sql, restore2_commits),
+            }
+
+    small = _run_batch(3, 2)
+    large = _run_batch(15, 10)
+    for op in ("dismiss", "restore_after_dismiss", "resolve", "restore_after_resolve"):
+        _, small_sql, small_commits = small[op]
+        _, large_sql, large_commits = large[op]
+        assert small_commits == 1, f"{op} small commits={small_commits}"
+        assert large_commits == 1, f"{op} large commits={large_commits}"
+        assert large_sql == small_sql, f"{op} SQL scaled with batch size: 5->{small_sql}, 25->{large_sql}"
+
+
+def test_batch_attention_mutations_edge_cases():
+    """Verify deduplication, statement.excluded kind updates, merged/missing dup routing, and reversed-pair restore."""
+    from anteroom.models.similar_item import SimilarItemReview
+
+    with SessionLocal() as db:
+        for cid in ("edge-a", "edge-b", "edge-m1", "edge-m2"):
+            db.add(Conversation(id=cid, title=cid, status="active"))
+        db.flush()
+        db.add(SimilarItemReview(first_id="edge-m1", second_id="edge-m2", decision="merged", kept_id="edge-m1"))
+        db.commit()
+
+        # 1. dismiss_attention_items deduplicates cleaned keys and preserves distinct kinds via excluded.
+        first_dismiss = home_dashboard.dismiss_attention_items(db, [
+            ("k-one", "failed_job"),
+            (" k-one ", "unsent_edits"),
+            ("k-two", "relist_gap"),
+            ("duplicate:edge-a:edge-b", "duplicate_listing"),
+        ])
+        assert [row["item_key"] for row in first_dismiss] == ["k-one", "k-two", "duplicate:edge-a:edge-b"]
+        stored = {row.item_key: row.kind for row in db.query(AttentionDismissal).all()}
+        assert stored == {
+            "k-one": "unsent_edits",
+            "k-two": "relist_gap",
+            "duplicate:edge-a:edge-b": "duplicate_listing",
+        }
+        # Upsert existing rows with different kinds in a single call.
+        home_dashboard.dismiss_attention_items(db, [
+            ("k-one", "still_listed"),
+            ("k-two", "expired_session"),
+        ])
+        stored = {row.item_key: row.kind for row in db.query(AttentionDismissal).all()}
+        assert stored["k-one"] == "still_listed"
+        assert stored["k-two"] == "expired_session"
+
+        # 2. resolve_attention_items handles mixed regular + valid/reversed/missing/merged duplicate pairs.
+        resolved, not_found = home_dashboard.resolve_attention_items(db, [
+            ("duplicate:edge-a:missing-conv", "duplicate_listing", ""),
+            ("k-one", "failed_job", "fp-1"),
+            ("duplicate:edge-m1:edge-m2", "duplicate_listing", ""),
+            ("duplicate:edge-a:edge-b", "duplicate_listing", ""),
+            ("duplicate:edge-b:edge-a", "duplicate_listing", ""),
+            ("k-one", "unsent_edits", "fp-1-new"),
+            ("k-two", "relist_gap", "fp-2"),
+        ])
+        assert [row["item_key"] for row in resolved] == [
+            "k-one",
+            "duplicate:edge-a:edge-b",
+            "duplicate:edge-b:edge-a",
+            "k-two",
+        ]
+        assert not_found == [
+            "duplicate:edge-a:missing-conv",
+            "duplicate:edge-m1:edge-m2",
+        ]
+        # Snooze on duplicate:edge-a:edge-b was cleared; regular rows updated with latest fingerprint/kind.
+        dismissals = {row.item_key: row for row in db.query(AttentionDismissal).all()}
+        assert "duplicate:edge-a:edge-b" not in dismissals
+        assert dismissals["k-one"].fingerprint == "fp-1-new"
+        assert dismissals["k-one"].kind == "unsent_edits"
+        assert dismissals["k-two"].fingerprint == "fp-2"
+        # Merged review was untouched; valid duplicate pair was saved once.
+        reviews = {(r.first_id, r.second_id): (r.decision, r.kept_id) for r in db.query(SimilarItemReview).all()}
+        assert reviews[("edge-m1", "edge-m2")] == ("merged", "edge-m1")
+        assert reviews[("edge-a", "edge-b")] == ("dismissed", None)
+
+        # Invalid fingerprint still raises ValueError.
+        with pytest.raises(ValueError, match="fingerprint"):
+            home_dashboard.resolve_attention_items(db, [("k-bad", "failed_job", "")])
+
+        # 3. restore_attention_items consumes reversed duplicate pairs once (parity with sequential calls).
+        restored, not_hidden = home_dashboard.restore_attention_items(db, [
+            "duplicate:edge-a:edge-b",
+            "duplicate:edge-b:edge-a",
+            "duplicate:edge-m1:edge-m2",
+            "k-one",
+            "k-one",
+        ])
+        assert restored == ["duplicate:edge-a:edge-b", "k-one"]
+        assert not_hidden == ["duplicate:edge-b:edge-a", "duplicate:edge-m1:edge-m2", "k-one"]
+        # Merged review still intact after restore attempt.
+        merged = db.query(SimilarItemReview).filter_by(first_id="edge-m1", second_id="edge-m2").one()
+        assert (merged.decision, merged.kept_id) == ("merged", "edge-m1")
