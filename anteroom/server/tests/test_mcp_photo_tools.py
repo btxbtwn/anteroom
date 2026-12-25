@@ -885,7 +885,7 @@ def test_crop_listing_photos_records_http_storage_error_per_photo_without_losing
 
     real_write = photo_edits.write_edit
     second_source = next(
-        p.original_filename or p.stored_filename
+        p.stored_filename
         for p in _listing_photos(conv_id)
         if p.id == second_id
     )
