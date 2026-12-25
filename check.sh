@@ -47,6 +47,12 @@ BIN="$(dirname "$PY")"
 
 FAILED=()
 SKIPPED=()
+BG_LOGS="$(mktemp -d)"
+trap 'rm -rf "$BG_LOGS"' EXIT
+BG_NAMES=()
+BG_PIDS=()
+BG_FILES=()
+FRONTEND_DIST_BUILT=0
 skip() {
   echo
   echo "== $1"
@@ -64,6 +70,41 @@ run() {
     echo "-- $name: FAILED"
     FAILED+=("$name")
   fi
+}
+run_bg() {
+  local name="$1"
+  shift
+  local idx="${#BG_PIDS[@]}"
+  local log="$BG_LOGS/$idx.log"
+  (set -e; "$@") >"$log" 2>&1 &
+  BG_NAMES+=("$name")
+  BG_PIDS+=("$!")
+  BG_FILES+=("$log")
+}
+wait_bg() {
+  local i name pid log rc
+  for ((i = 0; i < ${#BG_PIDS[@]}; i++)); do
+    name="${BG_NAMES[$i]}"
+    pid="${BG_PIDS[$i]}"
+    log="${BG_FILES[$i]}"
+    rc=0
+    wait "$pid" || rc=$?
+    echo
+    echo "== $name"
+    cat "$log"
+    if [[ "$rc" -eq 0 ]]; then
+      echo "-- $name: ok"
+      if [[ "$name" == "Anteroom frontend" ]]; then
+        export FRONTEND_DIST_BUILT=1
+      fi
+    else
+      echo "-- $name: FAILED"
+      FAILED+=("$name")
+    fi
+  done
+  BG_NAMES=()
+  BG_PIDS=()
+  BG_FILES=()
 }
 
 # The secrets scan reads the commits on this branch and the uncommitted
@@ -89,7 +130,7 @@ if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
 fi
 
 if component frontend; then
-  run "Anteroom frontend" bash -c '
+  run_bg "Anteroom frontend" bash -c '
     cd anteroom
     logs=$(mktemp -d)
     trap "rm -rf \"$logs\"" EXIT
@@ -113,6 +154,34 @@ if component frontend; then
   '
 fi
 
+if component health; then
+  run_bg "Anteroom code health and types" bash -c "
+    cd anteroom
+    logs=\$(mktemp -d)
+    trap 'rm -rf \"\$logs\"' EXIT
+    '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
+    '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
+    '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
+    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
+    '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
+    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+    failed=0
+    for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
+      name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
+      wait \"\$pid\" || rc=\$?
+      if [[ \"\$rc\" -ne 0 ]]; then
+        echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
+        cat \"\$logs/\$name.log\" >&2
+        failed=1
+      fi
+    done
+    exit \"\$failed\"
+  "
+  if component source_contracts && ! component backend; then
+    run_bg "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
+  fi
+fi
+
 # Backend tests also inspect frontend, extension and skill sources. The shared
 # selector retains those dependencies without rebuilding an unchanged frontend.
 if component backend; then
@@ -120,12 +189,18 @@ if component backend; then
   # own packages (CI's "Install cloud runner dependencies" step).
   run "Anteroom cloud runner dependencies" bash -c "
     cd anteroom/server/anteroom/cloud_runner || exit 1
+    stamp=node_modules/.anteroom-lock.sha256
+    lock_hash=\$(shasum -a 256 package-lock.json | awk '{print \$1}')
+    if [[ -f \"\$stamp\" ]] && [[ \"\$(cat \"\$stamp\")\" == \"\$lock_hash\" ]] && node -e \"require('impit')\" >/dev/null 2>&1; then
+      exit 0
+    fi
     # npm ls accepts a missing optional native binding.
     if ! npm ls --all >/dev/null 2>&1 || ! node -e \"require('impit')\" >/dev/null 2>&1; then
       npm ci --include=optional --no-audit --no-fund && node -e \"require('impit')\"
     fi
+    printf '%s\n' \"\$lock_hash\" > \"\$stamp\"
   "
-  run "Anteroom cloud runner" bash -c "
+  run_bg "Anteroom cloud runner" bash -c "
     if [[ -x anteroom/node_modules/.bin/oxlint ]]; then
       (cd anteroom && npm run lint:cloud-runner)
     fi
@@ -170,33 +245,8 @@ PY"
   fi
 fi
 
-if component health; then
-  run "Anteroom code health and types" bash -c "
-    cd anteroom
-    logs=\$(mktemp -d)
-    trap 'rm -rf \"\$logs\"' EXIT
-    '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
-    '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
-    '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
-    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
-    '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
-    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
-    failed=0
-    for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
-      name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
-      wait \"\$pid\" || rc=\$?
-      if [[ \"\$rc\" -ne 0 ]]; then
-        echo \"--- health:\$name FAILED (exit \$rc) ---\" >&2
-        cat \"\$logs/\$name.log\" >&2
-        failed=1
-      fi
-    done
-    exit \"\$failed\"
-  "
-  if component source_contracts && ! component backend; then
-    run "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
-  fi
-fi
+# Collect frontend, code health, and cloud runner before browser tests (which can reuse dist).
+wait_bg
 
 if component audit; then
   if command -v uv >/dev/null 2>&1; then
@@ -229,9 +279,13 @@ if component browser; then
       trap "rm -rf \"$logs\" \"$output\"" EXIT
       node scripts/check-bridge-network.mjs >"$logs/bridge-net.log" 2>&1 & p_net=$!
       node scripts/check-bridge-connection.mjs >"$logs/bridge-conn.log" 2>&1 & p_conn=$!
-      ./node_modules/.bin/vite build >"$logs/vite.log" 2>&1 & p_vite=$!
+      pairs=("bridge-net:$p_net" "bridge-conn:$p_conn")
+      if [[ "${FRONTEND_DIST_BUILT:-0}" != "1" || ! -f dist/index.html ]]; then
+        ./node_modules/.bin/vite build >"$logs/vite.log" 2>&1 & p_vite=$!
+        pairs+=("vite:$p_vite")
+      fi
       failed=0
-      for pair in "bridge-net:$p_net" "bridge-conn:$p_conn" "vite:$p_vite"; do
+      for pair in "${pairs[@]}"; do
         name="${pair%%:*}"; pid="${pair#*:}"; rc=0
         wait "$pid" || rc=$?
         if [[ "$rc" -ne 0 ]]; then
