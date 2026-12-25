@@ -617,3 +617,62 @@ class ListingPromotionsTest(unittest.TestCase):
         )
         self.assertEqual(history["awaiting_capture"], {})
         self.assertEqual(history["history"][0]["state"], "unknown")
+
+    def test_blocking_many_matches_blocking_and_chunks_large_batches(self):
+        now = datetime.now(UTC).replace(tzinfo=None)
+        posts = [f"{i:024x}" for i in range(5)]
+        # posts[0]: unconfirmed (blocked even with a newer like)
+        # posts[1]: done 1h ago (blocked unless new_like_at > sent_at)
+        # posts[2]: done 1h ago (unblocked when new_like_at > sent_at)
+        # posts[3]: done 25h ago (unblocked)
+        # posts[4]: no history (unblocked)
+        self.db.add_all([
+            ListingPromotion(batch_id="b1", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[0], title="t", state="unknown", created_at=now - timedelta(hours=1),
+                             expires_at=now),
+            ListingPromotion(batch_id="b2", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[1], title="t", state="done", created_at=now - timedelta(hours=1),
+                             sent_at=now - timedelta(hours=1), expires_at=now),
+            ListingPromotion(batch_id="b3", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[2], title="t", state="done", created_at=now - timedelta(hours=1),
+                             sent_at=now - timedelta(hours=1), expires_at=now),
+            ListingPromotion(batch_id="b4", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[3], title="t", state="done", created_at=now - timedelta(hours=25),
+                             sent_at=now - timedelta(hours=25), expires_at=now),
+        ])
+        self.db.commit()
+        like_ats = {
+            posts[0]: now - timedelta(minutes=1),
+            posts[1]: now - timedelta(hours=2),
+            posts[2]: now - timedelta(minutes=1),
+            posts[3]: now - timedelta(minutes=1),
+            posts[4]: now - timedelta(minutes=1),
+        }
+
+        self.assertEqual(listing_promotions.blocking_many(self.db, "poshmark", [], "offer"), {})
+
+        engine = self.db.get_bind()
+        queries = 0
+
+        def count_sql(*_args):
+            nonlocal queries
+            queries += 1
+
+        with patch.object(listing_promotions, "_BLOCKING_QUERY_CHUNK_SIZE", 2):
+            event.listen(engine, "before_cursor_execute", count_sql)
+            try:
+                batched = listing_promotions.blocking_many(
+                    self.db, "poshmark", posts + [posts[0]], "offer", new_like_ats=like_ats,
+                )
+            finally:
+                event.remove(engine, "before_cursor_execute", count_sql)
+
+        self.assertEqual(queries, 3)
+        expected = {
+            post: reason
+            for post in posts
+            if (reason := listing_promotions.blocking(self.db, "poshmark", post, "offer", new_like_at=like_ats[post]))
+        }
+        self.assertEqual(batched, expected)
+        self.assertEqual(set(batched), {posts[0], posts[1]})
+
