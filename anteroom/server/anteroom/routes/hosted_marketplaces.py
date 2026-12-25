@@ -58,8 +58,8 @@ async def list_sales(
 
     background_tasks.add_task(recent_orders.refresh)
     if state == 'new' and conversation_id is None:
-        return await request.app.state.seller_reads.read(
-            'marketplace_sales',
+        return await request.app.state.seller_reads.read_response(
+            request, 'marketplace_sales',
             lambda db: marketplace_accounts.sales_payload(db, 'new', None),
         )
     return await in_worker_session(marketplace_accounts.sales_payload, state, conversation_id)
@@ -78,6 +78,8 @@ async def still_listed(request: Request):
     from anteroom.services import sale_delist_followup
     from anteroom.services.user_settings import autodelist_enabled
 
-    return await request.app.state.seller_reads.read(
-        'still_listed', lambda db: {'items': sale_delist_followup.still_listed(db), 'autodelist': autodelist_enabled()},
-        refresh_seconds=1800)
+    return await request.app.state.seller_reads.read_response(
+        request, 'still_listed',
+        lambda db: {'items': sale_delist_followup.still_listed(db), 'autodelist': autodelist_enabled()},
+        refresh_seconds=1800,
+    )

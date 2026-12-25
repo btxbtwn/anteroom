@@ -697,3 +697,59 @@ def test_a_failed_build_holds_no_one(monkeypatch):
             assert await asyncio.wait_for(cache.read('analytics:soon', lambda db: 'figures'), 1) == 'figures'
 
     asyncio.run(run())
+
+
+def test_read_response_returns_etag_304_and_isolates_sellers(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    version = {'alice': (('listings', 'v1'), ()), 'bob': (('listings', 'v1'), ())}
+    builds = []
+    monkeypatch.setattr(snapshots, '_version', lambda owner, _name: version[owner.seller_id])
+    monkeypatch.setattr(snapshots, '_load', lambda owner, read: read(owner))
+
+    def req(if_none_match: str | None = None) -> Request:
+        headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/conversations', 'headers': headers})
+
+    def load(owner):
+        builds.append(owner.seller_id)
+        return [{'id': f'{owner.seller_id}-1', 'v': version[owner.seller_id][0][1]}]
+
+    async def run():
+        with use(context('alice')):
+            first = await cache.read_response(req(), 'inventory', load)
+            assert first.status_code == 200
+            assert first.headers['cache-control'] == 'no-store'
+            etag = first.headers['etag']
+            assert len(builds) == 1
+
+            # Repeat with matching ETag returns 304 and empty body without rebuilding.
+            second = await cache.read_response(req(etag), 'inventory', load)
+            assert second.status_code == 304
+            assert second.body == b''
+            assert second.headers['etag'] == etag
+            assert len(builds) == 1
+
+            # Repeat without If-None-Match reuses pre-serialized JSON bytes.
+            third = await cache.read_response(req(), 'inventory', load)
+            assert third.status_code == 200
+            assert third.body == first.body
+            assert len(builds) == 1
+
+        # Seller Bob with Alice's ETag must never receive 304 or Alice's bytes.
+        with use(context('bob')):
+            bob_resp = await cache.read_response(req(etag), 'inventory', load)
+            assert bob_resp.status_code == 200
+            assert b'bob-1' in bob_resp.body
+            assert bob_resp.headers['etag'] != etag
+
+        # Version bump invalidates Alice's ETag immediately.
+        version['alice'] = (('listings', 'v2'), ())
+        with use(context('alice')):
+            updated = await cache.read_response(req(etag), 'inventory', load)
+            assert updated.status_code == 200
+            assert b'v2' in updated.body
+            assert updated.headers['etag'] != etag
+
+    asyncio.run(run())

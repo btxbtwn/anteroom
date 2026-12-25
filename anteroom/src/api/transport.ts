@@ -12,9 +12,42 @@ export interface HostedApiSession {
 }
 let hostedSession: HostedApiSession | null = null;
 
+interface CachedEtagEntry {
+  etag: string;
+  body: string;
+  contentType: string;
+}
+
+const ETAG_CACHE_MAX_ENTRIES = 32;
+const ETAG_CACHE_MAX_CHARS = 16 * 1024 * 1024;
+// Memory-only conditional GET cache keyed by seller + URL. Never persisted to disk
+// and always cleared on session change or 401 so seller data cannot leak.
+const etagCache = new Map<string, CachedEtagEntry>();
+
+function clearEtagCache(): void {
+  etagCache.clear();
+}
+
+function storeEtagEntry(key: string, entry: CachedEtagEntry): void {
+  if (entry.body.length > ETAG_CACHE_MAX_CHARS) return;
+  etagCache.delete(key);
+  etagCache.set(key, entry);
+  while (etagCache.size > ETAG_CACHE_MAX_ENTRIES) {
+    const oldest = etagCache.keys().next().value;
+    if (oldest === undefined) break;
+    etagCache.delete(oldest);
+  }
+}
+
 export function installHostedApiSession(session: HostedApiSession): () => void {
+  clearEtagCache();
   hostedSession = session;
-  return () => { if (hostedSession === session) hostedSession = null; };
+  return () => {
+    if (hostedSession === session) {
+      hostedSession = null;
+      clearEtagCache();
+    }
+  };
 }
 
 export function hasHostedApiSession() { return hostedSession !== null; }
@@ -46,10 +79,41 @@ async function executeStudioFetch(input: string, options: RequestInit, session: 
   if (!token || hostedSession !== session) throw new Error("Sign in to continue.");
   const headers = new Headers(options.headers);
   headers.set("Authorization", `Bearer ${token}`);
+  const method = (options.method ?? "GET").toUpperCase();
+  const canRevalidate = method === "GET" && !headers.has("If-None-Match");
+  const cacheKey = canRevalidate ? `${session.seller}\0${url.href}` : null;
+  const cached = cacheKey ? etagCache.get(cacheKey) : undefined;
+  if (cached) {
+    headers.set("If-None-Match", cached.etag);
+  }
   const response = await fetch(url.href, { ...options, headers, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
   if (hostedSession !== session) throw new Error("Your account changed. Open the request again.");
-  if (response.status === 401 && hostedSession === session) session.unauthorized();
+  if (response.status === 401 && hostedSession === session) {
+    clearEtagCache();
+    session.unauthorized();
+  }
   noteDatabaseResponse(response, session.origin);
+  if (response.status === 304 && cached && cacheKey) {
+    etagCache.delete(cacheKey);
+    etagCache.set(cacheKey, cached);
+    const revalidatedHeaders = new Headers(response.headers);
+    revalidatedHeaders.set("Content-Type", cached.contentType);
+    return new Response(cached.body, { status: 200, statusText: "OK", headers: revalidatedHeaders });
+  }
+  if (cacheKey && response.status === 200 && response.headers) {
+    const etag = response.headers.get("ETag");
+    const contentType = response.headers.get("Content-Type") ?? "";
+    if (etag && contentType.toLowerCase().includes("application/json") && typeof response.clone === "function") {
+      try {
+        const body = await response.clone().text();
+        if (hostedSession === session) {
+          storeEtagEntry(cacheKey, { etag, body, contentType });
+        }
+      } catch {
+        // Ignore clone/read failure; return the original response untouched.
+      }
+    }
+  }
   return response;
 }
 

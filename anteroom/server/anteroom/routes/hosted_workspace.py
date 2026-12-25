@@ -155,7 +155,9 @@ def status(db=Depends(get_seller_db, scope="function")):
 
 @router.get('/conversations', response_model=list[contract.ConversationSummary])
 async def list_conversations(request: Request):
-    return await request.app.state.seller_reads.read('inventory', inventory_response)
+    return await request.app.state.seller_reads.read_response(
+        request, 'inventory', inventory_response, response_model=list[contract.ConversationSummary],
+    )
 
 
 # Compatibility shim for installed iPhone builds whose InventoryModel.reload()

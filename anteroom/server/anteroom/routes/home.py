@@ -62,16 +62,20 @@ hosted_router = APIRouter(prefix="/api/home", tags=["home"])
 async def get_hosted_home_summary(request: Request, response: Response, timezone: str = Query("UTC", max_length=100)):
     response.headers["Cache-Control"] = "no-store"
     # Today's figures and snoozes also move with the clock.
-    return await request.app.state.seller_reads.read(
-        f"home:{timezone}", lambda db: home_dashboard.home_summary(db, tz_name=timezone), refresh_seconds=60)
+    return await request.app.state.seller_reads.read_response(
+        request, f"home:{timezone}", lambda db: home_dashboard.home_summary(db, tz_name=timezone),
+        refresh_seconds=60, response_model=HomeSummary,
+    )
 
 
 @hosted_router.get("/attention", response_model=AttentionInbox)
 async def get_hosted_attention(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     # The same shop-wide inbox Today reads; repeat reads with nothing changed cost a version check.
-    return await request.app.state.seller_reads.read(
-        "attention", lambda db: home_dashboard.attention_inbox(db), refresh_seconds=60)
+    return await request.app.state.seller_reads.read_response(
+        request, "attention", lambda db: home_dashboard.attention_inbox(db),
+        refresh_seconds=60, response_model=AttentionInbox,
+    )
 
 
 @router.post("/goals", response_model=GoalChangeResult)

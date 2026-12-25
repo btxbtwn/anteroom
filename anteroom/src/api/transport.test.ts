@@ -285,3 +285,62 @@ it.each([true, false])("binds queued requests to their submission session (signe
   expect(session.accessToken).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("revalidates hosted GET responses with If-None-Match, clears on sign-out/401, and handles dropped connections", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify([{ id: "1" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json", ETag: '"etag-v1"' },
+    }))
+    .mockResolvedValueOnce(new Response(null, {
+      status: 304,
+      headers: { ETag: '"etag-v1"' },
+    }))
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValueOnce(new Response(null, {
+      status: 304,
+      headers: { ETag: '"etag-v1"' },
+    }))
+    .mockResolvedValueOnce(new Response(JSON.stringify([{ id: "2" }]), {
+      status: 200,
+      headers: { "Content-Type": "application/json", ETag: '"etag-v2"' },
+    }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  dispose = installHostedApiSession({
+    seller: "alice",
+    origin: ORIGIN,
+    accessToken: vi.fn(async () => "tok-a"),
+    unauthorized: vi.fn(),
+  });
+
+  const first = await studioFetch("/api/conversations");
+  expect(first.status).toBe(200);
+  expect(await first.json()).toEqual([{ id: "1" }]);
+
+  // Second GET sends If-None-Match and materializes cached body on 304.
+  const second = await studioFetch("/api/conversations");
+  expect(second.status).toBe(200);
+  expect(await second.json()).toEqual([{ id: "1" }]);
+  const secondHeaders = (fetchMock.mock.calls[1]![1] as RequestInit).headers as Headers;
+  expect(secondHeaders.get("If-None-Match")).toBe('"etag-v1"');
+
+  // Dropped connection propagates error without corrupting cache; next 304 still works.
+  await expect(studioFetch("/api/conversations")).rejects.toThrow("Failed to fetch");
+  const recovered = await studioFetch("/api/conversations");
+  expect(recovered.status).toBe(200);
+  expect(await recovered.json()).toEqual([{ id: "1" }]);
+
+  // Switching sellers clears the in-memory ETag cache so Bob never sends Alice's ETag.
+  dispose();
+  dispose = installHostedApiSession({
+    seller: "bob",
+    origin: ORIGIN,
+    accessToken: vi.fn(async () => "tok-b"),
+    unauthorized: vi.fn(),
+  });
+  const bobResp = await studioFetch("/api/conversations");
+  expect(await bobResp.json()).toEqual([{ id: "2" }]);
+  const bobHeaders = (fetchMock.mock.calls[4]![1] as RequestInit).headers as Headers;
+  expect(bobHeaders.get("If-None-Match")).toBeNull();
+});
