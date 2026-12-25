@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1652 — 2026-12-25
+
+- Run phone Safari checks in parallel so browser regressions can be caught sooner.
+
 ## 0.1.1651 — 2026-12-25
 
 - Validate the `Origin` header on `/api/mcp` requests on both hosted Anteroom and the Mac app, rejecting disallowed browser origins with `403 Forbidden` while continuing to allow non-browser MCP clients.

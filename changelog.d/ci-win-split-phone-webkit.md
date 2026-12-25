@@ -1,1 +1,0 @@
-- Run phone Safari checks in parallel so browser regressions can be caught sooner.
