@@ -1,5 +1,6 @@
 """Shared, durable operator mail budget and outbox. No seller operation runs here."""
 import re
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -184,12 +185,15 @@ class EmailDelivery:
         enable_lifecycle: bool = True,
         max_pending_groups: int = MAX_PENDING_GROUPS,
         is_configured: Callable[[], bool] | None = None,
+        on_error_sent: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.store, self.send, self.clock = store, send, clock
         self.daily_limit = max(0, daily_limit)
         self.enable_lifecycle = enable_lifecycle
+        self._lifecycle_initialized = not enable_lifecycle
         self.max_pending_groups = max(1, int(max_pending_groups))
         self.is_configured = is_configured
+        self.on_error_sent = on_error_sent
 
     def _lifecycle_active(self, transaction):
         # The first opted-in sender activates the policy for every upgraded
@@ -197,7 +201,10 @@ class EmailDelivery:
         if self.enable_lifecycle and not transaction.state.get(LIFECYCLE_ACTIVE):
             transaction.seed_pending_issues()
             transaction.state[LIFECYCLE_ACTIVE] = True
-        return transaction.state.get(LIFECYCLE_ACTIVE, False)
+        active = transaction.state.get(LIFECYCLE_ACTIVE, False)
+        if active:
+            self._lifecycle_initialized = True
+        return active
 
     def add(self, report):
         self.add_many([report])
@@ -279,6 +286,10 @@ class EmailDelivery:
                     self._lifecycle_active(transaction)
                 self.enable_lifecycle = False
             return
+        if not self._lifecycle_initialized and self.store.lifecycle_active():
+            self._lifecycle_initialized = True
+        if self._lifecycle_initialized and not self.store.has_due_groups(self.clock()):
+            return
         from anteroom.services.error_alerts import render_email
 
         with self.store.transaction() as transaction:
@@ -347,6 +358,7 @@ class EmailDelivery:
             self.send(subject, body)
         except Exception as exc:
             failure = classify_failure(exc)
+        notified_groups: list[dict[str, Any]] = []
         with self.store.transaction() as transaction:
             state = transaction.state
             if state.get('lease') != token:
@@ -386,6 +398,15 @@ class EmailDelivery:
                             interval = warning_interval if not errors else ERROR_DIGEST_INTERVAL
                             current['due'] = now + interval
                     transaction.put_group(key, current if remaining else None, last if superseded else now)
+                    if errors and not superseded:
+                        sent_report = sent.get('regression_report', sent['report'])
+                        notified_groups.append({
+                            'fingerprint': key,
+                            'last_sent': now,
+                            'release': report_release(sent_report),
+                            'count': int(sent['count']),
+                            'regressed_from': sent.get('regressed_from'),
+                        })
                 if not errors:
                     gate = 'warning_digest_after' if active else 'digest_after'
                     state[gate] = now + warning_interval
@@ -394,6 +415,17 @@ class EmailDelivery:
                 else:
                     # New fingerprints must not keep sliding the repeat deadline.
                     state.setdefault('error_digest_after', now + ERROR_DIGEST_INTERVAL)
+        if not failure and notified_groups and self.on_error_sent is not None:
+            webhook_payload = {
+                'event': 'error_email_sent',
+                'delivery_id': uuid.uuid4().hex,
+                'sent_at': now,
+                'groups': notified_groups,
+            }
+            try:
+                self.on_error_sent(webhook_payload)
+            except Exception as exc:
+                print(f'error-webhook: delivery failed ({type(exc).__name__})', file=sys.stderr)
 
     def status(self):
         state, pending = self.store.summary()

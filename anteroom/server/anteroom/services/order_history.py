@@ -311,7 +311,7 @@ def save_orders(
     from anteroom.models.listing import Listing
     from anteroom.models.sale_return import SaleReturn
     from anteroom.services.hosted_database import note_changes
-    from anteroom.services.relay_sales import find_listing
+    from anteroom.services.relay_sales import find_listing_ids
     from anteroom.services.sale_matching import carry_over, replace_stand_in
     from anteroom.services.sales_ledger import edit_basis, financial_values, order_basis
 
@@ -341,6 +341,7 @@ def save_orders(
 
     matched_sale_ids: set[str] = set()
     existing_conv_ids: set[str] = set()
+    lookup_keys: list[tuple[str, str | None, str | None]] = []
     for order, line, _money in entries:
         sale = by_order_line.get((order.order_id, line.line_id))
         if sale is None:
@@ -350,6 +351,10 @@ def save_orders(
             matched_sale_ids.add(sale.id)
             if sale.conversation_id:
                 existing_conv_ids.add(sale.conversation_id)
+        if sale is None or not sale.conversation_id:
+            lookup_keys.append((marketplace, line.listing_id, None))
+
+    resolved_owners = find_listing_ids(db, lookup_keys) if lookup_keys else {}
 
     returned_sale_ids: set[str] = (
         {row[0] for row in db.query(SaleReturn.sale_id).filter(SaleReturn.sale_id.in_(matched_sale_ids)).all()}
@@ -397,8 +402,8 @@ def save_orders(
 
         conversation_id = sale.conversation_id if sale else None
         if not conversation_id:
-            owner = find_listing(db, marketplace, line.listing_id)
-            conversation_id = (owner.id if owner else None) or next(
+            owner_id = resolved_owners.get((marketplace, line.listing_id, None))
+            conversation_id = owner_id or next(
                 (row.conversation_id for row in placeholders if row.conversation_id), None
             )
         if placeholders:

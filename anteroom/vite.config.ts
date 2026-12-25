@@ -1,10 +1,20 @@
 /// <reference types="vitest/config" />
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { totalmem } from "node:os";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+
+function defaultVitestMaxWorkers(): number | undefined {
+  const override = Number(process.env.VITEST_MAX_WORKERS);
+  if (Number.isInteger(override) && override > 0) return override;
+  const totalGib = totalmem() / 1024 ** 3;
+  if (totalGib <= 8.5) return 2;
+  if (totalGib <= 16.5) return 4;
+  return undefined;
+}
 
 const ROOT = import.meta.dirname;
 
@@ -99,6 +109,7 @@ export default defineConfig({
   },
   test: {
     exclude: ["**/node_modules/**", "server/**"],
+    ...(defaultVitestMaxWorkers() ? { maxWorkers: defaultVitestMaxWorkers() } : {}),
     // Off unless `npm run test:coverage` (vitest run --coverage) asks for it,
     // so the plain `npm test` stays fast. Reported only; there is no threshold.
     coverage: {

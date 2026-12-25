@@ -257,9 +257,9 @@ class PromotionAutomationsTest(unittest.TestCase):
         self.db.commit()
         at = _now() - timedelta(minutes=1)
         self.like_feed([{"listing_id": post, "at": at.isoformat() + "Z"}])
-        with patch.object(listing_promotions, "blocking", wraps=listing_promotions.blocking) as blocking:
+        with patch.object(listing_promotions, "blocking_many", wraps=listing_promotions.blocking_many) as blocking_many:
             self.assertEqual(self.check_likes(), 0)
-        blocking.assert_called_once_with(ANY, "poshmark", post, "offer", new_like_at=at)
+        blocking_many.assert_called_once_with(ANY, "poshmark", [post], "offer", new_like_ats={post: at})
         self.assertEqual(self.checked(), [])
         self.assertEqual(self.promoted(), [])
 
@@ -1653,3 +1653,55 @@ class PromotionAutomationsTest(unittest.TestCase):
         self.assertEqual(share_row.next_run_at, old_due)
         self.assertFalse(self.db.get(PromotionAutomation, paused["id"]).enabled)
         self.bridge.assert_not_called()
+
+    def test_filter_like_events_batches_blocking_queries_in_constant_sql(self):
+        saved = self.create(OFFER)
+        self.enable(saved["id"])
+        now = _now()
+        posts = [post for _, post in self.items]
+        for index in range(len(posts), 25):
+            conv = ConversationRepo(self.db).create(title=f"Extra {index}")
+            post = f"{index:024x}"
+            conv.notes = merge_notes(
+                conv.notes,
+                {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Extra-{post}"}},
+            )
+            posts.append(post)
+        # Mark one listing unconfirmed so the batched filter must exclude it.
+        blocked_post = posts[0]
+        send = listing_promotions.new_row(self.items[0][0], "poshmark", "offer", "batch", 20, saved["id"])
+        send.listing_id, send.state = blocked_post, "unknown"
+        send.created_at = now - timedelta(minutes=5)
+        self.db.add(send)
+        self.db.commit()
+
+        engine = self.db.get_bind()
+        counts = {}
+        for size in (5, 25):
+            events = {post: now - timedelta(seconds=10) for post in posts[:size]}
+            self.db.expire_all()
+            sql_queries = 0
+
+            def count_sql(*_args):
+                nonlocal sql_queries
+                sql_queries += 1
+
+            event.listen(engine, "before_cursor_execute", count_sql)
+            try:
+                filtered = promotion_automations._filter_like_events(self.db, saved["id"], "poshmark", events)
+            finally:
+                event.remove(engine, "before_cursor_execute", count_sql)
+            counts[size] = sql_queries
+            self.assertNotIn(blocked_post, filtered)
+            self.assertEqual(len(filtered), size - 1)
+
+        self.assertEqual(counts[5], counts[25])
+
+        # When no candidate survives covered/checked, blocking_many is skipped entirely.
+        with patch.object(listing_promotions, "blocking_many", wraps=listing_promotions.blocking_many) as blocking_many:
+            self.assertEqual(
+                promotion_automations._filter_like_events(self.db, saved["id"], "poshmark", {"not-ours": now}),
+                {},
+            )
+        blocking_many.assert_not_called()
+

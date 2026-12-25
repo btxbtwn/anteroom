@@ -172,6 +172,134 @@ class ListingPromotionsTest(unittest.TestCase):
         self.assertEqual(body[ids[1]]["floor"], "10.00")
         self.assertEqual(body[ids[2]]["floor"], "10.01")
 
+    def test_save_floors_uses_fixed_queries_and_single_commit_for_many_items(self):
+        ids = []
+        for index in range(25):
+            post = f"{index + 1:024x}"
+            conv = ConversationRepo(self.db).create(title=f"Save Floor {index}")
+            conv.notes = merge_notes(conv.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Save-{post}"}})
+            if index % 3 == 0 or index % 5 == 4:
+                self.db.add(MarketplaceOfferFloor(marketplace="poshmark", listing_id=post, conversation_id=conv.id,
+                                                  floor_cents=1500))
+            ids.append(conv.id)
+        self.db.commit()
+        engine = self.db.get_bind()
+
+        def save(items: list[str], offset: int) -> tuple[int, int, dict]:
+            queries = [0]
+            commits = [0]
+
+            def on_exec(*_args, **_kwargs):
+                queries[0] += 1
+
+            def on_commit(_session):
+                commits[0] += 1
+
+            event.listen(engine, "before_cursor_execute", on_exec)
+            event.listen(self.db, "after_commit", on_commit)
+            try:
+                self.db.expire_all()
+                payload = {
+                    conv_id: ("" if idx % 5 == 4 else f"{20 + offset + idx}.00")
+                    for idx, conv_id in enumerate(items)
+                }
+                response = self.client.put("/api/promotions/floors",
+                                           json={"marketplace": "poshmark", "floors": payload})
+            finally:
+                event.remove(engine, "before_cursor_execute", on_exec)
+                event.remove(self.db, "after_commit", on_commit)
+            self.assertEqual(response.status_code, 200, response.text)
+            return queries[0], commits[0], response.json()
+
+        # First save 5 items (updates, inserts, and a delete), then 25 items (with a fresh delete target).
+        few_q, few_c, few_body = save(ids[:5], offset=0)
+        # Re-seed index 4 so the 25-item save also exercises DELETE alongside UPDATE and INSERT.
+        self.db.add(MarketplaceOfferFloor(marketplace="poshmark", listing_id=f"{5:024x}", conversation_id=ids[4],
+                                          floor_cents=1500))
+        self.db.commit()
+        many_q, many_c, many_body = save(ids, offset=10)
+
+        self.assertEqual(few_c, 1)
+        self.assertEqual(many_c, 1)
+        self.assertEqual(many_q, few_q)
+        self.assertEqual(len(few_body), 5)
+        self.assertEqual(len(many_body), 25)
+        self.assertEqual(many_body[ids[0]]["floor"], "30.00")
+        self.assertEqual(many_body[ids[1]]["floor"], "31.00")
+        self.assertIsNone(many_body[ids[4]]["floor"])
+        # Verify 100% response parity with POST /api/promotions/floors.
+        self.db.expire_all()
+        reloaded = self.client.post("/api/promotions/floors",
+                                    json={"conversation_ids": ids, "marketplace": "poshmark"}).json()
+        self.assertEqual(many_body, reloaded)
+
+    def test_save_floors_handles_duplicate_listing_ids_with_last_write_wins(self):
+        shared_post = "a" * 24
+        shared_url = f"https://poshmark.com/listing/Shared-{shared_post}"
+        conv_a = ConversationRepo(self.db).create(title="Shared A")
+        conv_b = ConversationRepo(self.db).create(title="Shared B")
+        conv_a.notes = merge_notes(conv_a.notes, {"vendooListingUrls": {"poshmark": shared_url}})
+        conv_b.notes = merge_notes(conv_b.notes, {"vendooListingUrls": {"poshmark": shared_url}})
+        self.db.commit()
+
+        # Two inserts for the same listing_id: last write wins without UNIQUE IntegrityError.
+        res1 = self.client.put("/api/promotions/floors",
+                               json={"marketplace": "poshmark", "floors": {conv_a.id: "20.00", conv_b.id: "30.00"}})
+        self.assertEqual(res1.status_code, 200, res1.text)
+        body1 = res1.json()
+        self.assertEqual((body1[conv_a.id]["floor"], body1[conv_b.id]["floor"]), ("30.00", "30.00"))
+        rows = self.db.query(MarketplaceOfferFloor).filter_by(marketplace="poshmark", listing_id=shared_post).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0].floor_cents, rows[0].conversation_id), (3000, conv_b.id))
+
+        # Delete then re-set on the same existing listing_id: updates cleanly without IntegrityError.
+        res2 = self.client.put("/api/promotions/floors",
+                               json={"marketplace": "poshmark", "floors": {conv_a.id: "", conv_b.id: "27.50"}})
+        self.assertEqual(res2.status_code, 200, res2.text)
+        body2 = res2.json()
+        self.assertEqual((body2[conv_a.id]["floor"], body2[conv_b.id]["floor"]), ("27.50", "27.50"))
+
+        # Set then clear on the same listing_id: floor is removed.
+        res3 = self.client.put("/api/promotions/floors",
+                               json={"marketplace": "poshmark", "floors": {conv_a.id: "25.00", conv_b.id: ""}})
+        self.assertEqual(res3.status_code, 200, res3.text)
+        body3 = res3.json()
+        self.assertEqual((body3[conv_a.id]["floor"], body3[conv_b.id]["floor"]), (None, None))
+        self.assertEqual(
+            self.db.query(MarketplaceOfferFloor).filter_by(marketplace="poshmark", listing_id=shared_post).count(),
+            0,
+        )
+
+    def test_save_floors_validates_all_prices_atomically_and_skips_unlisted_items(self):
+        post_b = "b" * 24
+        conv_b = ConversationRepo(self.db).create(title="Live B")
+        conv_b.notes = merge_notes(conv_b.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/B-{post_b}"}})
+        sold = ConversationRepo(self.db).create(title="Sold item")
+        sold.status = "sold"
+        sold.notes = merge_notes(sold.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Sold-{'c' * 24}"}})
+        self.db.add(MarketplaceOfferFloor(marketplace="poshmark", listing_id=POST, conversation_id=self.conv.id, floor_cents=1800))
+        self.db.commit()
+
+        # Invalid price on a later live item returns 400 and leaves earlier valid item untouched.
+        bad = self.client.put("/api/promotions/floors",
+                              json={"marketplace": "poshmark", "floors": {self.conv.id: "25.00", conv_b.id: "not-a-price"}})
+        self.assertEqual(bad.status_code, 400, bad.text)
+        self.db.expire_all()
+        existing = self.db.query(MarketplaceOfferFloor).filter_by(marketplace="poshmark", listing_id=POST).one()
+        self.assertEqual(existing.floor_cents, 1800)
+
+        # Invalid prices on sold or missing items are ignored (validation parity), while live items save.
+        ok = self.client.put("/api/promotions/floors", json={
+            "marketplace": "poshmark",
+            "floors": {sold.id: "not-a-price", "missing-id": "also-bad", self.conv.id: "22.00", conv_b.id: "19.50"},
+        })
+        self.assertEqual(ok.status_code, 200, ok.text)
+        body = ok.json()
+        self.assertNotIn("missing-id", body)
+        self.assertIsNone(body[sold.id]["listing_id"])
+        self.assertIsNone(body[sold.id]["floor"])
+        self.assertEqual((body[self.conv.id]["floor"], body[conv_b.id]["floor"]), ("22.00", "19.50"))
+
     def test_depop_offer_finishes_without_claiming_the_preview_count_was_delivered(self):
         self.enterContext(patch("anteroom.services.cloud_sessions.has_active_session", return_value=True))
         conv = ConversationRepo(self.db).create(title="Depop tee")
@@ -489,3 +617,62 @@ class ListingPromotionsTest(unittest.TestCase):
         )
         self.assertEqual(history["awaiting_capture"], {})
         self.assertEqual(history["history"][0]["state"], "unknown")
+
+    def test_blocking_many_matches_blocking_and_chunks_large_batches(self):
+        now = datetime.now(UTC).replace(tzinfo=None)
+        posts = [f"{i:024x}" for i in range(5)]
+        # posts[0]: unconfirmed (blocked even with a newer like)
+        # posts[1]: done 1h ago (blocked unless new_like_at > sent_at)
+        # posts[2]: done 1h ago (unblocked when new_like_at > sent_at)
+        # posts[3]: done 25h ago (unblocked)
+        # posts[4]: no history (unblocked)
+        self.db.add_all([
+            ListingPromotion(batch_id="b1", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[0], title="t", state="unknown", created_at=now - timedelta(hours=1),
+                             expires_at=now),
+            ListingPromotion(batch_id="b2", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[1], title="t", state="done", created_at=now - timedelta(hours=1),
+                             sent_at=now - timedelta(hours=1), expires_at=now),
+            ListingPromotion(batch_id="b3", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[2], title="t", state="done", created_at=now - timedelta(hours=1),
+                             sent_at=now - timedelta(hours=1), expires_at=now),
+            ListingPromotion(batch_id="b4", conversation_id=self.conv.id, marketplace="poshmark", action="offer",
+                             listing_id=posts[3], title="t", state="done", created_at=now - timedelta(hours=25),
+                             sent_at=now - timedelta(hours=25), expires_at=now),
+        ])
+        self.db.commit()
+        like_ats = {
+            posts[0]: now - timedelta(minutes=1),
+            posts[1]: now - timedelta(hours=2),
+            posts[2]: now - timedelta(minutes=1),
+            posts[3]: now - timedelta(minutes=1),
+            posts[4]: now - timedelta(minutes=1),
+        }
+
+        self.assertEqual(listing_promotions.blocking_many(self.db, "poshmark", [], "offer"), {})
+
+        engine = self.db.get_bind()
+        queries = 0
+
+        def count_sql(*_args):
+            nonlocal queries
+            queries += 1
+
+        with patch.object(listing_promotions, "_BLOCKING_QUERY_CHUNK_SIZE", 2):
+            event.listen(engine, "before_cursor_execute", count_sql)
+            try:
+                batched = listing_promotions.blocking_many(
+                    self.db, "poshmark", posts + [posts[0]], "offer", new_like_ats=like_ats,
+                )
+            finally:
+                event.remove(engine, "before_cursor_execute", count_sql)
+
+        self.assertEqual(queries, 3)
+        expected = {
+            post: reason
+            for post in posts
+            if (reason := listing_promotions.blocking(self.db, "poshmark", post, "offer", new_like_at=like_ats[post]))
+        }
+        self.assertEqual(batched, expected)
+        self.assertEqual(set(batched), {posts[0], posts[1]})
+

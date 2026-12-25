@@ -199,3 +199,108 @@ def test_listing_get_validate_and_save_expose_the_warning_without_failing(migrat
             assert not any(issue["field"] == "photos" for issue in saved_body["validation"]["errors"])
         finally:
             app.dependency_overrides.pop(get_db, None)
+
+
+def test_roles_for_conversation_reuses_preloaded_messages_without_querying_db():
+    from types import SimpleNamespace
+
+    from anteroom.services import photo_roles
+    from anteroom.services.listing_generate import photo_fingerprint
+
+    photos = [
+        SimpleNamespace(id="p1", original_filename="a.jpg", stored_filename="", checksum="111"),
+        SimpleNamespace(id="p2", original_filename="b.jpg", stored_filename="", checksum="222"),
+    ]
+    preloaded = [
+        SimpleNamespace(role="user", text="Please list this", photo_fingerprint=None),
+        SimpleNamespace(
+            role="system",
+            text="Photo analysis:\n- photos checked for flaws: 1 tag; 2 front",
+            photo_fingerprint=photo_fingerprint(photos),
+        ),
+    ]
+
+    class _NoQueryDB:
+        def query(self, *_args, **_kwargs):
+            raise AssertionError("roles_for_conversation should not query Message when messages are preloaded")
+
+    roles = photo_roles.roles_for_conversation(_NoQueryDB(), "conv-1", photos, messages=preloaded)
+    assert roles == [photo_roles.TAG, photo_roles.FULL]
+
+
+def test_roles_for_conversations_batches_queries_ignores_marketplace_photos_and_isolates_errors(
+    migrated_engine, monkeypatch,
+):
+    from sqlalchemy import event
+
+    from anteroom.services import listing_generate as lg, photo_roles
+
+    with Session(migrated_engine) as db:
+        for cid in ("c1", "c2", "c3"):
+            db.add(Conversation(id=cid, title=cid))
+        db.add(Photo(
+            conversation_id="c1", original_filename="a.jpg", stored_filename="a.jpg",
+            mime_type="image/jpeg", size_bytes=1, display_order=0,
+        ))
+        db.add(Photo(
+            conversation_id="c1", original_filename="b.jpg", stored_filename="b.jpg",
+            mime_type="image/jpeg", size_bytes=1, display_order=1,
+        ))
+        db.add(Photo(
+            conversation_id="c1", marketplace="ebay", original_filename="tag.jpg", stored_filename="ebay.jpg",
+            mime_type="image/jpeg", size_bytes=1, display_order=0,
+        ))
+        db.add(Photo(
+            conversation_id="c2", original_filename="size_tag.jpg", stored_filename="c2_tag.jpg",
+            mime_type="image/jpeg", size_bytes=1, display_order=0,
+        ))
+        # c3 only has a marketplace photo -> treated as having no item photos.
+        db.add(Photo(
+            conversation_id="c3", marketplace="poshmark", original_filename="p.jpg", stored_filename="p.jpg",
+            mime_type="image/jpeg", size_bytes=1, display_order=0,
+        ))
+        db.flush()
+        c1_photos = (db.query(Photo)
+                     .filter(Photo.conversation_id == "c1", Photo.marketplace.is_(None))
+                     .order_by(Photo.display_order).all())
+        db.add(Message(
+            conversation_id="c1", role="system",
+            text="Photo analysis:\n- photos checked for flaws: 1 tag; 2 front",
+            photo_fingerprint=lg.photo_fingerprint(c1_photos),
+            created_at=datetime.now(UTC),
+        ))
+        db.add(Message(
+            conversation_id="c2", role="system",
+            text="Photo analysis:\n- photos checked for flaws: 1 front",
+            photo_fingerprint="will-raise",
+            created_at=datetime.now(UTC),
+        ))
+        db.commit()
+
+        real_latest = lg.latest_photo_analysis
+
+        def _flaky_latest(messages, *, fingerprint):
+            if any(getattr(m, "photo_fingerprint", None) == "will-raise" for m in messages):
+                raise RuntimeError("corrupt analysis")
+            return real_latest(messages, fingerprint=fingerprint)
+
+        monkeypatch.setattr(lg, "latest_photo_analysis", _flaky_latest)
+
+        selects: list[str] = []
+
+        def _count(_conn, _cursor, statement, _parameters, _context, _executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        event.listen(migrated_engine, "before_cursor_execute", _count)
+        try:
+            roles_map = photo_roles.roles_for_conversations(db, ["c1", "c2", "c3"])
+        finally:
+            event.remove(migrated_engine, "before_cursor_execute", _count)
+
+        assert len(selects) == 2
+        assert roles_map == {
+            "c1": [photo_roles.TAG, photo_roles.FULL],
+            "c2": [photo_roles.TAG],  # fell back to filename after per-conversation exception
+            "c3": [],
+        }

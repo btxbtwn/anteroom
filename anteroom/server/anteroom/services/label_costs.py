@@ -491,13 +491,16 @@ def compute_label_pools(
 def _load_labelled_conversations(
     db: Session,
     target_keys: set[str] | None,
+    *,
+    all_expense_keys: set[str] | None = None,
 ) -> tuple[
     list[tuple[str, Any, Any, dict[str, Any]]],
     dict[str, tuple[Any, Any, Any, Any]],
     dict[str, Any],
     dict[str, list[Any]],
+    set[str],
 ]:
-    """Read only conversations wearing labels in ``target_keys`` (or all labelled conversations)."""
+    """Read only conversations wearing labels in ``target_keys`` (and any transitively overlapping expense labels)."""
     conv_rows = db.query(
         Conversation.id,
         Conversation.title,
@@ -505,18 +508,49 @@ def _load_labelled_conversations(
         note_fields(Conversation.notes, db.get_bind()),
     ).filter(Conversation.notes.contains("vendooLabels")).all()
 
-    conversations: list[tuple[str, Any, Any, dict[str, Any]]] = []
+    universe = all_expense_keys if all_expense_keys is not None else target_keys
+    candidates: list[tuple[str, Any, Any, dict[str, Any], set[str]]] = []
     for conv_id, title, status, notes_raw in conv_rows:
         parsed = parse_notes(notes_raw)
         labels = split_vendoo_labels(parsed.get("vendooLabels"))
         if not labels:
             continue
-        if target_keys is not None and not any(lbl.casefold() in target_keys for lbl in labels):
-            continue
-        conversations.append((conv_id, title, status, parsed))
+        item_keys = {lbl.casefold() for lbl in labels}
+        if universe is not None:
+            item_keys &= universe
+            if not item_keys:
+                continue
+        candidates.append((conv_id, title, status, parsed, item_keys))
+
+    if not candidates:
+        return [], {}, {}, {}, set()
+
+    if target_keys is not None:
+        # Expand to the connected component of expense-linked labels reachable from
+        # target_keys so multi-label overlaps compute identically while unrelated
+        # purchase lots skip ListingRevision / MarketplaceSale / status queries.
+        component: set[str] = set(target_keys)
+        changed = True
+        while changed:
+            changed = False
+            for _conv_id, _title, _status, _parsed, item_keys in candidates:
+                if item_keys & component and not item_keys.issubset(component):
+                    component |= item_keys
+                    changed = True
+        conversations = [
+            (conv_id, title, status, parsed)
+            for conv_id, title, status, parsed, item_keys in candidates
+            if item_keys & component
+        ]
+    else:
+        component = set(universe or ())
+        conversations = [
+            (conv_id, title, status, parsed)
+            for conv_id, title, status, parsed, _item_keys in candidates
+        ]
 
     if not conversations:
-        return [], {}, {}, {}
+        return [], {}, {}, {}, component
 
     conv_ids = sorted({row[0] for row in conversations})
     facets: dict[str, tuple[Any, Any, Any, Any]] = {}
@@ -542,7 +576,7 @@ def _load_labelled_conversations(
     ]
     lines = group_paid_lines(paid)
     own = statuses(db, [(row[0], row[3]) for row in conversations], preloaded_lines=lines)
-    return conversations, facets, own, lines
+    return conversations, facets, own, lines, component
 
 
 def compute_label_pools_for_keys(
@@ -558,12 +592,12 @@ def compute_label_pools_for_keys(
     filtered_expenses = [row for row in expenses if row.label.casefold() in target_keys]
     if not filtered_expenses:
         return LabelCostSnapshot.empty()
-    # Any item wearing a target label may also wear another expense-linked label, so pass
-    # all expenses to compute_label_pools while loading items that wear any expense-linked label
-    # when multi-label overlap could occur.
     all_expense_keys = {row.label.casefold() for row in expenses}
-    conversations, facets, own, lines = _load_labelled_conversations(db, all_expense_keys)
-    return compute_label_pools(expenses, build_item_inputs(conversations, facets, own, lines))
+    conversations, facets, own, lines, component = _load_labelled_conversations(
+        db, target_keys, all_expense_keys=all_expense_keys,
+    )
+    component_expenses = [row for row in expenses if row.label.casefold() in component]
+    return compute_label_pools(component_expenses, build_item_inputs(conversations, facets, own, lines))
 
 
 def load_label_cost_snapshot(db: Session) -> LabelCostSnapshot:
@@ -572,7 +606,9 @@ def load_label_cost_snapshot(db: Session) -> LabelCostSnapshot:
     if not expenses:
         return LabelCostSnapshot.empty()
     expense_keys = {row.label.casefold() for row in expenses}
-    conversations, facets, own, lines = _load_labelled_conversations(db, expense_keys)
+    conversations, facets, own, lines, _component = _load_labelled_conversations(
+        db, None, all_expense_keys=expense_keys,
+    )
     return compute_label_pools(expenses, build_item_inputs(conversations, facets, own, lines))
 
 

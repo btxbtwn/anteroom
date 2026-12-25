@@ -1,0 +1,1 @@
+- Stabilized MCP batch crop storage-error test against concurrent worker execution order.

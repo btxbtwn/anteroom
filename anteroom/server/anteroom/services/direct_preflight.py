@@ -55,7 +55,7 @@ class Context:
             return self.schemas.get((marketplace, category_id))
         from anteroom.services.category_fields import load_rows
 
-        return load_rows(marketplace, category_id)
+        return load_rows(marketplace, category_id, db=self.db)
 
 
 Requirement = Callable[[dict, Context], list[dict]]
@@ -120,7 +120,14 @@ def prepare_base(db: Session, conv, listing_json: dict) -> dict:
     return prepare_listing_snapshot(db, conv, listing_json)
 
 
-def _apply_marketplace(db: Session, snapshot: dict, marketplace: str) -> dict:
+def _apply_marketplace(
+    db: Session,
+    snapshot: dict,
+    marketplace: str,
+    *,
+    leaves: dict | None = None,
+    schemas: dict | None = None,
+) -> dict:
     from anteroom.services.native_form import attach_form
     from anteroom.services.seller_overrides import apply_marketplace_overrides
 
@@ -129,7 +136,95 @@ def _apply_marketplace(db: Session, snapshot: dict, marketplace: str) -> dict:
         from anteroom.services.poshmark_form import use_availability_id
 
         use_availability_id(snapshot)
-    return attach_form(snapshot, marketplace, db=db)
+    return attach_form(snapshot, marketplace, db=db, leaves=leaves, schemas=schemas)
+
+
+def preload_catalog(db: Session, listings: list[dict], marketplaces: list[str]) -> tuple[dict, Context]:
+    """Batch-load seeded category leaves, leaf flags, and cached schemas for pre-flight checks."""
+    from sqlalchemy import select, tuple_
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from anteroom.models.catalog import CategoryTreeNode
+    from anteroom.services import category_fields, marketplace_schemas, native_form
+    from anteroom.services.direct_categories import direct_category_id
+    from anteroom.services.leaf_schemas import tree_leaves
+    from anteroom.services.seller_region import seller_region
+
+    paths = {(market, path) for listing in listings for market in marketplaces
+             if (path := native_form.category_path(listing, market))}
+    leaves: dict = {}
+    if paths:
+        try:
+            with db.begin_nested():
+                leaves = tree_leaves(db, paths)
+        except SQLAlchemyError:
+            pass  # Missing cached leaves are handled by the ordinary form builder.
+    direct_markets = [market for market in marketplaces if market in ("ebay", "etsy")]
+    direct_ids = {(market, category) for listing in listings for market in direct_markets
+                  if (category := direct_category_id(listing, market))}
+    statuses: dict[tuple[str, str], bool] = {}
+    if direct_ids:
+        node = CategoryTreeNode
+        statuses = {(market, category): bool(is_leaf) for market, category, is_leaf in db.execute(
+            select(node.marketplace, node.category_id, node.is_leaf)
+            .where(tuple_(node.marketplace, node.category_id).in_(direct_ids))
+        )}
+
+    keys = {native_form.vendoo_schema_key(listing, market, leaves)
+            for listing in listings for market in marketplaces if market != "mercari"}
+    if direct_ids:
+        ebay_key = (
+            marketplace_schemas.ebay_schema_cache_key(
+                marketplace_schemas.EBAY_ASPECTS, seller_region(db=db).ebay_marketplace,
+            )
+            if "ebay" in direct_markets
+            else None
+        )
+        for market, category in direct_ids:
+            if market == "ebay":
+                if ebay_key is not None:
+                    keys.add((ebay_key, category))
+            else:
+                keys.add((marketplace_schemas.ETSY_PROPERTIES, category))
+    keys = {(market, category) for market, category in keys if category}
+    schemas: dict[tuple[str, str], list[dict] | None] = {}
+    if keys:
+        try:
+            with db.begin_nested():
+                schemas = category_fields.load_rows_many(keys, db=db)
+        except SQLAlchemyError:
+            pass  # The marketplace checks can run without cached schemas.
+    return leaves, Context(db=db, category_leaves=statuses, schemas=schemas)
+
+
+def prepare_many(
+    db: Session,
+    items: list[tuple[Any, dict]],
+    marketplace: str,
+) -> tuple[dict[str, dict], Context]:
+    """Batch-prepare direct List snapshots and a shared pre-flight Context for one marketplace."""
+    if not items:
+        return {}, Context(db=db, category_leaves={}, schemas={})
+    from anteroom.services.job_snapshot import prepare_listing_snapshots
+    from anteroom.services.native_form import attach_form
+    from anteroom.services.seller_overrides import apply_marketplace_overrides
+
+    snapshots = prepare_listing_snapshots(db, items)
+    poshmark_availability = None
+    if marketplace == "poshmark":
+        from anteroom.services.poshmark_form import use_availability_id
+
+        poshmark_availability = use_availability_id
+    for snapshot in snapshots.values():
+        apply_marketplace_overrides(snapshot, marketplace)
+        if poshmark_availability is not None:
+            poshmark_availability(snapshot)
+    leaves, context = preload_catalog(db, list(snapshots.values()), [marketplace])
+    for conv_id, snapshot in snapshots.items():
+        snapshots[conv_id] = attach_form(
+            snapshot, marketplace, db=db, leaves=leaves, schemas=context.schemas,
+        )
+    return snapshots, context
 
 
 def prepare_from_base(db: Session, base: dict, marketplace: str) -> dict:
