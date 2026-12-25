@@ -1,0 +1,1 @@
+- Process multiple photos concurrently when adding or cropping listing photos through MCP tools.

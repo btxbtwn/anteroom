@@ -288,24 +288,40 @@ async def finish_pending_uploads(
             result["isError"] = True
 
 
+_PHOTO_WRITE_CONCURRENCY = 4
+
+
 async def _store_and_save(
     conv_id: str, photos: list[dict[str, Any]], *, expired: Callable[[], bool], request: Request | None,
 ) -> dict[str, Any]:
     metas: list[dict[str, Any]] = []
     failed: list[str] = []
+
+    async def _store_one(
+        sem: asyncio.Semaphore, number: int, photo: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        async with sem:
+            if expired():
+                return None, f"Photo {number} was not saved: the request ran out of time."
+            try:
+                return await _store(conv_id, photo["data"], photo["filename"], photo["mime"]), None
+            except ValueError as exc:
+                return None, f"Photo {number}: {exc}."
+            except HTTPException as exc:
+                return None, f"Photo {number} could not be stored: {exc.detail}"
+
     # The hosted API bounds how many photos decode at once, per seller, as for the web app's uploads.
     try:
         async with hold_upload_slot(request, per_seller=True):
-            for number, photo in enumerate(photos, 1):
-                if expired():
-                    failed.append(f"Photo {number} was not saved: the request ran out of time.")
-                    continue
-                try:
-                    metas.append(await _store(conv_id, photo["data"], photo["filename"], photo["mime"]))
-                except ValueError as exc:
-                    failed.append(f"Photo {number}: {exc}.")
-                except HTTPException as exc:
-                    failed.append(f"Photo {number} could not be stored: {exc.detail}")
+            sem = asyncio.Semaphore(_PHOTO_WRITE_CONCURRENCY)
+            results = await asyncio.gather(
+                *(_store_one(sem, number, photo) for number, photo in enumerate(photos, 1))
+            )
+            for meta, err in results:
+                if meta is not None:
+                    metas.append(meta)
+                elif err is not None:
+                    failed.append(err)
     except HTTPException as exc:
         # The seller's upload slot stayed busy: nothing was stored.
         await asyncio.to_thread(_discard, [meta["stored_filename"] for meta in metas])
@@ -759,24 +775,32 @@ async def _apply_crops(
 ) -> dict[str, Any]:
     conv_id: str = job["conversation_id"]
     photo_ids: list[str] = job["photo_ids"]
+    sem = asyncio.Semaphore(_PHOTO_WRITE_CONCURRENCY)
+
+    async def _run_one(photo_id: str) -> tuple[dict[str, Any] | None, dict[str, str] | None, bool]:
+        async with sem:
+            if expired() or monotonic() >= deadline:
+                return None, {"photo_id": photo_id, "detail": "Not cropped: the request ran out of time."}, True
+            try:
+                return await _crop_one(conv_id, photo_id, job, expired=expired), None, False
+            except TimeoutError:
+                return None, {"photo_id": photo_id, "detail": "Not saved: the request ran out of time."}, True
+            except HTTPException as exc:
+                return None, {"photo_id": photo_id, "detail": str(exc.detail)}, False
+            except (PhotoToolError, photo_edits.PhotoNotFoundError, photo_edits.PhotoConflictError, FileNotFoundError, ValueError) as exc:
+                return None, {"photo_id": photo_id, "detail": str(exc)}, False
+
+    outcomes = await asyncio.gather(*(_run_one(photo_id) for photo_id in photo_ids))
     photos: list[dict[str, Any]] = []
     failed: list[dict[str, str]] = []
     timed_out = False
-
-    for photo_id in photo_ids:
-        if expired() or monotonic() >= deadline:
+    for photo_res, err, was_timeout in outcomes:
+        if photo_res is not None:
+            photos.append(photo_res)
+        if err is not None:
+            failed.append(err)
+        if was_timeout:
             timed_out = True
-            failed.append({"photo_id": photo_id, "detail": "Not cropped: the request ran out of time."})
-            continue
-        try:
-            photos.append(await _crop_one(conv_id, photo_id, job, expired=expired))
-        except TimeoutError:
-            timed_out = True
-            failed.append({"photo_id": photo_id, "detail": "Not saved: the request ran out of time."})
-        except HTTPException as exc:
-            failed.append({"photo_id": photo_id, "detail": str(exc.detail)})
-        except (PhotoToolError, photo_edits.PhotoNotFoundError, photo_edits.PhotoConflictError, FileNotFoundError, ValueError) as exc:
-            failed.append({"photo_id": photo_id, "detail": str(exc)})
 
     if not photos:
         if timed_out:
