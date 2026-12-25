@@ -676,3 +676,198 @@ class ListingPromotionsTest(unittest.TestCase):
         self.assertEqual(batched, expected)
         self.assertEqual(set(batched), {posts[0], posts[1]})
 
+    def test_preview_uses_fixed_sessions_and_queries_for_many_items(self):
+        ids = []
+        for index in range(25):
+            post = f"{index + 1:024x}"
+            conv = ConversationRepo(self.db).create(title=f"Preview Batch {index}")
+            conv.notes = merge_notes(conv.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Batch-{post}"}})
+            if index % 2 == 0:
+                self.db.add(MarketplaceOfferFloor(marketplace="poshmark", listing_id=post, conversation_id=conv.id,
+                                                  floor_cents=1500))
+            ids.append(conv.id)
+        self.db.commit()
+        engine = self.db.get_bind()
+        base_session_maker = sessionmaker(bind=engine)
+
+        def run_preview(items: list[str], action: str, floor_offset: int) -> tuple[int, int, int, dict]:
+            sessions = [0]
+            queries = [0]
+            cloud_checks = [0]
+            in_remote = [False]
+            remote_sessions = [0]
+
+            def counted_session():
+                sessions[0] += 1
+                if in_remote[0]:
+                    remote_sessions[0] += 1
+                return base_session_maker()
+
+            def on_exec(*_args, **_kwargs):
+                queries[0] += 1
+
+            def counted_cloud_check(marketplace, db=None):
+                cloud_checks[0] += 1
+                return False
+
+            async def wrapped_answer(job, message_type, payload, timeout=0):
+                in_remote[0] = True
+                try:
+                    return await self.answer(job, message_type, payload, timeout=timeout)
+                finally:
+                    in_remote[0] = False
+
+            body = {"conversation_ids": items, "marketplace": "poshmark", "action": action}
+            if action == "offer":
+                body["discount_percent"] = 20
+                body["floors"] = {conv_id: f"{10 + floor_offset + (idx % 10)}.00" for idx, conv_id in enumerate(items)}
+
+            event.listen(engine, "before_cursor_execute", on_exec)
+            try:
+                with patch("anteroom.database.SessionLocal", counted_session), \
+                     patch("anteroom.services.cloud_sessions.has_active_write_session", side_effect=counted_cloud_check):
+                    self.bridge.side_effect = wrapped_answer
+                    response = self.client.post("/api/promotions/preview", json=body)
+            finally:
+                self.bridge.side_effect = self.answer
+                event.remove(engine, "before_cursor_execute", on_exec)
+
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(remote_sessions[0], 0)
+            return sessions[0], queries[0], cloud_checks[0], response.json()
+
+        # Re-seed index 1..3 as fresh inserts between 5-item and 25-item runs so both exercise UPDATE + INSERT.
+        few_s, few_q, few_cloud, few_body = run_preview(ids[:5], "offer", floor_offset=0)
+        self.db.query(MarketplaceOfferFloor).filter(
+            MarketplaceOfferFloor.marketplace == "poshmark",
+            MarketplaceOfferFloor.listing_id.in_([f"{i + 1:024x}" for i in range(5) if i % 2 == 1]),
+        ).delete(synchronize_session=False)
+        self.db.commit()
+        many_s, many_q, many_cloud, many_body = run_preview(ids, "offer", floor_offset=10)
+
+        self.assertLessEqual(few_s, 3)
+        self.assertLessEqual(many_s, 3)
+        self.assertEqual(many_s, few_s)
+        self.assertEqual(many_q, few_q)
+        self.assertEqual(few_cloud, 1)
+        self.assertEqual(many_cloud, 1)
+        self.assertEqual([r["conversation_id"] for r in few_body["rows"]], ids[:5])
+        self.assertEqual([r["conversation_id"] for r in many_body["rows"]], ids)
+        self.assertTrue(all(r["state"] == "preview" for r in many_body["rows"]))
+        self.assertEqual(many_body["rows"][0]["floor"], "20.00")
+        self.assertEqual(many_body["rows"][1]["floor"], "21.00")
+
+        share_few_s, share_few_q, share_few_cloud, _ = run_preview(ids[:5], "share", floor_offset=0)
+        share_many_s, share_many_q, share_many_cloud, share_many_body = run_preview(ids, "share", floor_offset=0)
+        self.assertLessEqual(share_many_s, 3)
+        self.assertEqual(share_many_s, share_few_s)
+        self.assertEqual(share_many_q, share_few_q)
+        self.assertEqual((share_few_cloud, share_many_cloud), (1, 1))
+        self.assertEqual(len(share_many_body["rows"]), 25)
+
+        # All-missing conversation IDs skip Phase 3 persistence.
+        empty_s, _empty_q, _empty_cloud, empty_body = run_preview(["missing-a", "missing-b"], "share", floor_offset=0)
+        self.assertLessEqual(empty_s, 1)
+        self.assertEqual(empty_body["rows"], [])
+
+    def test_preview_handles_duplicate_listing_ids_and_isolates_bad_floor(self):
+        shared_post = "e" * 24
+        shared_url = f"https://poshmark.com/listing/Shared-{shared_post}"
+        conv_a = ConversationRepo(self.db).create(title="Shared A")
+        conv_b = ConversationRepo(self.db).create(title="Shared B")
+        conv_bad = ConversationRepo(self.db).create(title="Bad Floor")
+        conv_ok = ConversationRepo(self.db).create(title="Good Floor")
+        conv_a.notes = merge_notes(conv_a.notes, {"vendooListingUrls": {"poshmark": shared_url}})
+        conv_b.notes = merge_notes(conv_b.notes, {"vendooListingUrls": {"poshmark": shared_url}})
+        conv_bad.notes = merge_notes(conv_bad.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Bad-{'f' * 24}"}})
+        conv_ok.notes = merge_notes(conv_ok.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Ok-{'d' * 24}"}})
+        self.db.commit()
+
+        # Duplicate listing_id in the same batch must not hit uq_marketplace_offer_floor_listing;
+        # a bad floor string on one item skips only that item without rolling back valid sibling floors.
+        response = self.client.post("/api/promotions/preview", json={
+            "conversation_ids": [conv_a.id, conv_bad.id, conv_b.id, conv_ok.id],
+            "marketplace": "poshmark",
+            "action": "offer",
+            "discount_percent": 20,
+            "floors": {
+                conv_a.id: "20.00",
+                conv_bad.id: "not-a-price",
+                conv_b.id: "30.00",
+                conv_ok.id: "25.00",
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["rows"]
+        self.assertEqual([r["conversation_id"] for r in rows], [conv_a.id, conv_bad.id, conv_b.id, conv_ok.id])
+        self.assertEqual([r["state"] for r in rows], ["preview", "skipped", "preview", "preview"])
+        self.assertEqual((rows[0]["floor"], rows[2]["floor"], rows[3]["floor"]), ("20.00", "30.00", "25.00"))
+        self.assertIn("Enter the floor as a price", rows[1]["note"])
+        self.assertEqual(len(self.calls("marketplace.promotion_check")), 3)
+
+        self.db.expire_all()
+        shared_rows = self.db.query(MarketplaceOfferFloor).filter_by(marketplace="poshmark", listing_id=shared_post).all()
+        self.assertEqual(len(shared_rows), 1)
+        self.assertEqual((shared_rows[0].floor_cents, shared_rows[0].conversation_id), (3000, conv_b.id))
+        ok_floor = self.db.query(MarketplaceOfferFloor).filter_by(marketplace="poshmark", listing_id="d" * 24).one()
+        self.assertEqual(ok_floor.floor_cents, 2500)
+        self.assertIsNone(self.db.query(MarketplaceOfferFloor).filter_by(marketplace="poshmark", listing_id="f" * 24).first())
+
+    def test_preview_preserves_blocking_precedence_and_input_order(self):
+        now = listing_promotions._now()
+        sold = ConversationRepo(self.db).create(title="Sold")
+        sold.status = "sold"
+        sold.notes = merge_notes(sold.notes, {"vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m00000000001/"}})
+
+        unconfirmed = ConversationRepo(self.db).create(title="Unconfirmed")
+        unconfirmed.notes = merge_notes(unconfirmed.notes, {"vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m00000000002/"}})
+
+        cooldown = ConversationRepo(self.db).create(title="Cooldown")
+        cooldown.notes = merge_notes(cooldown.notes, {"vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m00000000003/"}})
+
+        recent_offer = ConversationRepo(self.db).create(title="Recent Offer")
+        recent_offer.notes = merge_notes(recent_offer.notes, {"vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m00000000004/"}})
+
+        ready = ConversationRepo(self.db).create(title="Ready")
+        ready.notes = merge_notes(ready.notes, {"vendooListingUrls": {"mercari": "https://www.mercari.com/us/item/m00000000005/"}})
+        self.db.commit()
+
+        # Both unknown AND Mercari cooldown on m00000000002 -> unconfirmed must take precedence.
+        self.db.add_all([
+            ListingPromotion(batch_id="b1", conversation_id=unconfirmed.id, marketplace="mercari", action="offer",
+                             listing_id="m00000000002", state="unknown", expires_at=now),
+            ListingPromotion(batch_id="b1", conversation_id=unconfirmed.id, marketplace="mercari", action="offer",
+                             listing_id="m00000000002", state="skipped", note=listing_promotions.MERCARI_COOLDOWN_NOTE,
+                             marketplace_message="You can make an offer again in 47 hours. (once every 3 days)",
+                             finished_at=now - timedelta(hours=1), expires_at=now),
+            # Both Mercari cooldown AND 24h done offer on m00000000003 -> Mercari cooldown takes precedence.
+            ListingPromotion(batch_id="b2", conversation_id=cooldown.id, marketplace="mercari", action="offer",
+                             listing_id="m00000000003", state="skipped", note=listing_promotions.MERCARI_COOLDOWN_NOTE,
+                             marketplace_message="You can make an offer again in 47 hours. (once every 3 days)",
+                             finished_at=now - timedelta(hours=1), expires_at=now),
+            ListingPromotion(batch_id="b2", conversation_id=cooldown.id, marketplace="mercari", action="offer",
+                             listing_id="m00000000003", state="done", sent_at=now - timedelta(hours=1), expires_at=now),
+            ListingPromotion(batch_id="b3", conversation_id=recent_offer.id, marketplace="mercari", action="offer",
+                             listing_id="m00000000004", state="done", sent_at=now - timedelta(hours=2), expires_at=now),
+        ])
+        self.db.commit()
+
+        self.check = {"ok": True, "price_cents": 5000, "like_count": 2, "minimum_discount_percent": 10,
+                      "maximum_discount_percent": 48, "offer_price_cents": 4000, "shipping_discounts": []}
+        response = self.client.post("/api/promotions/preview", json={
+            "conversation_ids": ["missing", sold.id, unconfirmed.id, cooldown.id, recent_offer.id, ready.id],
+            "marketplace": "mercari",
+            "action": "offer",
+            "discount_percent": 20,
+            "floors": {c.id: "10.00" for c in (sold, unconfirmed, cooldown, recent_offer, ready)},
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["rows"]
+        self.assertEqual([r["conversation_id"] for r in rows],
+                         [sold.id, unconfirmed.id, cooldown.id, recent_offer.id, ready.id])
+        self.assertEqual([r["state"] for r in rows], ["skipped", "skipped", "skipped", "skipped", "preview"])
+        self.assertIn("sold", rows[0]["note"])
+        self.assertIn("unconfirmed", rows[1]["note"])
+        self.assertEqual(rows[2]["note"], listing_promotions.MERCARI_COOLDOWN_NOTE)
+        self.assertIn("last 24 hours", rows[3]["note"])
+        self.assertEqual(len(self.calls("marketplace.promotion_check")), 1)
