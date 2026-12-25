@@ -1,1 +1,0 @@
-- Bulk marketplace preview (`list`, `delist`, `relist`, `update`, `not_listed`) now batch-preloads conversations, revisions, photos, videos, and marketplace listings in constant queries instead of 6–12 queries per item.

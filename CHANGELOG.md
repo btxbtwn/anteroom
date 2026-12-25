@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1655 — 2026-12-25
+
+- Bulk marketplace preview (`list`, `delist`, `relist`, `update`, `not_listed`) now batch-preloads conversations, revisions, photos, videos, and marketplace listings in constant queries instead of 6–12 queries per item.
+
 ## 0.1.1654 — 2026-12-25
 
 - Batch database reads and writes when saving offer floor prices so bulk floor updates complete faster.
