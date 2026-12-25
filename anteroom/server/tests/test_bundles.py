@@ -343,3 +343,166 @@ def test_imported_live_component_blocked_and_scheduled_bundle_unscheduled_on_edi
     finally:
         client.close()
         db.close()
+
+
+def _seed_bundle_items(db, count: int, prefix: str = "batch") -> list[str]:
+    ids: list[str] = []
+    for index in range(count):
+        conv_id = f"{prefix}-{index}"
+        ids.append(conv_id)
+        conv = Conversation(id=conv_id, title=f"Item {prefix}-{index}", status="active")
+        db.add(conv)
+        db.flush()
+        listing_persistence.save_revision(db, conv_id, {
+            "title": f"Item {prefix}-{index}", "description": f"Desc {index}",
+            "price": 20.0 + index, "quantity": 1, "cost": 5.0,
+            "brand": "Test", "department": "Women",
+        }, "test", commit=False)
+    db.commit()
+    return ids
+
+
+def _capture_sql(engine, fn):
+    from sqlalchemy import event
+
+    statements: list[tuple[str, object]] = []
+
+    def before_exec(_conn, _cursor, statement, params, _ctx, _executemany):
+        statements.append((statement, params))
+
+    event.listen(engine, "before_cursor_execute", before_exec)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", before_exec)
+    return statements, result
+
+
+def test_bundle_queries_are_constant_between_5_and_15_components(migrated_engine):
+    load_models()
+    db = sessionmaker(bind=migrated_engine)()
+    try:
+        ids_5 = _seed_bundle_items(db, 5, prefix="five")
+        ids_15 = _seed_bundle_items(db, 15, prefix="fifteen")
+
+        db.expire_all()
+        prev_5, _ = _capture_sql(
+            migrated_engine,
+            lambda: service.preview_bundle(db, service.BundlePreviewRequest(component_ids=ids_5)),
+        )
+        db.expire_all()
+        prev_15, _ = _capture_sql(
+            migrated_engine,
+            lambda: service.preview_bundle(db, service.BundlePreviewRequest(component_ids=ids_15)),
+        )
+        assert len(prev_5) == len(prev_15)
+
+        db.expire_all()
+        create_5, created_5 = _capture_sql(
+            migrated_engine,
+            lambda: service.create_bundle(db, service.BundleCreate(
+                request_id="7" * 32, component_ids=ids_5, title="Bundle 5", price=100.0, include_photos=False,
+            )),
+        )
+        db.expire_all()
+        create_15, created_15 = _capture_sql(
+            migrated_engine,
+            lambda: service.create_bundle(db, service.BundleCreate(
+                request_id="8" * 32, component_ids=ids_15, title="Bundle 15", price=300.0, include_photos=False,
+            )),
+        )
+        assert len(create_5) == len(create_15)
+        # include_photos=False must skip querying component photos completely.
+        for cid in ids_5:
+            assert not any("FROM photos" in stmt and cid in str(params) for stmt, params in create_5)
+        for cid in ids_15:
+            assert not any("FROM photos" in stmt and cid in str(params) for stmt, params in create_15)
+
+        db.expire_all()
+        view_5, _ = _capture_sql(
+            migrated_engine,
+            lambda: service.bundle_view(db, created_5["conversation_id"]),
+        )
+        db.expire_all()
+        view_15, _ = _capture_sql(
+            migrated_engine,
+            lambda: service.bundle_view(db, created_15["conversation_id"]),
+        )
+        assert len(view_5) == len(view_15)
+    finally:
+        db.close()
+
+
+def test_bundle_preview_and_create_ignore_marketplace_specific_photos(migrated_engine):
+    from anteroom.models.conversation import Photo
+
+    db, client = _setup(migrated_engine)
+    try:
+        db.add_all([
+            Photo(
+                conversation_id="item-0", original_filename="a.jpg", stored_filename="a.jpg",
+                mime_type="image/jpeg", size_bytes=100, display_order=0, marketplace=None,
+            ),
+            Photo(
+                conversation_id="item-0", original_filename="b.jpg", stored_filename="b.jpg",
+                mime_type="image/jpeg", size_bytes=100, display_order=1, marketplace=None,
+            ),
+            # Marketplace-specific photo must be excluded from bundle preview count.
+            Photo(
+                conversation_id="item-0", original_filename="ebay.jpg", stored_filename="ebay.jpg",
+                mime_type="image/jpeg", size_bytes=100, display_order=0, marketplace="ebay",
+            ),
+            Photo(
+                conversation_id="item-1", original_filename="c.jpg", stored_filename="c.jpg",
+                mime_type="image/jpeg", size_bytes=100, display_order=0, marketplace=None,
+            ),
+            Photo(
+                conversation_id="item-1", original_filename="posh.jpg", stored_filename="posh.jpg",
+                mime_type="image/jpeg", size_bytes=100, display_order=0, marketplace="poshmark",
+            ),
+        ])
+        db.commit()
+
+        preview = client.post("/api/bundles/preview", json={"component_ids": ["item-0", "item-1"]})
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        by_id = {row["conversation_id"]: row for row in data["rows"]}
+        assert by_id["item-0"]["photo_count"] == 2
+        assert by_id["item-1"]["photo_count"] == 1
+        assert data["total_photo_count"] == 3
+    finally:
+        client.close()
+        db.close()
+
+
+def test_create_bundle_409_parity_for_unsettled_and_imported_live_items(migrated_engine):
+    import json
+
+    db, client = _setup(migrated_engine)
+    try:
+        # Unsettled row (state="publishing", listing_id=None) on an item that also fails an earlier
+        # eligibility check (sold) must still return 409, matching pre-batching parity.
+        item_0 = db.get(Conversation, "item-0")
+        item_0.status = "sold"
+        db.add(MarketplaceListing(conversation_id="item-0", marketplace="ebay", state="publishing", listing_id=None))
+        db.commit()
+
+        refused_unsettled = client.post("/api/bundles", json={
+            "request_id": "9" * 32, "component_ids": ["item-0", "item-1"],
+            "title": "Unsettled sold item", "price": 45, "include_photos": False,
+        })
+        assert refused_unsettled.status_code == 409
+
+        # Imported live URL in notes.vendooListingUrls also returns 409 even when sold.
+        db.query(MarketplaceListing).delete()
+        item_0.notes = json.dumps({"vendooListingUrls": {"ebay": "https://www.ebay.com/itm/1234567890"}})
+        db.commit()
+
+        refused_imported = client.post("/api/bundles", json={
+            "request_id": "0" * 32, "component_ids": ["item-0", "item-1"],
+            "title": "Imported live sold item", "price": 45, "include_photos": False,
+        })
+        assert refused_imported.status_code == 409
+    finally:
+        client.close()
+        db.close()
