@@ -27,13 +27,6 @@ def _migrations_fingerprint() -> str:
     return digest.hexdigest()[:16]
 
 
-def _shared_sqlite_template_dir() -> Path:
-    """Cross-run, migration-hashed directory for pre-migrated SQLite templates."""
-    root = Path(tempfile.gettempdir()) / f"anteroom-sqlite-templates-{_migrations_fingerprint()}"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
 def _test_run_uid() -> str:
     """Stable short identifier shared across the controller and all xdist workers."""
     raw = (
@@ -90,6 +83,9 @@ def pytest_configure(config):
         # Workers migrate fresh databases at once and queue on the shared
         # seller role; the deploy's lock timeout is tested on its own.
         os.environ.setdefault("ANTEROOM_MIGRATION_LOCK_TIMEOUT", "0")
+    else:
+        # An inherited app URL must never direct fixture writes outside the worker directory.
+        os.environ.pop("ANTEROOM_DATABASE_URL", None)
     base = Path(os.environ.get("ANTEROOM_DATA_DIR") or tempfile.mkdtemp(prefix="anteroom-tests-"))
     worker_dir = base / (worker or "main")
     worker_dir.mkdir(parents=True, exist_ok=True)
@@ -305,9 +301,7 @@ def _isolate_studio_settings(tmp_path_factory, _revision_templates):
         # Alembic revisions on every pytest startup and xdist worker.
         load_models()
         app_engine.dispose()
-        target_db = Path(app_engine.url.database)
-        target_db.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(_revision_templates.sqlite_template("head"), target_db)
+        _revision_templates.seed_sqlite(Path(app_engine.url.database))
     else:
         init_db()
     yield
@@ -481,8 +475,7 @@ def _make_test_engine(url: str):
 class _RevisionTemplateCache:
     """Session-scoped incremental template database cache by Alembic revision.
 
-    Builds each revision template at most once per test run (shared across xdist
-    workers on Postgres, per worker on SQLite), upgrading incrementally from the
+    Shares templates across workers (and SQLite runs in this checkout), upgrading from the
     nearest valid cached ancestor so historical migration tests clone in ~100ms
     instead of replaying 100+ revisions from scratch.
     """
@@ -548,6 +541,13 @@ class _RevisionTemplateCache:
             if (anc | steps) == target_ancestors and not (anc & steps):
                 return rev.revision
         return None
+
+    def seed_sqlite(self, target_db: Path) -> None:
+        target_db.parent.mkdir(parents=True, exist_ok=True)
+        # Never replace an existing database, including a symlink or a file
+        # another process created between resolving the URL and opening it.
+        with self.sqlite_template("head").open("rb") as source, target_db.open("xb") as target:
+            shutil.copyfileobj(source, target)
 
     def sqlite_template(self, revision: str) -> Path:
         from alembic import command
@@ -720,8 +720,15 @@ class _RevisionTemplateCache:
 
 
 @pytest.fixture(scope="session")
-def _revision_templates():
-    cache = _RevisionTemplateCache(_shared_sqlite_template_dir())
+def _revision_templates(pytestconfig, tmp_path_factory):
+    # Keep persistent templates inside this checkout's pytest cache. Independent
+    # workers publish only complete templates via os.replace.
+    if getattr(pytestconfig, "cache", None) is None or os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+        sqlite_dir = tmp_path_factory.mktemp("sqlite-templates")
+    else:
+        sqlite_dir = pytestconfig.cache.mkdir("anteroom-sqlite-templates") / _migrations_fingerprint()
+        sqlite_dir.mkdir(exist_ok=True)
+    cache = _RevisionTemplateCache(sqlite_dir)
     try:
         yield cache
     finally:
