@@ -1,0 +1,1 @@
+- Bulk edit preview now batch-preloads conversations, active tasks/jobs, marketplace states, and current revisions in 5 constant queries instead of 6 queries per item, and avoids deep-copying read-only `_native_forms` blobs during validation.
