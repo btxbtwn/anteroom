@@ -39,18 +39,18 @@ fi
 
 if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
   echo "Creating Python environment with $PYTHON"
-  "$PYTHON" -m venv "$ROOT/.venv"
+  uv venv --python "$PYTHON" "$ROOT/.venv"
 fi
 VENV="$ROOT/.venv/bin/python"
 # The exact, hash-checked packages uv.lock pins, as CI and the Mac app install them.
-"$ROOT/scripts/install-locked.sh" "$VENV" dev
+UV_LINK_MODE="${UV_LINK_MODE:-hardlink}" "$ROOT/scripts/install-locked.sh" "$VENV" dev
 
 if [[ ! -d "$ROOT/node_modules" ]]; then
   echo "Installing frontend packages"
   if [[ -f "$ROOT/package-lock.json" ]]; then
-    (cd "$ROOT" && npm ci)
+    (cd "$ROOT" && npm ci --prefer-offline --no-audit --no-fund)
   else
-    (cd "$ROOT" && npm install)
+    (cd "$ROOT" && npm install --no-audit --no-fund)
   fi
 fi
 

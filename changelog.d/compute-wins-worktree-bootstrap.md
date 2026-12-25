@@ -1,0 +1,1 @@
+- Speed up local app setup by creating the Python environment with hardlinked packages and offline-first frontend installs.
