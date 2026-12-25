@@ -102,7 +102,8 @@ def _desktop_inventory_key(db: Session) -> tuple | None:
         settings_sig = None
     with _DESKTOP_INVENTORY_LOCK:
         epoch = _DESKTOP_DB_COMMIT_EPOCH
-    return (app_version(), id(bind), str(bind.url), epoch, data_version, settings_sig)
+    engine = bind.engine
+    return (app_version(), id(engine), str(engine.url), epoch, data_version, settings_sig)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
