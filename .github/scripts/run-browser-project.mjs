@@ -104,7 +104,8 @@ async function main() {
     console.log(JSON.stringify(counts));
     return;
   }
-  const directory = join(root, `sandbox-browser-project-${project}-attempt-${local ? "local" : process.env.GITHUB_RUN_ATTEMPT}`);
+  const projectLabel = process.env.SANDBOX_PROJECT_LABEL || project;
+  const directory = join(root, `sandbox-browser-project-${projectLabel}-attempt-${local ? "local" : process.env.GITHUB_RUN_ATTEMPT}`);
   if (existsSync(directory)) throw new Error("Refusing stale project output");
   mkdirSync(directory, { recursive: true });
   const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -127,6 +128,12 @@ async function main() {
   if (!Number.isInteger(shardCount) || shardCount < 1 || shardCount > ports.length) {
     throw new Error(`Invalid SANDBOX_PROJECT_SHARDS: ${shardSetting}`);
   }
+  const shardStart = process.env.SANDBOX_SHARD_START ? Number(process.env.SANDBOX_SHARD_START) : 1;
+  const shardEnd = process.env.SANDBOX_SHARD_END ? Number(process.env.SANDBOX_SHARD_END) : shardCount;
+  if (!Number.isInteger(shardStart) || !Number.isInteger(shardEnd) || shardStart < 1 || shardEnd > shardCount || shardStart > shardEnd) {
+    throw new Error(`Invalid shard range: ${shardStart}-${shardEnd}/${shardCount}`);
+  }
+  const activeShards = Array.from({ length: shardEnd - shardStart + 1 }, (_, i) => shardStart + i);
   const started = Date.now();
   const env = { ...process.env, CI: "true", PROJECT: project,
     ANTEROOM_PORT: process.env.ANTEROOM_PORT || ports[0].api,
@@ -150,11 +157,11 @@ async function main() {
   }
   run(["npm", "run", "e2e", "--", "--list", "--reporter=../.github/scripts/browser-evidence-reporter.mjs"],
     { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "full.json") });
-  if (shardCount === 1) {
+  if (shardCount === 1 && activeShards.length === 1) {
     run(["npm", "run", "e2e", "--", `--project=${project}`, "--workers=1", `--output=${join(directory, "results")}`],
       { SANDBOX_BROWSER_EVIDENCE_FILE: join(directory, "executed.json") });
   } else {
-    const shardFiles = Array.from({ length: shardCount }, (_, index) => join(directory, `executed-shard-${index + 1}.json`));
+    const shardFiles = activeShards.map((shard) => join(directory, `executed-shard-${shard}.json`));
     const stopActiveShards = (signal) => {
       for (const pid of activeShardPids) {
         try { process.kill(-pid, "SIGTERM"); }
@@ -166,15 +173,16 @@ async function main() {
     process.once("SIGTERM", stopActiveShards);
     let results;
     try {
-      results = await Promise.all(shardFiles.map((shardFile, index) => {
-        const shard = index + 1;
+      results = await Promise.all(activeShards.map((shard, index) => {
+        const shardFile = shardFiles[index];
+        const portSlot = ports[shard - 1];
         return runAsync(
           ["npm", "run", "e2e", "--", `--project=${project}`, `--shard=${shard}/${shardCount}`, "--workers=1",
             `--output=${join(directory, "results", `shard-${shard}`)}`],
           {
             ...env,
-            ANTEROOM_PORT: ports[index].api,
-            ANTEROOM_WEB_PORT: ports[index].web,
+            ANTEROOM_PORT: portSlot.api,
+            ANTEROOM_WEB_PORT: portSlot.web,
             ANTEROOM_SANDBOX_DIR: join(directory, `sandbox-data-${shard}`),
             VITE_CACHE_DIR: join(directory, `vite-${shard}`),
             PLAYWRIGHT_HTML_OUTPUT_DIR: join(directory, "report", `shard-${shard}`),
@@ -187,11 +195,11 @@ async function main() {
       process.off("SIGTERM", stopActiveShards);
     }
     for (const [index, result] of results.entries()) {
-      console.log(`--- ${project} shard ${index + 1}/${shardCount} ---`);
+      console.log(`--- ${project} shard ${activeShards[index]}/${shardCount} ---`);
       if (result.output) process.stdout.write(result.output);
     }
     const failed = results
-      .map((result, index) => ({ shard: index + 1, ...result }))
+      .map((result, index) => ({ shard: activeShards[index], ...result }))
       .filter((result) => result.error || result.status !== 0);
     if (failed.length) {
       for (const file of shardFiles) rmSync(file, { force: true });

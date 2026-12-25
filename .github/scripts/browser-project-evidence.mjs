@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { regressionIdentities, verifyProjectCollections, buildVerificationInventory, verificationRegressions } from "./verify-browser-evidence.mjs";
 
 export const projects = ["desktop", "phone", "phone-webkit"];
+export const projectArtifactLabels = ["desktop", "phone", "phone-webkit-1", "phone-webkit-2"];
 export const executionNode = "v22.23.5";
 export const singleVmJob = "studio-browser-sandbox";
 const sharedRuntimeFields = ["node", "arch", "imageOS"];
@@ -43,7 +44,7 @@ function sourceIdentity() {
 
 export function verifyProjectEvidence(records, expected, dependencyResult) {
   if (dependencyResult !== "success") throw new Error("Every browser project must succeed");
-  if (!Array.isArray(records) || records.length !== projects.length) throw new Error("Missing project artifacts");
+  if (!Array.isArray(records) || records.length < projects.length) throw new Error("Missing project artifacts");
   const execution = records[0]?.metadata;
   if (execution?.node !== executionNode || execution.arch !== "x64" || execution.imageOS !== "ubuntu26"
     || sharedRuntimeFields.some((field) => !vettedRuntimeValue(execution[field]))) {
@@ -120,7 +121,8 @@ function main() {
     return;
   }
   if (mode !== "verify" && mode !== "verify-single-vm") throw new Error("Use prepare or verify");
-  const records = projects.map((name) => {
+  const labels = mode === "verify-single-vm" ? projects : projectArtifactLabels;
+  const records = labels.map((name) => {
     const path = join(directory, `sandbox-browser-project-${name}-attempt-${expected.attempt}`);
     return { metadata: read(join(path, "metadata.json")), full: read(join(path, "full.json")), cases: read(join(path, "executed.json")) };
   });
@@ -140,9 +142,15 @@ function main() {
   writeFileSync(join(directory, "evidence/profile.json"), JSON.stringify({ schema: 1, provenance: { ...expected, ...execution }, validator, runtimes,
     ...(mode === "verify-single-vm" ? { execution: records[0].metadata.execution } : {}), counts, cases }), { flag: "wx" });
   if (process.env.VERIFICATION_BROWSER_INVENTORY_PATH) {
-    // Each project's runner hashed its own corrected cases with its own key.
+    // Each project's canonical (first) runner hashed its project's corrected cases with its key.
+    const seenProjects = new Set();
+    const canonicalRegressions = records.flatMap(({ metadata }) => {
+      if (seenProjects.has(metadata.project)) return [];
+      seenProjects.add(metadata.project);
+      return metadata.regressions ?? [];
+    });
     const payload = buildVerificationInventory(full, collections, {
-      regressions: records.flatMap(({ metadata }) => metadata.regressions ?? []),
+      regressions: canonicalRegressions,
       target: expected.sha, tree: expected.tree, ciBlob: expected.workflowBlob,
       runId: expected.run, attempt: expected.attempt,
       requiredCases: verificationRegressions(process.env.VERIFICATION_INCIDENT),
