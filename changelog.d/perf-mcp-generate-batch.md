@@ -1,0 +1,1 @@
+- Faster batch draft generation over MCP by preloading readiness checks and photo roles in constant queries instead of per-item lookups.
