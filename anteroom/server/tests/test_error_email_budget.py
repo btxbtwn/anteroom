@@ -1113,4 +1113,72 @@ def test_idle_tick_performs_single_read_without_write_transactions(store):
     assert 'Warnings' in sent[0][0]
 
 
+def test_error_sent_webhook_fires_only_for_committed_error_flushes_and_isolates_failures(store):
+    from sqlalchemy import select
+
+    now, sent, webhooks = [100.0], [], []
+    observed_last_sent: list[float | None] = []
+
+    def on_error_sent(payload):
+        webhooks.append(payload)
+        # DB transaction must already be committed and unlocked before the webhook runs.
+        with store.engine.connect() as conn:
+            observed_last_sent.append(conn.scalar(
+                select(store.groups.c.last_sent).where(store.groups.c.fingerprint == payload['groups'][0]['fingerprint'])
+            ))
+
+    delivery = EmailDelivery(
+        store, lambda *args: sent.append(args), daily_limit=10, clock=lambda: now[0], on_error_sent=on_error_sent,
+    )
+    item = report(logging.ERROR, line=42)
+    item['environment']['release'] = 'v0.1.1653-13adae23'
+    item['message'] = 'secret seller payload'
+    delivery.add(item)
+    delivery.tick()
+
+    assert len(sent) == 1
+    assert len(webhooks) == 1
+    assert observed_last_sent == [100.0]
+    payload = webhooks[0]
+    assert payload['event'] == 'error_email_sent'
+    assert isinstance(payload['delivery_id'], str) and len(payload['delivery_id']) == 32
+    assert payload['sent_at'] == 100.0
+    assert payload['groups'] == [{
+        'fingerprint': f"ERROR:{item['fingerprint']}",
+        'last_sent': 100.0,
+        'release': 'v0.1.1653-13adae23',
+        'count': 1,
+        'regressed_from': None,
+    }]
+    assert 'secret seller payload' not in str(payload)
+
+    # Warnings must never trigger the error webhook.
+    delivery.add(report(logging.WARNING, line=43))
+    now[0] += 86401
+    delivery.tick()
+    assert len(sent) == 2
+    assert len(webhooks) == 1
+
+    # Failed email sends must not trigger the webhook.
+    def fail_send(*_args):
+        raise EmailDeliveryError(status_code=503, error_name='unavailable')
+
+    delivery.send = fail_send
+    delivery.add(report(logging.ERROR, line=44))
+    delivery.tick()
+    assert len(webhooks) == 1
+
+    # Webhook failures must never fail email delivery or pause the outbox.
+    now[0] += 3601
+    delivery.send = lambda *args: sent.append(args)
+    delivery.on_error_sent = lambda _payload: (_ for _ in ()).throw(RuntimeError('webhook down'))
+    delivery.tick()
+    assert len(sent) == 3
+    status = delivery.status()
+    assert status['state'] == 'ready'
+    assert status['last_error'] is None
+    assert status['pending'] == 0
+
+
+
 
