@@ -479,9 +479,10 @@ def require_chrome(marketplace: str | None = None, *, db: Session | None = None)
 
 def new_row(conv: Conversation, marketplace: str, action: str, batch_id: str, discount_percent: int | None = None,
             automation_id: str | None = None, waterfall_step: int | None = None) -> ListingPromotion:
+    now = _now()
     return ListingPromotion(batch_id=batch_id, conversation_id=conv.id, marketplace=marketplace, action=action, listing_id="",
                             title=conv.title, discount_percent=discount_percent, waterfall_step=waterfall_step,
-                            automation_id=automation_id, state="preview", expires_at=_now() + PREVIEW_TTL)
+                            automation_id=automation_id, state="preview", created_at=now, expires_at=now + PREVIEW_TTL)
 
 
 def offer_floor(db: Session, row: ListingPromotion) -> int:
@@ -647,6 +648,9 @@ async def preview(conversation_ids: list[str], marketplace: str, action: str,
     for row, listing_id in prepared:
         if listing_id is None:
             continue
+        now = _now()
+        row.created_at = now
+        row.expires_at = now + PREVIEW_TTL
         if stopped is not None:
             row.state, row.note = "skipped", f"Not checked: {stopped}"[:300]
             continue

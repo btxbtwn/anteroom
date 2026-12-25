@@ -871,3 +871,68 @@ class ListingPromotionsTest(unittest.TestCase):
         self.assertEqual(rows[2]["note"], listing_promotions.MERCARI_COOLDOWN_NOTE)
         self.assertIn("last 24 hours", rows[3]["note"])
         self.assertEqual(len(self.calls("marketplace.promotion_check")), 1)
+
+    def test_preview_stamps_per_item_expiry_during_remote_loop(self):
+        ids = []
+        for index in range(4):
+            post = f"{index + 0x10:024x}"
+            conv = ConversationRepo(self.db).create(title=f"Timed Item {index}")
+            conv.notes = merge_notes(conv.notes, {"vendooListingUrls": {"poshmark": f"https://poshmark.com/listing/Timed-{post}"}})
+            ids.append(conv.id)
+        self.db.commit()
+
+        base = datetime(2026, 12, 25, 12, 0, 0)
+        clock = [base]
+        sessions = [0]
+        remote_sessions = [0]
+        in_remote = [False]
+        base_session_maker = sessionmaker(bind=self.db.get_bind())
+
+        def counted_session():
+            sessions[0] += 1
+            if in_remote[0]:
+                remote_sessions[0] += 1
+            return base_session_maker()
+
+        remote_calls = [0]
+
+        async def stub_review_remote(row, listing_id, *, use_cloud=None):
+            in_remote[0] = True
+            try:
+                call_index = remote_calls[0]
+                remote_calls[0] += 1
+                clock[0] = clock[0] + timedelta(seconds=60)
+                if call_index == 2:
+                    raise listing_promotions.PromotionError(429, "Slow down", "rate_limited")
+                row.price_cents = 5000
+                row.like_count = 3
+            finally:
+                in_remote[0] = False
+
+        with patch("anteroom.database.SessionLocal", counted_session), \
+             patch.object(listing_promotions, "_now", side_effect=lambda: clock[0]), \
+             patch.object(listing_promotions, "_review_remote", side_effect=stub_review_remote):
+            response = self.client.post("/api/promotions/preview", json={
+                "conversation_ids": ids,
+                "marketplace": "poshmark",
+                "action": "share",
+            })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["rows"]
+        self.assertEqual(len(rows), 4)
+        self.assertLessEqual(sessions[0], 3)
+        self.assertEqual(remote_sessions[0], 0)
+        self.assertEqual([r["state"] for r in rows], ["preview", "preview", "skipped", "skipped"])
+        self.assertIn("Not checked: Slow down", rows[3]["note"])
+
+        expected_starts = [base + timedelta(seconds=60 * i) for i in range(4)]
+        for row_data, expected_start in zip(rows, expected_starts, strict=True):
+            self.assertEqual(row_data["created_at"], expected_start.isoformat() + "Z")
+            self.assertEqual(row_data["expires_at"], (expected_start + listing_promotions.PREVIEW_TTL).isoformat() + "Z")
+            # Confirm persisted DB row matches response timestamps as well.
+            saved = self.db.get(ListingPromotion, row_data["id"])
+            self.assertIsNotNone(saved)
+            assert saved is not None
+            self.assertEqual(saved.created_at, expected_start)
+            self.assertEqual(saved.expires_at, expected_start + listing_promotions.PREVIEW_TTL)
