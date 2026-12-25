@@ -7,7 +7,6 @@ import { regressionIdentities, verifyProjectCollections, buildVerificationInvent
 
 export const projects = ["desktop", "phone", "phone-webkit"];
 export const executionNode = "v22.23.5";
-export const vettedImageOS = new Set(["ubuntu26", "ubuntu24", "ubuntu2404"]);
 export const singleVmJob = "studio-browser-sandbox";
 const sharedRuntimeFields = ["node", "arch", "imageOS"];
 // GitHub can assign different Ubuntu image revisions to the independent
@@ -46,7 +45,7 @@ export function verifyProjectEvidence(records, expected, dependencyResult) {
   if (dependencyResult !== "success") throw new Error("Every browser project must succeed");
   if (!Array.isArray(records) || records.length !== projects.length) throw new Error("Missing project artifacts");
   const execution = records[0]?.metadata;
-  if (execution?.node !== executionNode || execution.arch !== "x64" || !vettedImageOS.has(execution.imageOS)
+  if (execution?.node !== executionNode || execution.arch !== "x64" || execution.imageOS !== "ubuntu26"
     || sharedRuntimeFields.some((field) => !vettedRuntimeValue(execution[field]))) {
     throw new Error("Invalid or unvetted browser execution runtime");
   }
@@ -87,7 +86,7 @@ function main() {
   const expected = sourceIdentity();
   if (mode === "start-single-vm") {
     if (process.env.GITHUB_JOB !== singleVmJob || !process.env.RUNNER_NAME
-      || expected.node !== executionNode || expected.arch !== "x64" || !vettedImageOS.has(expected.imageOS)) {
+      || expected.node !== executionNode || expected.arch !== "x64" || expected.imageOS !== "ubuntu26") {
       throw new Error("Unvetted single-VM execution job");
     }
     const browsers = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e",

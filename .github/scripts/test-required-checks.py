@@ -34,6 +34,22 @@ class RequiredChecksTests(unittest.TestCase):
         self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
         self.assertNotIn('Traceback', proc.stderr)
 
+    def test_blacksmith_is_opt_in_and_limited_to_same_repo_pr_jobs(self):
+        workflow = (SCRIPT.parents[1] / 'workflows/ci.yml').read_text()
+        jobs = re.split(r'^  ([\w-]+):\n', workflow.split('\njobs:', 1)[1], flags=re.M)
+        paid = {name: runner for name, body in zip(jobs[1::2], jobs[2::2])
+                for runner in re.findall(r'^    runs-on: (.*)$', body, re.M)
+                if 'blacksmith' in runner}
+        self.assertEqual(set(paid), {'changes', 'repo-checks', 'studio-frontend',
+                                     'studio-code-health', 'studio-browser-projects'})
+        for name, runner in paid.items():
+            guard = ("vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && "
+                     "github.event.pull_request.head.repo.full_name == github.repository")
+            if name == 'studio-browser-projects':
+                guard += " && matrix.project == 'phone-webkit'"
+            self.assertRegex(runner, r"^\$\{\{ " + re.escape(guard)
+                             + r" && 'blacksmith-[248]vcpu-ubuntu-2604' \|\| 'ubuntu-latest' \}\}$")
+
     def test_all_selected_checks_pass(self):
         self.check(needs(), 0)
 

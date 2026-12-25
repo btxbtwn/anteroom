@@ -70,7 +70,7 @@ jobs:
   # runs always run the full stage.
   changes:
     name: Changed components
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     outputs:
       frontend: ${{ steps.changes.outputs.frontend }}
       backend: ${{ steps.changes.outputs.backend }}
@@ -117,7 +117,7 @@ jobs:
 
   changelog:
     name: Changelog
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - name: Wait for GitHub connectivity
         working-directory: ${{ github.workspace }}
@@ -149,7 +149,7 @@ jobs:
 
   repo-checks:
     name: Repo checks
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     steps:
       - name: Wait for GitHub connectivity
         working-directory: ${{ github.workspace }}
@@ -288,7 +288,7 @@ jobs:
     name: Studio frontend
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: anteroom
@@ -344,7 +344,7 @@ jobs:
     name: Studio browser project (${{ matrix.project }})
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"sandbox"')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && matrix.project == 'phone-webkit' && 'blacksmith-8vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -455,7 +455,7 @@ jobs:
     name: Studio browser execution (hosted)
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"hosted"')
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     env:
       PLAYWRIGHT_ENGINES: chromium
     defaults:
@@ -559,7 +559,7 @@ jobs:
     name: Studio browser tests (${{ matrix.suite.name }})
     needs: [changes, studio-browser-projects, studio-browser-hosted]
     if: always() && needs.changes.result == 'success' && needs.changes.outputs.browser == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -621,7 +621,7 @@ jobs:
     name: Studio code health
     needs: changes
     if: needs.changes.outputs.health == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: anteroom
@@ -693,7 +693,7 @@ jobs:
     name: Studio backend (${{ matrix.group }}/4)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     env:
       HF_HOME: ~/.cache/huggingface
       PYTEST_PLUGINS: ${{ inputs.full_verification && 'verification_inventory' || '' }}
@@ -772,7 +772,7 @@ jobs:
     name: Studio backend Postgres (${{ matrix.group }}/4)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     env:
       HF_HOME: ~/.cache/huggingface
       PYTEST_PLUGINS: ${{ inputs.full_verification && 'verification_inventory' || '' }}
@@ -932,7 +932,7 @@ jobs:
     name: Extension
     needs: changes
     if: needs.changes.outputs.extension == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - name: Wait for GitHub connectivity
         working-directory: ${{ github.workspace }}
@@ -978,7 +978,7 @@ jobs:
     name: Webhook relay
     needs: changes
     if: needs.changes.outputs.relay == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - name: Wait for GitHub connectivity
         working-directory: ${{ github.workspace }}
@@ -1032,7 +1032,7 @@ jobs:
       - studio-backend-postgres
       - extension
       - webhook-relay
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     steps:
       - name: Wait for GitHub connectivity
         working-directory: ${{ github.workspace }}
