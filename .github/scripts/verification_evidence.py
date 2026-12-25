@@ -46,7 +46,7 @@ BASE_NON_BACKEND_CHECKS = {'Changed components', 'Repo checks', 'Changelog', 'St
                            'Studio browser project (phone-webkit)',
                            'Studio browser execution (hosted)',
                            'Extension', 'CI', 'Audit locked Python dependencies', 'Webhook relay'}
-BACKEND_SHARD_COUNTS = (4, 4)
+BACKEND_SHARD_COUNTS = (4, 6)
 
 
 def backend_checks(sqlite_shards: int = BACKEND_SHARD_COUNTS[0], postgres_shards: int = BACKEND_SHARD_COUNTS[1]) -> set[str]:
@@ -450,7 +450,7 @@ def validate_inventory(payloads: list[dict], manifest: dict, *, shard_counts: tu
     else:
         sqlite_shards = sum(1 for db, _ in slots if db == 'sqlite')
         postgres_shards = sum(1 for db, _ in slots if db == 'postgres')
-        if sqlite_shards not in (2, 4) or postgres_shards not in (2, 4) or sqlite_shards != postgres_shards:
+        if (sqlite_shards, postgres_shards) not in ((2, 2), (4, 4), (4, 6)):
             raise ValueError('All shards of each database are required exactly once.')
     expected_slots = (
         {('sqlite', group) for group in range(1, sqlite_shards + 1)}
