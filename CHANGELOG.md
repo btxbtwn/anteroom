@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1670 — 2026-12-25
+
+- Fetch and decode multiple listing photos concurrently in MCP `get_listing_photos` calls instead of sequentially.
+
 ## 0.1.1669 — 2026-12-25
 
 - Reduce local check memory usage on lower-RAM computers by capping concurrent test and build workers automatically.
