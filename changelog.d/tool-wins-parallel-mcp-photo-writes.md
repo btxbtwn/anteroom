@@ -1,1 +1,1 @@
-- Process multiple photos concurrently when adding or cropping listing photos through MCP tools.
+- Speed up batch photo crops and local multi-photo uploads through MCP while keeping hosted uploads within seller limits.
