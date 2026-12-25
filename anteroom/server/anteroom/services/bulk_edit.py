@@ -918,20 +918,20 @@ def preview(db: Session, body: PreviewRequest) -> dict:
     revisions_by_conv: dict[str, ListingRevision] = {}
     if present_ids:
         active_tasks = {
-            row[0] for row in db.execute(
+            cid for cid in db.scalars(
                 select(BackgroundTask.conversation_id)
                 .where(BackgroundTask.conversation_id.in_(present_ids), BackgroundTask.status.in_(ACTIVE_TASK_STATUSES))
                 .distinct()
             )
-            if row[0] is not None
+            if cid is not None
         }
         active_jobs = {
-            row[0] for row in db.execute(
+            cid for cid in db.scalars(
                 select(Job.conversation_id)
                 .where(Job.conversation_id.in_(present_ids), Job.status.in_(ACTIVE_JOB_STATUSES))
                 .distinct()
             )
-            if row[0] is not None
+            if cid is not None
         }
         records_by_conv = MarketplaceListingRepo(db).for_conversations(present_ids)
         for conv_id, rev in db.execute(
