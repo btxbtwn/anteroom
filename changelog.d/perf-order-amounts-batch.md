@@ -1,0 +1,1 @@
+- Speed up eBay and Etsy order sync and recovery by batching sale-amount database lookups and updates per page instead of opening separate database sessions for each order.

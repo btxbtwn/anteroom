@@ -41,6 +41,7 @@ MONEY_STATUSES = ("paid", "partially_refunded", "refunded")
 RECHECK_S = 6 * 3600
 # Older sales recorded before amounts were read, filled a few orders per catch-up.
 BACKFILL_ORDERS = 25
+_ORDER_ID_CHUNK = 400
 _checked: dict[tuple[str, str, str], float] = {}
 
 
@@ -174,36 +175,52 @@ def needs_amounts(marketplace: str, rows: list[MarketplaceSale]) -> bool:
     return False
 
 
+def _apply_order_money(
+    rows: list[MarketplaceSale],
+    order_id: str,
+    money: OrderMoney,
+    observed: datetime,
+) -> int:
+    """Compute and apply one order's amounts onto its unedited lines without partial mutations."""
+    from anteroom.services.sales_ledger import order_basis
+
+    matched = [row for row in rows if row.line_id in money.weights]
+    if not matched:
+        return 0
+    order = Order(order_id, "paid", False, None, money.currency, money.totals,
+                  tuple(Line(row.line_id, row.listing_id or "", (), money.weights[row.line_id], money.line_revenue[row.line_id])
+                        for row in matched))
+    updated_at = observed.replace(tzinfo=UTC).isoformat()
+    pending: list[tuple[MarketplaceSale, dict[str, str | None]]] = []
+    for row, amounts in zip(matched, line_amounts(order), strict=True):
+        raw = row.financials if isinstance(row.financials, dict) else {}
+        if raw.get("source") == "seller" or row.order_status not in MONEY_STATUSES:
+            continue
+        values = {field: _text(amounts[field]) if amounts[field] is not None
+                  else (raw.get(field) if isinstance(raw.get(field), str) else None) for field in TOTALS}
+        cost = raw.get("item_cost") if isinstance(raw.get("item_cost"), str) else None
+        basis = order_basis(row)
+        if raw.get("source") == "marketplace" and raw.get("order_basis") == basis and raw.get("currency") == money.currency \
+                and all(raw.get(field) == value for field, value in values.items()):
+            continue
+        pending.append((row, {"currency": money.currency, **values, "item_cost": cost, "order_basis": basis,
+                              "updated_at": updated_at, "source": "marketplace"}))
+    for row, financials in pending:
+        row.financials = financials
+        row.financial_revision = (row.financial_revision or 0) + 1
+    return len(pending)
+
+
 def store(db: Session, marketplace: str, order_id: str, money: OrderMoney, observed: datetime) -> int:
     """Write the order's amounts onto its lines the seller has not edited. Returns the lines changed."""
     from anteroom.services.api_job_lock import start_gate
-    from anteroom.services.sales_ledger import order_basis
 
     with start_gate():
-        rows = [row for row in db.query(MarketplaceSale).filter_by(marketplace=marketplace, order_id=order_id, source="marketplace")
-                .order_by(MarketplaceSale.line_id).all() if row.line_id in money.weights]
-        if not rows:
-            return 0
-        order = Order(order_id, "paid", False, None, money.currency, money.totals,
-                      tuple(Line(row.line_id, row.listing_id or "", (), money.weights[row.line_id], money.line_revenue[row.line_id])
-                            for row in rows))
-        changed = 0
-        for row, amounts in zip(rows, line_amounts(order), strict=True):
-            raw = row.financials if isinstance(row.financials, dict) else {}
-            if raw.get("source") == "seller" or row.order_status not in MONEY_STATUSES:
-                continue
-            values = {field: _text(amounts[field]) if amounts[field] is not None
-                      else (raw.get(field) if isinstance(raw.get(field), str) else None) for field in TOTALS}
-            cost = raw.get("item_cost") if isinstance(raw.get("item_cost"), str) else None
-            basis = order_basis(row)
-            if raw.get("source") == "marketplace" and raw.get("order_basis") == basis and raw.get("currency") == money.currency \
-                    and all(raw.get(field) == value for field, value in values.items()):
-                continue
-            row.financials = {"currency": money.currency, **values, "item_cost": cost, "order_basis": basis,
-                              "updated_at": observed.replace(tzinfo=UTC).isoformat(), "source": "marketplace"}
-            row.financial_revision = (row.financial_revision or 0) + 1
-            changed += 1
-        db.commit()
+        rows = db.query(MarketplaceSale).filter_by(marketplace=marketplace, order_id=order_id, source="marketplace") \
+            .order_by(MarketplaceSale.line_id).all()
+        changed = _apply_order_money(rows, order_id, money, observed)
+        if changed:
+            db.commit()
     return changed
 
 
@@ -248,13 +265,20 @@ async def record(session_factory: Callable[[], Session], marketplace: str, order
 
     ``orders`` are (order ID, Fulfillment order or Etsy receipt). eBay label
     charges are one more read per order, made only when amounts are missing.
-    Each database step runs on a worker thread with its own short session, so
-    no connection is held while eBay answers.
+    Database reads and writes are batched into at most two short worker-thread
+    sessions (one to check which orders need amounts, one to save all updates),
+    so no connection is held while eBay answers.
     """
-    changed = 0
-    for order_id, source in orders:
-        lines = await asyncio.to_thread(_lines_needing_amounts, session_factory, marketplace, order_id, bool(source))
-        if lines is None or not source:
+    if not orders:
+        return 0
+    order_checks = [(order_id, bool(source)) for order_id, source in orders]
+    needed = await asyncio.to_thread(_lines_needing_amounts_batch, session_factory, marketplace, order_checks)
+    if not needed:
+        return 0
+    ready: list[tuple[str, OrderMoney]] = []
+    for idx, lines in needed:
+        order_id, source = orders[idx]
+        if not source:
             continue
         try:
             if marketplace == "ebay":
@@ -264,25 +288,80 @@ async def record(session_factory: Callable[[], Session], marketplace: str, order
             else:
                 money = etsy_money(source, lines)
             if money is not None:
-                changed += await asyncio.to_thread(_store, session_factory, marketplace, order_id, money, observed)
+                ready.append((order_id, money))
         except Exception:  # noqa: BLE001 - one unreadable order must not stop the others
             log.warning("%s amounts could not be recorded for one order", marketplace)
-    return changed
+    if not ready:
+        return 0
+    return await asyncio.to_thread(_store_batch, session_factory, marketplace, ready, observed)
 
 
-def _lines_needing_amounts(session_factory, marketplace: str, order_id: str, readable: bool) -> list[tuple[str, str | None]] | None:
+def _lines_needing_amounts_batch(
+    session_factory: Callable[[], Session],
+    marketplace: str,
+    order_checks: list[tuple[str, bool]],
+) -> list[tuple[int, list[tuple[str, str | None]]]]:
+    unique_ids = list(dict.fromkeys(order_id for order_id, _ in order_checks))
+    by_order: dict[str, list[MarketplaceSale]] = {}
     with session_factory() as db:
-        rows = db.query(MarketplaceSale).filter_by(marketplace=marketplace, order_id=order_id).all()
-        # Marked checked even when unreadable, so a bad order is not read again every catch-up.
-        if not needs_amounts(marketplace, rows) or not _due(marketplace, order_id) or not readable:
-            return None
-        return [(row.line_id, row.listing_id) for row in rows if row.source == "marketplace"]
+        for start in range(0, len(unique_ids), _ORDER_ID_CHUNK):
+            chunk = unique_ids[start:start + _ORDER_ID_CHUNK]
+            rows = (
+                db.query(MarketplaceSale)
+                .filter(MarketplaceSale.marketplace == marketplace, MarketplaceSale.order_id.in_(chunk))
+                .all()
+            )
+            for row in rows:
+                by_order.setdefault(row.order_id, []).append(row)
+        needed: list[tuple[int, list[tuple[str, str | None]]]] = []
+        for idx, (order_id, readable) in enumerate(order_checks):
+            rows = by_order.get(order_id, [])
+            # Marked checked even when unreadable, so a bad order is not read again every catch-up.
+            if not needs_amounts(marketplace, rows) or not _due(marketplace, order_id) or not readable:
+                continue
+            needed.append((idx, [(row.line_id, row.listing_id) for row in rows if row.source == "marketplace"]))
+        return needed
 
 
-def _store(session_factory, marketplace: str, order_id: str, money: OrderMoney, observed: datetime) -> int:
+def _store_batch(
+    session_factory: Callable[[], Session],
+    marketplace: str,
+    ready: list[tuple[str, OrderMoney]],
+    observed: datetime,
+) -> int:
+    from anteroom.services.api_job_lock import start_gate
+
+    ready_ids = list(dict.fromkeys(order_id for order_id, _ in ready))
     with session_factory() as db:
         try:
-            return store(db, marketplace, order_id, money, observed)
+            with start_gate():
+                by_order: dict[str, list[MarketplaceSale]] = {}
+                for start in range(0, len(ready_ids), _ORDER_ID_CHUNK):
+                    chunk = ready_ids[start:start + _ORDER_ID_CHUNK]
+                    rows = (
+                        db.query(MarketplaceSale)
+                        .filter(
+                            MarketplaceSale.marketplace == marketplace,
+                            MarketplaceSale.order_id.in_(chunk),
+                            MarketplaceSale.source == "marketplace",
+                        )
+                        .order_by(MarketplaceSale.line_id)
+                        .all()
+                    )
+                    for row in rows:
+                        by_order.setdefault(row.order_id, []).append(row)
+                changed = 0
+                for order_id, money in ready:
+                    rows = by_order.get(order_id, [])
+                    if not rows:
+                        continue
+                    try:
+                        changed += _apply_order_money(rows, order_id, money, observed)
+                    except Exception:  # noqa: BLE001 - one unreadable order must not stop the others
+                        log.warning("%s amounts could not be recorded for one order", marketplace)
+                if changed:
+                    db.commit()
+            return changed
         except Exception:
             db.rollback()
             raise
