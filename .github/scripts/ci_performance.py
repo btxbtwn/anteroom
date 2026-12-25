@@ -48,7 +48,7 @@ def report(rows):
                 ("Studio browser project (", "Studio browser execution (")
             ):
                 browsers.append((end, name))
-            if name == "Studio browser project (phone-webkit)":
+            if name == "Studio browser project (phone-webkit)" or name.startswith("Studio browser project (phone-webkit "):
                 for step in job["steps"]:
                     if step["name"].startswith("Run sharded sandbox project"):
                         samples["WebKit setup"].append(

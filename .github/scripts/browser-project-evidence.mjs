@@ -1,6 +1,6 @@
 import { randomBytes, createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { regressionIdentities, verifyProjectCollections, buildVerificationInventory, verificationRegressions } from "./verify-browser-evidence.mjs";
@@ -81,6 +81,76 @@ export function verifySingleVmEvidence(records, expected, dependencyResult) {
   return verifyProjectEvidence(records, expected, dependencyResult);
 }
 
+export function mergeRunnerShardRecords(project, shardRecords) {
+  if (!Array.isArray(shardRecords) || shardRecords.length < 2) {
+    throw new Error("Expected at least two runner shard records");
+  }
+  const base = shardRecords[0];
+  const baseMeta = base?.metadata;
+  if (!baseMeta || baseMeta.project !== project) throw new Error("Mismatched runner shard project");
+  const baseProjectFull = (base.full ?? []).filter((row) => row.project === project);
+  if (!baseProjectFull.length) throw new Error("Empty runner shard full collection");
+  const seenIndices = new Set();
+  const mergedCases = [];
+  const provenanceKeys = ["sha", "tree", "workflowBlob", "run", "attempt", "npmLock", "pythonLock", "playwright", "node", "arch", "imageOS", "project"];
+  for (const shard of shardRecords) {
+    const meta = shard?.metadata;
+    if (!meta || provenanceKeys.some((key) => meta[key] !== baseMeta[key]) || !vettedRuntimeValue(meta.imageVersion)) {
+      throw new Error("Runner shard provenance mismatch");
+    }
+    const projectFull = (shard.full ?? []).filter((row) => row.project === project);
+    if (projectFull.length !== baseProjectFull.length || (shard.full ?? []).length !== (base.full ?? []).length) {
+      throw new Error("Runner shard full collection mismatch");
+    }
+    const indexById = new Map(projectFull.map((row, idx) => [row.id, { idx, row }]));
+    if (!Array.isArray(shard.cases) || !shard.cases.length) {
+      throw new Error("Empty runner shard execution");
+    }
+    for (const executed of shard.cases) {
+      const match = indexById.get(executed.id);
+      if (!match || executed.project !== project || match.row.file !== executed.file || match.row.spec !== executed.spec) {
+        throw new Error("Runner shard executed case does not match its collection");
+      }
+      if (seenIndices.has(match.idx)) {
+        throw new Error("Duplicate case across runner shards");
+      }
+      seenIndices.add(match.idx);
+      const canonical = baseProjectFull[match.idx];
+      mergedCases.push({
+        ...executed,
+        id: canonical.id,
+        file: canonical.file,
+        spec: canonical.spec,
+      });
+    }
+  }
+  if (seenIndices.size !== baseProjectFull.length) {
+    throw new Error("Incomplete case union across runner shards");
+  }
+  return {
+    metadata: { ...baseMeta, runnerShards: shardRecords.length },
+    full: base.full,
+    cases: mergedCases,
+  };
+}
+
+function loadProjectRecord(directory, name, attempt) {
+  const single = join(directory, `sandbox-browser-project-${name}-attempt-${attempt}`);
+  if (existsSync(single)) {
+    return { metadata: read(join(single, "metadata.json")), full: read(join(single, "full.json")), cases: read(join(single, "executed.json")) };
+  }
+  const shardDirs = [1, 2].map((index) => join(directory, `sandbox-browser-project-${name}-shard-${index}-of-2-attempt-${attempt}`));
+  if (shardDirs.every((dir) => existsSync(dir))) {
+    const records = shardDirs.map((dir) => ({
+      metadata: read(join(dir, "metadata.json")),
+      full: read(join(dir, "full.json")),
+      cases: read(join(dir, "executed.json")),
+    }));
+    return mergeRunnerShardRecords(name, records);
+  }
+  return { metadata: read(join(single, "metadata.json")), full: read(join(single, "full.json")), cases: read(join(single, "executed.json")) };
+}
+
 function main() {
   const [mode, directory, project] = process.argv.slice(2);
   const expected = sourceIdentity();
@@ -120,10 +190,7 @@ function main() {
     return;
   }
   if (mode !== "verify" && mode !== "verify-single-vm") throw new Error("Use prepare or verify");
-  const records = projects.map((name) => {
-    const path = join(directory, `sandbox-browser-project-${name}-attempt-${expected.attempt}`);
-    return { metadata: read(join(path, "metadata.json")), full: read(join(path, "full.json")), cases: read(join(path, "executed.json")) };
-  });
+  const records = projects.map((name) => loadProjectRecord(directory, name, expected.attempt));
   const verify = mode === "verify-single-vm" ? verifySingleVmEvidence : verifyProjectEvidence;
   const { full, collections, counts } = verify(records, expected, process.env.PROJECTS_RESULT);
   const cases = collections.flatMap((rows, index) => rows.map(({ id, project: name, file, expected: status, attempts }) => ({

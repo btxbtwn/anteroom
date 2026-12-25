@@ -1,5 +1,5 @@
 name: CI
-# verification-job-contract: browser-projects-v1
+# verification-job-contract: browser-projects-v2
 
 on:
   pull_request:
@@ -341,7 +341,7 @@ jobs:
           exit "$failed"
 
   studio-browser-projects:
-    name: Studio browser project (${{ matrix.project }})
+    name: Studio browser project (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"sandbox"')
     runs-on: ubuntu-latest
@@ -349,7 +349,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [desktop, phone, phone-webkit]
+        include:
+          - project: desktop
+            label: desktop
+            runner_shard: "1/1"
+            artifact_suffix: desktop
+          - project: phone
+            label: phone
+            runner_shard: "1/1"
+            artifact_suffix: phone
+          - project: phone-webkit
+            label: phone-webkit 1/2
+            runner_shard: "1/2"
+            artifact_suffix: phone-webkit-shard-1-of-2
+          - project: phone-webkit
+            label: phone-webkit 2/2
+            runner_shard: "2/2"
+            artifact_suffix: phone-webkit-shard-2-of-2
     env:
       PLAYWRIGHT_ENGINES: ${{ matrix.project == 'phone-webkit' && 'webkit' || 'chromium' }}
     defaults:
@@ -424,11 +440,12 @@ jobs:
       - name: Build frontend bundle for sandbox browser project
         if: matrix.project != 'desktop'
         run: ./node_modules/.bin/vite build
-      - name: Run sharded sandbox project (${{ matrix.project }})
+      - name: Run sharded sandbox project (${{ matrix.label }})
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         env:
           ANTEROOM_SANDBOX_PREBUILT: "1"
+          SANDBOX_RUNNER_SHARD: ${{ matrix.runner_shard }}
           VERIFICATION_INCIDENT: ${{ inputs.full_verification && inputs.verification_incident || '' }}
         run: node ../.github/scripts/run-browser-project.mjs "${{ matrix.project }}" "$RUNNER_TEMP/sandbox-browser"
       - name: Retain exact project collection and execution
@@ -436,8 +453,8 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/*.json
+          name: sandbox-browser-project-${{ matrix.artifact_suffix }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.artifact_suffix }}-attempt-${{ github.run_attempt }}/*.json
           if-no-files-found: error
           retention-days: 7
       - name: Keep project diagnostics
@@ -445,10 +462,10 @@ jobs:
         timeout-minutes: 10
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: studio-browser-report-sandbox-${{ matrix.project }}
+          name: studio-browser-report-sandbox-${{ matrix.artifact_suffix }}
           path: |
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/report
-            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.project }}-attempt-${{ github.run_attempt }}/results
+            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.artifact_suffix }}-attempt-${{ github.run_attempt }}/report
+            ${{ runner.temp }}/sandbox-browser/sandbox-browser-project-${{ matrix.artifact_suffix }}-attempt-${{ github.run_attempt }}/results
           retention-days: 7
 
   studio-browser-hosted:

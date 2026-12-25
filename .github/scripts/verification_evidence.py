@@ -43,7 +43,7 @@ WORKFLOW = '.github/workflows/verify-corrected-descendant.yml'
 BASE_NON_BACKEND_CHECKS = {'Changed components', 'Repo checks', 'Changelog', 'Studio frontend',
                            'Studio code health', 'Studio browser tests (sandbox)', 'Studio browser tests (hosted)',
                            'Studio browser project (desktop)', 'Studio browser project (phone)',
-                           'Studio browser project (phone-webkit)',
+                           'Studio browser project (phone-webkit 1/2)', 'Studio browser project (phone-webkit 2/2)',
                            'Studio browser execution (hosted)',
                            'Extension', 'CI', 'Audit locked Python dependencies', 'Webhook relay'}
 BACKEND_SHARD_COUNTS = (4, 4)
@@ -57,8 +57,14 @@ def backend_checks(sqlite_shards: int = BACKEND_SHARD_COUNTS[0], postgres_shards
 
 
 CHECKS = BASE_NON_BACKEND_CHECKS | backend_checks()
-PROJECT_CHECKS = {f'Studio browser project ({project})' for project in BROWSER_PROJECTS} | {'Studio browser execution (hosted)'}
-THREE_PROJECT_CHECKS = CHECKS
+PROJECT_CHECKS = {
+    'Studio browser project (desktop)',
+    'Studio browser project (phone)',
+    'Studio browser project (phone-webkit 1/2)',
+    'Studio browser project (phone-webkit 2/2)',
+    'Studio browser execution (hosted)',
+}
+THREE_PROJECT_CHECKS = (CHECKS - {'Studio browser project (phone-webkit 1/2)', 'Studio browser project (phone-webkit 2/2)'}) | {'Studio browser project (phone-webkit)'}
 SINGLE_VM_CHECKS = (THREE_PROJECT_CHECKS - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
 # Immutable contract of the configured historical recovery receipt. Absence of
 # a version declaration on any other blob is not evidence of a legacy layout.
@@ -421,11 +427,14 @@ def job_contract(ci_blob: str, read_git=git) -> set[str]:
     sq = int(sq_match.group(1)) if sq_match else BACKEND_SHARD_COUNTS[0]
     pg = int(pg_match.group(1)) if pg_match else BACKEND_SHARD_COUNTS[1]
     base = BASE_NON_BACKEND_CHECKS | backend_checks(sq, pg)
+    v1_base = (base - {'Studio browser project (phone-webkit 1/2)', 'Studio browser project (phone-webkit 2/2)'}) | {'Studio browser project (phone-webkit)'}
     if contracts == ['browser-single-vm-v2']:
-        return (base - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
-    if contracts != ['browser-projects-v1']:
-        raise ValueError('Unknown verification workflow identity or job contract.')
-    return base
+        return (v1_base - {f'Studio browser project ({project})' for project in BROWSER_PROJECTS}) | {'Studio browser execution (sandbox)'}
+    if contracts == ['browser-projects-v2']:
+        return base
+    if contracts == ['browser-projects-v1']:
+        return v1_base
+    raise ValueError('Unknown verification workflow identity or job contract.')
 
 
 def validate_jobs(jobs: list[dict], ci_blob: str | None = None, read_git=git) -> list[dict]:

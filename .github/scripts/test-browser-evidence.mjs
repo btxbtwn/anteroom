@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import BrowserEvidenceReporter from "./browser-evidence-reporter.mjs";
-import { executionNode, rerunGuidance, verifyProjectEvidence, verifySingleVmEvidence, singleVmJob } from "./browser-project-evidence.mjs";
+import { executionNode, mergeRunnerShardRecords, rerunGuidance, verifyProjectEvidence, verifySingleVmEvidence, singleVmJob } from "./browser-project-evidence.mjs";
 import { mergeShardEvidence, PROJECT_PORTS } from "./run-browser-project.mjs";
 import { spawnSync } from "node:child_process";
 import {
@@ -195,14 +195,17 @@ test("stable gates depend on three-project execution and preserve all project di
   assert.match(gate, /pattern: sandbox-browser-project-\*-attempt-\$\{\{ github.run_attempt \}\}/);
   assert.doesNotMatch(gate, /^\s+(token|repository|run-id):/m);
   const matrix = text.split("\n  studio-browser-projects:\n")[1].split("\n  studio-browser-hosted:\n")[0];
-  assert.match(matrix, /name: Studio browser project \(\$\{\{ matrix.project \}\}\)/);
-  assert.match(matrix, /project: \[desktop, phone, phone-webkit\]/);
+  assert.match(matrix, /name: Studio browser project \(\$\{\{ matrix\.label \}\}\)/);
+  assert.match(matrix, /project: desktop/);
+  assert.match(matrix, /project: phone/);
+  assert.match(matrix, /label: phone-webkit 1\/2/);
+  assert.match(matrix, /label: phone-webkit 2\/2/);
   assert.doesNotMatch(matrix, /continue-on-error:/);
   assert.ok(matrix.includes(`node-version: "${executionNode.slice(1)}"`));
   assert.match(matrix, /timeout-minutes: 40/);
   assert.match(matrix, /run-browser-project\.mjs "\$\{\{ matrix\.project \}\}" /);
-  assert.match(matrix, /sandbox-browser-project-\$\{\{ matrix\.project \}\}-attempt-/);
-  assert.match(matrix, /studio-browser-report-sandbox-\$\{\{ matrix\.project \}\}/);
+  assert.match(matrix, /sandbox-browser-project-\$\{\{ matrix\.artifact_suffix \}\}-attempt-/);
+  assert.match(matrix, /studio-browser-report-sandbox-\$\{\{ matrix\.artifact_suffix \}\}/);
   assert.equal((matrix.match(/npm ci/g) ?? []).length, 1);
   assert.match(matrix, /vite build/);
   assert.match(matrix, /ANTEROOM_SANDBOX_PREBUILT:\s*"1"/);
@@ -428,4 +431,38 @@ test("mergeShardEvidence combines disjoint shard files into executed.json and re
   assert.throws(() => mergeShardEvidence(emptyDir, [e1, e2]), /Empty or invalid shard evidence/);
   assert.equal(existsSync(e1), false);
   assert.equal(existsSync(e2), false);
+});
+
+test("mergeRunnerShardRecords combines disjoint runner shards with distinct private keys and fails closed otherwise", () => {
+  const [desktop, phone, webkitBase] = projectEvidence();
+  const makeShard = (keyByte, slice) => {
+    const key = Buffer.alloc(32, keyByte);
+    const hash = (kind, value) => createHmac("sha256", key).update(kind + "\0" + value).digest("hex");
+    const shardFull = BROWSER_REGRESSIONS.map((regression) => ({
+      id: hash("case", `${regression.project}/${regression.relativeFile}`),
+      file: hash("file", regression.relativeFile), project: regression.project,
+      spec: hash("spec", `${regression.project}\0${regression.relativeFile}\0${regression.title}`),
+      expected: "passed", attempts: [],
+    }));
+    const projectCases = shardFull.filter((row) => row.project === "phone-webkit");
+    return {
+      metadata: { ...webkitBase.metadata, imageVersion: `img-${keyByte}`, regressions: regressionIdentities(key, "phone-webkit") },
+      full: shardFull,
+      cases: slice(projectCases).map((row) => ({ ...row, attempts: [attempt("passed")] })),
+    };
+  };
+  const shard1 = makeShard(11, (rows) => rows.slice(0, 1));
+  const shard2 = makeShard(22, (rows) => rows.slice(1));
+  const merged = mergeRunnerShardRecords("phone-webkit", [shard1, shard2]);
+  const expected = { ...desktop.metadata };
+  delete expected.project;
+  delete expected.regressions;
+  const verified = verifyProjectEvidence([desktop, phone, merged], expected, "success");
+  assert.equal(verified.full.length, BROWSER_REGRESSIONS.length);
+  assert.equal(verified.counts["phone-webkit"].collected, 3);
+  assert.throws(() => mergeRunnerShardRecords("phone-webkit", [shard1, makeShard(22, (rows) => rows.slice(0, 2))]), /Duplicate case/);
+  assert.throws(() => mergeRunnerShardRecords("phone-webkit", [shard1, makeShard(22, (rows) => rows.slice(2))]), /Incomplete case union/);
+  const badProv = structuredClone(shard2);
+  badProv.metadata.sha = "f".repeat(40);
+  assert.throws(() => mergeRunnerShardRecords("phone-webkit", [shard1, badProv]), /provenance mismatch/);
 });
