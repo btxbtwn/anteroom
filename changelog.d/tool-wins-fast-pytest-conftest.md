@@ -1,1 +1,0 @@
-- Speed up automated backend test startup by caching migrated SQLite templates across runs and deferring unused app imports.

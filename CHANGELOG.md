@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1672 — 2026-12-25
+
+- Speed up automated backend test startup by caching migrated SQLite templates across runs and deferring unused app imports.
+
 ## 0.1.1671 — 2026-12-25
 
 - Speed up batch photo crops and local multi-photo uploads through MCP while keeping hosted uploads within seller limits.
