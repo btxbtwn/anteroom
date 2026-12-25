@@ -53,3 +53,16 @@ BuyerOfferRuleDecision
 # SQLAlchemy's @compiles registry calls these for generated-column DDL.
 sqlite_projection
 postgres_projection
+
+# Called from anteroom/scripts/package-macos-app.sh during macOS app packaging.
+from anteroom.services.bundle_symlinks import zip_symlink_members
+
+zip_symlink_members
+
+# Called from anteroom/src/cloud/ConnectorPage.tsx over the pywebview JS bridge.
+from anteroom.services.connector import ConnectorApi
+
+ConnectorApi.connector_chatgpt_login
+ConnectorApi.connector_chatgpt_logout
+ConnectorApi.connector_models
+ConnectorApi.connector_setup_claude

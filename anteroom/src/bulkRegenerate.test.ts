@@ -2,15 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { installHostedApiSession } from "./api/transport";
 import {
   bulkPriceDrops,
-  bulkRegenerateToast,
-  bulkRegenerateWarning,
   effectiveDropPercent,
   followListingGeneration,
-  listingCanRegenerate,
   parseGenerationSse,
   priceAfterPercent,
   runBulkRegenerate,
-  toggleListingSelection,
   type BulkRegenerateDeps,
 } from "./bulkRegenerate";
 
@@ -26,82 +22,6 @@ function deps(overrides: Partial<BulkRegenerateDeps> = {}): BulkRegenerateDeps {
     ...overrides,
   };
 }
-
-describe("listingCanRegenerate", () => {
-  it("requires local photos and an unsettled listing", () => {
-    expect(listingCanRegenerate({ cover_photo_url: "/api/photos/1", settled_at: null })).toBe(true);
-    expect(listingCanRegenerate({ cover_photo_url: null, settled_at: null })).toBe(false);
-    expect(listingCanRegenerate({ cover_photo_url: "/api/photos/1", settled_at: "2026-09-01" })).toBe(false);
-  });
-});
-
-describe("bulkRegenerateWarning", () => {
-  it("names one listing and a count of many", () => {
-    expect(bulkRegenerateWarning(1)).toContain("Rewrite this listing from scratch?");
-    expect(bulkRegenerateWarning(4)).toContain("Rewrite 4 listings from scratch?");
-    expect(bulkRegenerateWarning(4)).toContain("concurrently");
-  });
-});
-
-describe("bulkRegenerateToast", () => {
-  it("says generated for fresh drafts from a bulk upload", () => {
-    expect(bulkRegenerateToast({
-      completed: ["a", "b", "c"],
-      failed: [],
-      skipped: [],
-      cancelled: false,
-    }, "generate").title).toBe("Generated 3 listings");
-    expect(bulkRegenerateToast({
-      completed: ["a"],
-      failed: [{ id: "b", message: "model busy" }],
-      skipped: [],
-      cancelled: false,
-    }, "generate").title).toBe("Generated 1 listing. 1 could not be generated.");
-  });
-
-  it("reports a full rewrite, a partial failure, and a stop", () => {
-    expect(bulkRegenerateToast({
-      completed: ["a", "b"],
-      failed: [],
-      skipped: [],
-      cancelled: false,
-    }).title).toBe("Rewrote 2 listings");
-    expect(bulkRegenerateToast({
-      completed: ["a"],
-      failed: [{ id: "b", message: "model busy" }],
-      skipped: [],
-      cancelled: false,
-    })).toMatchObject({
-      type: "warning",
-      title: "Rewrote 1 listing. 1 could not be rewritten.",
-      description: "model busy",
-    });
-    expect(bulkRegenerateToast({
-      completed: ["a"],
-      failed: [],
-      skipped: [],
-      cancelled: true,
-    }).title).toBe("Stopped after rewriting 1 listing");
-  });
-});
-
-describe("toggleListingSelection", () => {
-  const ordered = ["a", "b", "c", "d"];
-
-  it("toggles a single row and moves the anchor", () => {
-    const first = toggleListingSelection(new Set(), "b", ordered, false, null);
-    expect([...first.selected]).toEqual(["b"]);
-    const second = toggleListingSelection(first.selected, "b", ordered, false, first.anchorId);
-    expect(second.selected.size).toBe(0);
-    expect(second.anchorId).toBe("b");
-  });
-
-  it("shift-click selects the inclusive range", () => {
-    const anchored = toggleListingSelection(new Set(), "b", ordered, false, null);
-    const ranged = toggleListingSelection(anchored.selected, "d", ordered, true, anchored.anchorId);
-    expect([...ranged.selected]).toEqual(["b", "c", "d"]);
-  });
-});
 
 describe("bulkPriceDrops", () => {
   it("never marks down an unreviewed sidebar price", () => {

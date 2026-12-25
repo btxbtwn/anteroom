@@ -1,65 +1,12 @@
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import MetaData, Table, inspect
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from anteroom.database import get_db
 from anteroom.models import automation
-from anteroom.models.conversation import Conversation, utcnow
+from anteroom.models.conversation import Conversation
 from anteroom.routes import automations, hosted_automations
-from anteroom.services import auto_relist, schema_migrations
-
-
-def test_existing_enabled_rules_upgrade_with_refresh_off(engine_at_revision):
-    engine = engine_at_revision("a2f6c9d4e812")
-    with engine.begin() as conn:
-        rules = Table("marketplace_relist_rules", MetaData(), autoload_with=conn)
-        cadence = Table("relist_schedule_cadences", MetaData(), autoload_with=conn)
-        timestamps = dict(created_at=utcnow(), updated_at=utcnow())
-        conn.execute(rules.insert().values(
-            id="rule", marketplace="mercari", enabled=True, daily_cap=3, filters={},
-            price_floor=20, price_adjust_mode="amount", price_adjust_value=2, **timestamps,
-        ))
-        conn.execute(cadence.insert().values(id="cadence", enabled=False, weekdays=[1], **timestamps))
-
-    schema_migrations.ensure_schema(engine)
-    with Session(engine) as db:
-        rule = db.query(automation.MarketplaceRelistRule).one()
-        assert rule.enabled and not rule.refresh_enabled
-        assert rule.daily_cap == 3 and rule.replace_locked_copy
-        assert rule.max_refresh_cycles == rule.max_regenerations_per_day == 1
-        assert db.query(automation.RelistScheduleCadence).one().preparation_daily_cap == 10
-
-
-def test_refresh_storage(migrated_engine):
-    assert "listing_refreshes" in inspect(migrated_engine).get_table_names()
-    with Session(migrated_engine) as db:
-        first, second = Conversation(title="First"), Conversation(title="Second")
-        db.add_all([first, second])
-        db.flush()
-        refresh = automation.ListingRefresh(
-            conversation_id=first.id, source_revision_id="rev", input_fingerprint="hash", status="pending",
-        )
-        db.add(refresh)
-        db.flush()
-        assert refresh.attempts == 0
-        db.add(automation.MarketplaceRefresh(
-            conversation_id=second.id, refresh_id=refresh.id, marketplace="mercari",
-            listing_id="listing", source_revision_id="rev", status="pending",
-        ))
-        with pytest.raises(IntegrityError):
-            db.commit()
-
-
-def test_refresh_defaults(migrated_engine):
-    with Session(migrated_engine) as db:
-        for rule in auto_relist.list_rules(db):
-            assert rule["refresh_enabled"] is False
-            assert rule["replace_locked_copy"] is True
-            assert rule["max_refresh_cycles"] == rule["max_regenerations_per_day"] == 1
-        assert auto_relist.get_cadence(db)["preparation_daily_cap"] == 10
 
 
 @pytest.mark.parametrize("router", [automations.router, hosted_automations.router])

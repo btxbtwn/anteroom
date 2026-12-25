@@ -88,16 +88,3 @@ function reloadListingScroll(): void {
 }
 
 onInventoryViewScopeChange(reloadListingScroll);
-
-export function resetListingScrollForTest(): void {
-  cancelPendingWrite();
-  const key = inventoryViewStorageKey(STORAGE_KEY);
-  try {
-    if (key) globalThis.sessionStorage?.removeItem(key);
-  } catch {
-    // Storage unavailable in tests.
-  }
-  memory = { desktop: 0, mobile: 0 };
-}
-
-export { reloadListingScroll as reloadListingScrollForTest };

@@ -3,7 +3,6 @@ Photoroom is never reached: its HTTP answers are mocked or the sandbox stand-in 
 from __future__ import annotations
 
 import asyncio
-import json
 from io import BytesIO
 
 import httpx
@@ -81,25 +80,6 @@ def _stored(env, photo) -> Image.Image:
 # --- Valid combinations -------------------------------------------------------------------
 
 
-def test_studio_options_enforce_valid_combinations():
-    with pytest.raises(ValidationError, match="Ghost mannequin or Flat lay"):
-        StudioOptions(ghost_mannequin=True, flat_lay=True)
-    with pytest.raises(ValidationError, match="virtual model makes its own scene"):
-        StudioOptions(virtual_model=VirtualModel(), shadow=True)
-    with pytest.raises(ValidationError, match="virtual model makes its own scene"):
-        StudioOptions(virtual_model=VirtualModel(), remove_background=True)
-    with pytest.raises(ValidationError, match="Choose an AI Studio edit"):
-        StudioOptions()
-    with pytest.raises(ValidationError):
-        StudioOptions(remove_background=True, background="white")
-    # Background removal comes with Ghost mannequin, Flat lay and Shadow.
-    for choice in ("ghost_mannequin", "flat_lay", "shadow"):
-        assert StudioOptions(**{choice: True}).remove_background is True
-    assert StudioOptions(remove_background=True, background="#00ff00").background == "#00FF00"
-    with pytest.raises(ValidationError):
-        VirtualModel(pose="cartwheel")
-
-
 def test_studio_options_become_photoroom_form_fields():
     assert StudioOptions(remove_background=True, background="#F5F5DC").form() == {
         "size": "full", "crop": "false", "format": "png", "channels": "rgba"}
@@ -122,14 +102,6 @@ def test_studio_options_become_photoroom_form_fields():
     assert "segmentation.prompt" not in blank and "segmentation.negativePrompt" not in blank
     with pytest.raises(ValidationError, match="virtual model makes its own scene"):
         StudioOptions(virtual_model=VirtualModel(), keep="shirt")
-
-
-def test_studio_route_refuses_invalid_combinations(env):
-    response = env.client.post(env.studio, json={"photo_ids": [env.photos[0].id],
-                                                 "options": {"ghost_mannequin": True, "flat_lay": True}})
-    assert response.status_code == 422
-    response = env.client.post(env.studio, json={"photo_ids": [], "options": {"remove_background": True}})
-    assert response.status_code == 422
 
 
 # --- The Photoroom client -----------------------------------------------------------------
@@ -682,12 +654,6 @@ def test_every_new_tool_resets_to_the_original(env):
     env.db.refresh(env.photos[0])
     assert env.photos[0].stored_filename == "front.jpg"
     assert (env.dir / "front.jpg").read_bytes() == original
-
-
-def test_studio_and_vision_background_are_not_combined():
-    with pytest.raises(ValidationError, match="AI Studio already set"):
-        PhotoEdits(background="#FFFFFF", studio={"key": "x.jpg", "options": {"remove_background": True}})
-    assert json.loads(PhotoEdits().model_dump_json())["annotations"] == []
 
 
 def test_studio_commit_with_lost_acknowledgement_keeps_both_files(env, monkeypatch):

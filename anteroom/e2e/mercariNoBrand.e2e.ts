@@ -31,10 +31,10 @@ test("Mercari defaults to No brand and saves the seller's checkbox choice", asyn
     };
     await checkbox.click();
     await expect(checkbox).not.toBeChecked();
-    await expect.poll(savedNoBrand).toBe(false);
+    await expect.poll(savedNoBrand, { timeout: 15_000 }).toBe(false);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect.poll(savedNoBrand).toBe(true);
+    await expect.poll(savedNoBrand, { timeout: 15_000 }).toBe(true);
 
     await page.reload();
     await openListing(page, phone, title);

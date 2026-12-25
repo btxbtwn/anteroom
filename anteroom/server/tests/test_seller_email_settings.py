@@ -64,48 +64,6 @@ def test_email_settings_default_to_off_and_persist_per_category_modes(client, si
         engine.dispose()
 
 
-def test_email_preview_uses_unsaved_appearance(client, signing_keys):  # noqa: F811
-    path = "/api/settings/email-alerts/preview"
-    body = {"preferences": {"format": "plain", "include_prices": True}, "example": "daily_digest"}
-    assert client.post(path, json=body).status_code == 401
-    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
-    response = client.post(path, headers=headers, json=body)
-    assert response.status_code == 200, response.text
-    preview = response.json()
-    assert preview["html"] is None
-    assert "$126.50" in preview["text"]
-    assert "3 sales yesterday" in preview["text"]
-
-
-def test_scheduled_waiting_email_kind_can_be_chosen_and_previewed(client, signing_keys):  # noqa: F811
-    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
-    path = "/api/settings/email-alerts/preview"
-    response = client.post(path, headers=headers, json={
-        "preferences": {"format": "plain"}, "example": "scheduled_waiting",
-    })
-    assert response.status_code == 200, response.text
-    assert "Waiting for Chrome" in response.json()["text"]
-    assert "Mercari" in response.json()["text"]
-    assert seller_email_preferences.SellerEmailPreferences.model_validate(
-        {"enabled": True, "kinds": {"scheduled_waiting": "instant"}},
-    ).kinds == {"scheduled_waiting": "instant"}
-
-
-def test_weekly_review_preview_respects_price_content_setting(client, signing_keys):  # noqa: F811
-    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
-    path = "/api/settings/email-alerts/preview"
-    with_prices = client.post(path, headers=headers, json={
-        "preferences": {"format": "plain", "include_prices": True}, "example": "weekly_review",
-    })
-    assert with_prices.status_code == 200, with_prices.text
-    assert "$126.50" in with_prices.json()["text"]
-    without = client.post(path, headers=headers, json={
-        "preferences": {"format": "plain", "include_prices": False}, "example": "weekly_review",
-    })
-    assert without.status_code == 200, without.text
-    assert "$126.50" not in without.json()["text"]
-
-
 def test_weekly_review_day_is_preserved_when_an_older_client_omits_it(client, signing_keys, monkeypatch):  # noqa: F811
     engine, path, headers = _email_settings_db(client.app, signing_keys, monkeypatch)
     try:

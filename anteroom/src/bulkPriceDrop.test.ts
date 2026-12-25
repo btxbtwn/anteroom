@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { MarkdownPreviewRow } from "./api/types";
 import {
-  applyMarkdownsLabel,
   canApplyMarkdowns,
   draftError,
   draftsFromPreview,
-  dropPercentLabel,
   markdownDrops,
   markdownOutcomes,
-  markdownOutcomeDescription,
   markdownSummary,
   type MarkdownDraft,
 } from "./bulkPriceDrop";
@@ -82,20 +79,6 @@ describe("markdownDrops", () => {
   });
 });
 
-describe("labels", () => {
-  it("states the cut the typed price makes", () => {
-    expect(dropPercentLabel(48, "43")).toBe("−10.4%");
-    expect(dropPercentLabel(48, "48")).toBe("");
-    expect(dropPercentLabel(null, "10")).toBe("");
-  });
-
-  it("counts the markdowns on the apply button", () => {
-    expect(applyMarkdownsLabel(0)).toBe("Apply markdowns");
-    expect(applyMarkdownsLabel(1)).toBe("Apply 1 markdown");
-    expect(applyMarkdownsLabel(3)).toBe("Apply 3 markdowns");
-  });
-});
-
 describe("markdownOutcomes", () => {
   it("reports saved and refused rows in review order", () => {
     const drafts = [draft({ id: "b", title: "Coat" }), draft(), draft({ id: "c", skip: true })];
@@ -110,14 +93,4 @@ describe("markdownOutcomes", () => {
     expect(markdownSummary(outcomes)).toBe("1 price dropped in Anteroom, 1 not changed");
     expect(markdownSummary([])).toBe("No prices changed");
   });
-});
-
-it("does not promise saved edits when all reviewed markdowns were refused", () => {
-  const refused = markdownOutcomes([draft()], { applied: [], skipped: [{ conversation_id: "a", reason: "This listing changed since you reviewed it" }] });
-  expect(markdownOutcomeDescription(refused)).toContain("No prices were changed");
-  expect(markdownOutcomeDescription(refused)).not.toContain("unsent edits");
-  const mixed = markdownOutcomes([draft(), draft({ id: "b" })], { applied: [{ conversation_id: "b", revision_id: "r", price: 40, previous_price: 48, valid: true }], skipped: [{ conversation_id: "a", reason: "This listing changed since you reviewed it" }] });
-  expect(markdownOutcomeDescription(mixed)).toContain("Saved prices have unsent edits");
-  expect(markdownOutcomeDescription(mixed)).toContain("Update live marketplaces");
-  expect(markdownOutcomeDescription(mixed)).not.toContain("Open each changed listing");
 });

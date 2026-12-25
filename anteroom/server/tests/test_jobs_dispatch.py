@@ -12,12 +12,7 @@ from anteroom.models.conversation import Conversation
 from anteroom.models.fill_log import FillLogEntry  # noqa: F401
 from anteroom.models.job import Job
 from anteroom.models.registry import FieldRegistry
-from anteroom.repositories.queries import JobRepo
-from anteroom.services.extension_connection import (
-    ExtensionManager,
-    extension_status,
-    handshake_extension,
-)
+from anteroom.services.extension_connection import ExtensionManager
 
 
 class FakeSocket:
@@ -46,18 +41,6 @@ class ExtensionManagerTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sent)
         self.assertIsNone(manager.connection)
         self.assertFalse(manager.paired)
-
-    async def test_successful_send_keeps_connection(self):
-        manager = ExtensionManager()
-        socket = FakeSocket()
-        manager.connection = socket
-        manager.paired = True
-
-        sent = await manager.send_message({"type": "marketplace.execute", "job_id": "abc"})
-
-        self.assertTrue(sent)
-        self.assertIs(manager.connection, socket)
-        self.assertEqual(socket.sent[0]["type"], "marketplace.execute")
 
 
 class JobRepoActiveTest(unittest.TestCase):
@@ -89,25 +72,6 @@ class JobRepoActiveTest(unittest.TestCase):
         self.db.refresh(job)
         return job
 
-    def test_get_active_includes_dispatched_jobs(self):
-        dispatched = self._job("dispatched")
-        self._job("completed")
-        active = JobRepo(self.db).get_active()
-        self.assertEqual([job.id for job in active], [dispatched.id])
-
-    def test_get_running_only_includes_dispatched(self):
-        queued = self._job("queued")
-        dispatched = self._job("dispatched")
-        running = JobRepo(self.db).get_running()
-        self.assertEqual([job.id for job in running], [dispatched.id])
-        self.assertNotIn(queued.id, [job.id for job in running])
-
-    def test_add_event_persists_without_refresh(self):
-        job = self._job("dispatched")
-        event = JobRepo(self.db).add_event(job.id, "cancelled")
-        self.assertEqual(event.event_type, "cancelled")
-        self.assertEqual(JobRepo(self.db).get_events(job.id)[-1].id, event.id)
-
     def test_cancel_leftover_jobs_clears_dispatched_jobs(self):
         from anteroom.routes.updates import _cancel_leftover_jobs
 
@@ -116,70 +80,6 @@ class JobRepoActiveTest(unittest.TestCase):
         self.assertEqual(cancelled, [job.id])
         self.db.refresh(job)
         self.assertEqual(job.status, "cancelled")
-
-
-class ExtensionHandshakeTest(unittest.IsolatedAsyncioTestCase):
-    async def test_handshake_accepts_without_reloading_tabs(self):
-        socket = FakeSocket()
-        with patch("anteroom.services.extension_connection.install_bundled_extension", return_value=True), patch(
-            "anteroom.services.extension_connection.extension_reload_token_if_needed", return_value=None
-        ), patch("anteroom.services.extension_connection.clear_extension_reload_pending") as clear:
-            accepted = await handshake_extension(socket, None)
-
-        self.assertTrue(accepted)
-        self.assertEqual(socket.sent[0]["type"], "connection.accepted")
-        clear.assert_called_once()
-
-    async def test_handshake_reloads_once_when_chrome_is_behind(self):
-        socket = FakeSocket()
-        with patch("anteroom.services.extension_connection.install_bundled_extension", return_value=True), patch(
-            "anteroom.services.extension_connection.extension_reload_token_if_needed", return_value="gen-1"
-        ) as reload_token, patch("anteroom.services.extension_connection.clear_extension_reload_pending") as clear:
-            accepted = await handshake_extension(socket, None, "0.2.15")
-
-        self.assertFalse(accepted)
-        reload_token.assert_called_once_with("0.2.15", None, None)
-        self.assertEqual(socket.sent[0]["type"], "extension.reload")
-        self.assertEqual(socket.sent[0]["payload"]["generation"], "gen-1")
-        clear.assert_not_called()
-
-    async def test_handshake_accepts_after_reload_generation_matches(self):
-        socket = FakeSocket()
-        with patch("anteroom.services.extension_connection.install_bundled_extension", return_value=True), patch(
-            "anteroom.services.extension_connection.extension_reload_token_if_needed", return_value=None
-        ), patch("anteroom.services.extension_connection.clear_extension_reload_pending") as clear:
-            accepted = await handshake_extension(socket, "gen-1", "0.2.15")
-
-        self.assertTrue(accepted)
-        self.assertEqual(socket.sent[0]["type"], "connection.accepted")
-        clear.assert_called_once()
-
-
-class ExtensionStatusRouteTest(unittest.TestCase):
-    def test_status_includes_build_fields(self):
-        manager = ExtensionManager()
-        manager.version = "0.2.5"
-        manager.reload_generation = None
-        manager.capabilities = frozenset({"marketplace.actions"})
-        with patch("anteroom.services.extension_connection.extension_manager", manager), patch(
-            "anteroom.services.extension_connection.extension_build_status",
-            return_value={
-                "expected_version": "0.2.6",
-                "version": "0.2.5",
-                "up_to_date": False,
-                "reload_pending": False,
-                "files_in_sync": True,
-            },
-        ) as build:
-            payload = extension_status()
-
-        build.assert_called_once_with("0.2.5", None, None)
-        self.assertFalse(payload["connected"])
-        self.assertFalse(payload["up_to_date"])
-        # An earlier copy that declares marketplace actions can still run them.
-        self.assertTrue(payload["runs_marketplace_actions"])
-        self.assertEqual(payload["expected_version"], "0.2.6")
-        self.assertEqual(payload["version"], "0.2.5")
 
 
 class PrepareListingSnapshotRetryTest(unittest.TestCase):

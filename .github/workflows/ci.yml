@@ -782,10 +782,13 @@ jobs:
         run: python ../.github/scripts/test-verification-inventory.py
         env:
           PYTEST_PLUGINS: ""
-      - run: python -m pytest -q -n auto --splits 4 --group ${{ matrix.group }}
+      - run: |
+          PYTEST_PLUGINS='' python -m pytest --collect-only -q -p pg_timing_seed >/dev/null
+          python -m pytest -q -n auto --splits 4 --group ${{ matrix.group }} --durations-path "${{ runner.temp }}/sqlite-seed-durations-${{ matrix.group }}.json"
         env:
           SEMBLE_MODEL_NAME: ${{ steps.semble-model.outputs.path }}
           HF_HUB_OFFLINE: "1"
+          PG_DURATIONS_PATH: ${{ runner.temp }}/sqlite-seed-durations-${{ matrix.group }}.json
           VERIFICATION_INVENTORY_PATH: ${{ runner.temp }}/inventory-sqlite-${{ matrix.group }}.json
           ANTEROOM_DATA_DIR: ${{ runner.temp }}/anteroom-data
 
