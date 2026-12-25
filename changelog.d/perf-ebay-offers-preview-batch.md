@@ -1,1 +1,0 @@
-- Speed up eBay offer previews by batching database checks and preview saves across all selected listings.
