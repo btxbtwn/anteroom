@@ -1,0 +1,1 @@
+- Speed up local and automated code-quality verification checks.

@@ -650,7 +650,7 @@ jobs:
           RUN_SOURCE_CONTRACTS: ${{ needs.changes.outputs.source_contracts == 'true' && needs.changes.outputs.backend != 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/code-health-logs"
-          .venv/bin/basedpyright >"$RUNNER_TEMP/code-health-logs/basedpyright.log" 2>&1 &
+          .venv/bin/basedpyright --threads >"$RUNNER_TEMP/code-health-logs/basedpyright.log" 2>&1 &
           pid_types=$!
           .venv/bin/lint-imports >"$RUNNER_TEMP/code-health-logs/lint-imports.log" 2>&1 &
           pid_layers=$!

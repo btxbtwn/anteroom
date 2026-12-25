@@ -180,7 +180,7 @@ if component health; then
     '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
     '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
     '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
-    CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
+    CI=true '$PY' -m basedpyright --threads >\"\$logs/types.log\" 2>&1 & p_types=\$!
     failed=0
     for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
       name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
