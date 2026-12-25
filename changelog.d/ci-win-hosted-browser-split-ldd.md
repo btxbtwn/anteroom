@@ -1,1 +1,0 @@
-- Support prebuilt hosted sandbox serving in `hosted-sandbox.sh` to speed up hosted browser CI checks.

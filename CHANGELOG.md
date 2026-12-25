@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1653 — 2026-12-25
+
+- Support prebuilt hosted sandbox serving in `hosted-sandbox.sh` to speed up hosted browser CI checks.
+
 ## 0.1.1652 — 2026-12-25
 
 - Run phone Safari checks in parallel so browser regressions can be caught sooner.
