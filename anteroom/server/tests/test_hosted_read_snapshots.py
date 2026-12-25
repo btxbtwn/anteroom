@@ -818,4 +818,10 @@ def test_read_response_changes_etag_when_refresh_seconds_payload_changes_without
             assert unchanged.headers['etag'] == etag2
             assert len(builds) == 3
 
+            # Clearing completed invalidates serialized cache so cold reads rebuild.
+            cache.completed.clear()
+            cold = await cache.read_response(req(), 'home', load, refresh_seconds=60.0)
+            assert cold.status_code == 200
+            assert len(builds) == 4
+
     asyncio.run(run())

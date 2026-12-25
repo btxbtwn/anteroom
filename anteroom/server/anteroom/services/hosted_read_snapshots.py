@@ -295,30 +295,36 @@ class SellerReadSnapshots:
         key = context.seller_id, name
         if_none_match = request.headers.get('if-none-match')
 
-        # Fast path: check version once; return 304 or cached JSON bytes without re-serializing.
-        try:
-            version, _queued, _ran = await _in_thread(_version, context, name)
-        except SQLAlchemyError as exc:
-            note_cause(exc)
-            raise HTTPException(503, 'Cloud data is temporarily unavailable', headers={
-                'Retry-After': '5', 'X-Anteroom-Reason': 'database_unavailable'}) from None
-
-        now = monotonic()
+        # Fast path: only probe version before read() when we already have a
+        # live, serialized snapshot tied to the current `completed` entry.
+        # Cold reads (or after `completed.clear()`) go straight to `self.read()`
+        # so they never issue an extra `_version` query or bypass a rebuild.
+        completed = self.completed.get(key)
         encoded = self.serialized.get(key)
-        encoded_fresh = (
-            encoded is not None
-            and encoded[0] == version
+        now = monotonic()
+        if (
+            completed is not None
+            and encoded is not None
+            and encoded[0] == completed[0]
+            and encoded[3] == completed[2]
             and (refresh_seconds is None or now - encoded[3] < refresh_seconds)
-        )
-        if encoded_fresh and encoded is not None:
-            etag = encoded[1]
-            headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
-            self.serialized.move_to_end(key)
-            if if_none_match and _etag_matches(if_none_match, etag):
-                note(snapshot=family(name), etag_304=1)
-                return Response(status_code=304, headers=headers)
-            note(snapshot=family(name), json_cache_hit=1)
-            return Response(content=encoded[2], media_type='application/json', headers=headers)
+        ):
+            try:
+                version, _queued, _ran = await _in_thread(_version, context, name)
+            except SQLAlchemyError as exc:
+                note_cause(exc)
+                raise HTTPException(503, 'Cloud data is temporarily unavailable', headers={
+                    'Retry-After': '5', 'X-Anteroom-Reason': 'database_unavailable'}) from None
+            if version == encoded[0]:
+                etag = encoded[1]
+                headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
+                self.completed.move_to_end(key)
+                self.serialized.move_to_end(key)
+                if if_none_match and _etag_matches(if_none_match, etag):
+                    note(snapshot=family(name), etag_304=1)
+                    return Response(status_code=304, headers=headers)
+                note(snapshot=family(name), json_cache_hit=1)
+                return Response(content=encoded[2], media_type='application/json', headers=headers)
 
         result = await self.read(name, load, refresh_seconds=refresh_seconds)
         payload = _serialize_snapshot(result, response_model=response_model)
@@ -331,7 +337,7 @@ class SellerReadSnapshots:
             while len(self.serialized) > 128:
                 self.serialized.popitem(last=False)
         else:
-            etag = _snapshot_etag(context.seller_id, name, version, payload)
+            etag = _snapshot_etag(context.seller_id, name, None, payload)
         headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
         if if_none_match and _etag_matches(if_none_match, etag):
             note(snapshot=family(name), etag_304=1)
