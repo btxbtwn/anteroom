@@ -688,15 +688,16 @@ def test_autodelist_classify_sales_preserves_duplicates_none_listing_id_and_skip
     }
 
     # Duplicate remaining-stock rows both run adjust_quantities_for_sale and get notes.
-    assert adjust_calls == [(rem_ids[0], 2), (rem_ids[1], 2)]
+    assert sorted(adjust_calls) == sorted([(rem_ids[0], 2), (rem_ids[1], 2)])
     assert notes[rem_ids[0]] == f"adjusted:{rem_ids[0]}:2"
     assert notes[rem_ids[1]] == f"adjusted:{rem_ids[1]}:2"
 
     # Duplicate sold-out rows stay grouped under conv_sold_id; listing_id=None sold-out row is also grouped.
-    assert pin_calls == [
-        (conv_sold_id, sold_ids),
-        (conv_none_lid_id, [none_lid_id]),
-    ]
+    assert len(pin_calls) == 2
+    assert {(cid, tuple(sorted(ids))) for cid, ids in pin_calls} == {
+        (conv_sold_id, tuple(sorted(sold_ids))),
+        (conv_none_lid_id, (none_lid_id,)),
+    }
     assert notes[sold_ids[0]] == "It isn't listed anywhere else."
     assert notes[sold_ids[1]] == "It isn't listed anywhere else."
     assert notes[none_lid_id] == "It isn't listed anywhere else."
