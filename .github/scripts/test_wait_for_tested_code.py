@@ -1384,6 +1384,16 @@ class LiveReleaseReconcileTests(unittest.TestCase):
 
 
 class WaitForTestedCodePushCoverageTests(unittest.TestCase):
+    def test_repo_checks_record_commit_scan_before_parallel_checks(self):
+        workflow = (SCRIPTS_DIR.parent / "workflows/ci.yml").read_text()
+        job = workflow.split("\n  repo-checks:\n", 1)[1].split("\n  studio-frontend:", 1)[0]
+        steps = job.split("\n      - name: ")
+        scans = [step for step in steps if step.splitlines()[0] == self.gate.COMMIT_SCOPED_GITLEAKS_STEP]
+        self.assertEqual(len(scans), 1)
+        self.assertTrue(scans[0].rstrip().endswith('"$RUNNER_TEMP/gitleaks" git . --log-opts="$range" --redact --verbose'))
+        self.assertLess(job.index(scans[0]), job.index('start "validate-skills"'))
+
+
     def setUp(self):
         self.gate = _load_wait_gate()
         self.repo = "example/project"

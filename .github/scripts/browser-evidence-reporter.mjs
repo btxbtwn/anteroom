@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
@@ -39,6 +39,12 @@ export default class BrowserEvidenceReporter {
           attempts: test.results.map(({ status, duration, retry }) => ({ status, duration, retry })),
         };
       });
+      // Only the ordered collection as a whole is comparable across private runner keys.
+      if (process.env.SANDBOX_COLLECTION_FILE) {
+        const ordered = this.tests.map((test) => [test.id, test.expectedStatus]);
+        const digest = createHash("sha256").update(JSON.stringify(ordered)).digest("hex");
+        writeFileSync(process.env.SANDBOX_COLLECTION_FILE, JSON.stringify(digest), { flag: "wx" });
+      }
       writeFileSync(output, JSON.stringify(cases), { flag: "wx" });
     } catch {
       // Coverage still comes from the ordinary Playwright run. The evidence

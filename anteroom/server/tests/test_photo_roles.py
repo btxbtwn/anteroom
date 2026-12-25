@@ -199,3 +199,30 @@ def test_listing_get_validate_and_save_expose_the_warning_without_failing(migrat
             assert not any(issue["field"] == "photos" for issue in saved_body["validation"]["errors"])
         finally:
             app.dependency_overrides.pop(get_db, None)
+
+
+def test_roles_for_conversation_reuses_preloaded_messages_without_querying_db():
+    from types import SimpleNamespace
+
+    from anteroom.services import photo_roles
+    from anteroom.services.listing_generate import photo_fingerprint
+
+    photos = [
+        SimpleNamespace(id="p1", original_filename="a.jpg", stored_filename="", checksum="111"),
+        SimpleNamespace(id="p2", original_filename="b.jpg", stored_filename="", checksum="222"),
+    ]
+    preloaded = [
+        SimpleNamespace(role="user", text="Please list this", photo_fingerprint=None),
+        SimpleNamespace(
+            role="system",
+            text="Photo analysis:\n- photos checked for flaws: 1 tag; 2 front",
+            photo_fingerprint=photo_fingerprint(photos),
+        ),
+    ]
+
+    class _NoQueryDB:
+        def query(self, *_args, **_kwargs):
+            raise AssertionError("roles_for_conversation should not query Message when messages are preloaded")
+
+    roles = photo_roles.roles_for_conversation(_NoQueryDB(), "conv-1", photos, messages=preloaded)
+    assert roles == [photo_roles.TAG, photo_roles.FULL]

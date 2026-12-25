@@ -1812,3 +1812,242 @@ def test_attention_hidden_kinds_rejects_unknown_kind():
     client = TestClient(app)
     res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["not_a_kind"]})
     assert res.status_code == 422
+
+
+def _capture_sql(fn):
+    """Run ``fn()`` and return ``(result, sql_statements)``."""
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    return result, statements
+
+
+def test_home_summary_and_attention_inbox_avoid_redundant_table_scans():
+    """home_summary and attention_inbox reuse preloaded scans instead of rescanning core tables."""
+    from anteroom.models.similar_item import SimilarItemReview
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        c1 = Conversation(id="conv-rt-1", title="Denim Jacket", status="active")
+        c2 = Conversation(id="conv-rt-2", title="Wool Coat", status="active")
+        db.add_all([c1, c2])
+        db.flush()
+        rev1 = _add_listing(db, c1, {"title": "Denim Jacket", "price": 60.0, "cost": 15.0})
+        rev2 = _add_listing(db, c2, {"title": "Wool Coat", "price": 95.0, "cost": 25.0})
+        db.add_all([
+            MarketplaceListing(
+                conversation_id=c1.id, marketplace="ebay", state="published",
+                listing_id="eb-rt-1", revision_id=rev1, listed_price=60.0, listed_at=now,
+            ),
+            MarketplaceListing(
+                conversation_id=c2.id, marketplace="poshmark", state="published",
+                listing_id="pm-rt-2", revision_id=rev2, listed_price=95.0, listed_at=now - timedelta(days=5),
+            ),
+            CloudMarketplaceSession(
+                marketplace="poshmark", state="connected", expires_at=now + timedelta(hours=6),
+            ),
+            SimilarItemReview(first_id=c1.id, second_id=c2.id, decision="dismissed"),
+            SellerGoal(period="monthly", metric="listings", target=20),
+        ])
+        db.commit()
+
+    try:
+        with SessionLocal() as db:
+            summary, home_sql = _capture_sql(
+                lambda: home_dashboard.home_summary(db, tz_name="UTC", now=now.replace(tzinfo=UTC))
+            )
+            inbox, attention_sql = _capture_sql(
+                lambda: home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))
+            )
+
+        assert summary["today"]["units_listed"] >= 1
+        assert len(inbox["resolved"]) == 1
+
+        home_lower = [s.lower() for s in home_sql]
+        attn_lower = [s.lower() for s in attention_sql]
+
+        # home_summary avoids rescanning conversations (1 in analytics_inputs + 1 in still_listed),
+        # avoids the separate drafts-created count query, and reuses marketplace_listings & cloud sessions.
+        assert sum("from conversations" in s for s in home_lower) == 2
+        assert not any("count(conversations.id)" in s for s in home_lower)
+        assert sum("from marketplace_listings" in s for s in home_lower) <= 2
+        assert sum("from cloud_marketplace_sessions" in s for s in home_lower) == 1
+        assert len(home_sql) <= 32, f"Expected <= 32 SQL statements for home_summary, got {len(home_sql)}"
+
+        # attention_inbox scans conversations once (reused for _resolved_duplicates and failed_latest_jobs),
+        # reuses marketplace_listings for sale-check statuses, and reuses cloud_marketplace_sessions.
+        assert sum("from conversations" in s for s in attn_lower) == 1
+        assert sum("from marketplace_listings" in s for s in attn_lower) <= 2
+        assert sum("from cloud_marketplace_sessions" in s for s in attn_lower) == 1
+        assert len(attention_sql) <= 29, f"Expected <= 29 SQL statements for attention_inbox, got {len(attention_sql)}"
+    finally:
+        with SessionLocal() as db:
+            db.query(SimilarItemReview).delete()
+            db.commit()
+
+
+def test_hidden_kinds_preserves_covered_failed_jobs_and_skips_duplicates(monkeypatch):
+    """Hiding failed_job still suppresses duplicate relist_gap alerts; hiding duplicate_listing skips duplicate scans."""
+    from anteroom.models.similar_item import SimilarItemReview
+    from anteroom.services import similar_items
+
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    with SessionLocal() as db:
+        c_covered = Conversation(id="conv-hid-covered", title="Covered Sweater", status="active")
+        c_uncovered = Conversation(id="conv-hid-uncovered", title="Uncovered Jacket", status="active")
+        db.add_all([c_covered, c_uncovered])
+        db.flush()
+        _add_listing(db, c_covered, {"title": "Covered Sweater", "price": 40.0})
+        _add_listing(db, c_uncovered, {"title": "Uncovered Jacket", "price": 55.0})
+        db.add_all([
+            Job(
+                id="job-hid-covered", conversation_id=c_covered.id, approved_revision_id="rev-1",
+                listing_snapshot={}, status="failed", current_step="native_depop_list",
+                last_error="Depop rejected replacement.", created_at=now - timedelta(minutes=5),
+                updated_at=now - timedelta(minutes=5),
+            ),
+            MarketplaceListing(
+                conversation_id=c_covered.id, marketplace="depop", state="failed",
+                job_id="job-hid-covered", error="Depop rejected replacement.",
+                updated_at=now - timedelta(minutes=5),
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_covered.id, marketplace="depop", native_job_id="job-hid-covered",
+                old_listing_id="dep-cov-1", status="failed",
+                reason="Depop rejected replacement.", created_at=now - timedelta(minutes=5),
+            ),
+            MarketplaceListing(
+                conversation_id=c_uncovered.id, marketplace="depop", state="published",
+                listing_id="dep-uncov-1", listed_at=now - timedelta(days=35),
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_uncovered.id, marketplace="depop", old_listing_id="dep-uncov-1",
+                status="failed", reason="Depop requires package size.", created_at=now - timedelta(minutes=5),
+            ),
+            SimilarItemReview(first_id=c_covered.id, second_id=c_uncovered.id, decision="dismissed"),
+        ])
+        db.commit()
+
+    try:
+        # 1) Hide failed_job while keeping relist_gap visible: covered relist failure stays suppressed,
+        #    uncovered relist failure still surfaces.
+        res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["failed_job"]})
+        assert res.status_code == 200, res.text
+        inbox = res.json()["inbox"]
+        keys = {item["key"] for item in inbox["needs_attention"]}
+        assert "failed_job" not in {item["kind"] for item in inbox["needs_attention"]}
+        assert "auto-relist:conv-hid-covered:depop" not in keys
+        assert "auto-relist:conv-hid-uncovered:depop" in keys
+
+        # 2) Hide duplicate_listing: skips both SimilarItemReview queries and similar_items.find_similar.
+        res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["duplicate_listing"]})
+        assert res.status_code == 200, res.text
+
+        def _fail_if_called(*_args, **_kwargs):
+            raise AssertionError("similar_items.find_similar should be skipped when duplicate_listing is hidden")
+
+        monkeypatch.setattr(similar_items, "find_similar", _fail_if_called)
+        with SessionLocal() as db:
+            inbox_no_dups, sql_no_dups = _capture_sql(
+                lambda: home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))
+            )
+        assert not any("similar_item_reviews" in s.lower() for s in sql_no_dups)
+        assert "duplicate_listing" not in {item["kind"] for item in inbox_no_dups["needs_attention"]}
+        assert inbox_no_dups["resolved"] == []
+    finally:
+        client.put("/api/home/attention/preferences", json={"hidden_kinds": []})
+        with SessionLocal() as db:
+            db.query(SimilarItemReview).delete()
+            db.commit()
+
+
+def test_cloud_session_reuse_and_failed_latest_jobs_note_reuse_parity(monkeypatch):
+    """Sale-check connection status reuses CloudMarketplaceSession and failed_latest_jobs reuses preloaded notes."""
+    from anteroom.services import cloud_sessions
+    from anteroom.services.marketplace_delist import DELIST_INCOMPLETE
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        # 1) Live Poshmark listing with an active cloud session and no recent sale check -> stale sale check
+        c_live = Conversation(id="conv-cloud-live", title="Linen Shirt", status="active")
+        # 2) Failed native_delist job resolved via marketplaceMarks.ebay.state == "sold"
+        c_resolved = Conversation(
+            id="conv-delist-res",
+            title="Resolved Delist Item",
+            status="sold",
+            notes=json.dumps({
+                "marketplaceDelists": {"ebay": {"state": "failed"}},
+                "marketplaceMarks": {"ebay": {"state": "sold"}},
+            }),
+        )
+        # 3) Failed native_delist job still unresolved
+        c_unresolved = Conversation(
+            id="conv-delist-open",
+            title="Unresolved Delist Item",
+            status="sold",
+            notes=json.dumps({
+                "marketplaceDelists": {"ebay": {"state": "failed"}},
+            }),
+        )
+        db.add_all([c_live, c_resolved, c_unresolved])
+        db.flush()
+        rev_live = _add_listing(db, c_live, {"title": "Linen Shirt", "price": 38.0})
+        db.add_all([
+            MarketplaceListing(
+                conversation_id=c_live.id, marketplace="poshmark", state="published",
+                listing_id="pm-cloud-1", revision_id=rev_live,
+                listed_at=now - timedelta(days=10), created_at=now - timedelta(days=10),
+            ),
+            CloudMarketplaceSession(
+                marketplace="poshmark", state="connected", expires_at=now + timedelta(hours=6),
+            ),
+            Job(
+                id="job-delist-res", conversation_id=c_resolved.id, approved_revision_id="rev-r",
+                listing_snapshot={}, status="failed", current_step="native_delist",
+                last_error=DELIST_INCOMPLETE, created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=10),
+            ),
+            Job(
+                id="job-delist-open", conversation_id=c_unresolved.id, approved_revision_id="rev-o",
+                listing_snapshot={}, status="failed", current_step="native_delist",
+                last_error=DELIST_INCOMPLETE, created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=10),
+            ),
+        ])
+        db.commit()
+
+    monkeypatch.setattr(cloud_sessions, "is_cloud_enabled", lambda market: str(market).lower() == "poshmark")
+    monkeypatch.setattr(
+        cloud_sessions,
+        "has_active_session",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should reuse active_cloud_markets")),
+    )
+
+    with SessionLocal() as db:
+        inbox, statements = _capture_sql(
+            lambda: home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))
+        )
+
+    by_key = {item["key"]: item for item in inbox["needs_attention"]}
+
+    # Active cloud session was reused without calling has_active_session or requerying cloud_marketplace_sessions.
+    stale = by_key.get("sale-check:poshmark")
+    assert stale is not None
+    assert "checks are failing" in stale["detail"]
+    assert sum("from cloud_marketplace_sessions" in s.lower() for s in statements) == 1
+
+    # failed_latest_jobs reused preloaded notes for _delist_resolved parity without joining conversations.
+    assert "failed-job:conv-delist-res:job-delist-res" not in by_key
+    assert "failed-job:conv-delist-open:job-delist-open" in by_key
+    job_queries = [s.lower() for s in statements if "from jobs" in s.lower()]
+    assert job_queries
+    assert all("join conversations" not in s for s in job_queries)

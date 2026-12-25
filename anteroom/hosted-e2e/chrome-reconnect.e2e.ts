@@ -23,9 +23,14 @@ test("an approved Chrome recovers from a missing Bridge without another Connect 
     if (signingOut && request.isNavigationRequest() && request.frame() === page.mainFrame()) signOutEvents.push("navigation");
   });
   // Use the isolated hosted sandbox as the trusted origin; no live site or extension is contacted.
-  await page.route(/\/src\/lib\/macApp\.ts(?:\?.*)?$/, async route => {
+  const sandboxOrigin = new URL(baseURL!).origin;
+  // Production bundling inlines HOSTED_ORIGIN at each use, including in lazy chunks.
+  await page.route(url => url.origin === sandboxOrigin && (
+    url.pathname === "/src/lib/macApp.ts" || /^\/assets\/[\w.-]+-[\w-]+\.js$/.test(url.pathname)
+  ), async route => {
     const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace("https://myanteroom.com", new URL(baseURL!).origin) });
+    const body = (await response.text()).replace(/(["'`])https:\/\/myanteroom\.com\1/g, JSON.stringify(sandboxOrigin));
+    await route.fulfill({ response, body });
   });
   await page.route("**/api/browser-relay/next?**", route => route.abort());
   // The simulated Bridge must not leave presence behind for other tests.
