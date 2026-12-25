@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1680 — 2026-12-25
+
+- Reduce database round-trips during automatic eBay offer sweeps by skipping ineligible rules before opening per-rule sessions and combining policy approval and waterfall step checks into a single session.
+
 ## 0.1.1679 — 2026-12-25
 
 - Speed up eBay and Etsy order sync and recovery by batching sale-amount database lookups and updates per page instead of opening separate database sessions for each order.
