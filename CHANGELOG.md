@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1675 — 2026-12-25
+
+- Reduced background database work in the promotion scheduler and offer like-event filtering so automated sharing and offers stay responsive under load.
+
 ## 0.1.1674 — 2026-12-25
 
 - Faster batch draft generation over MCP by preloading readiness checks and photo roles in constant queries instead of per-item lookups.

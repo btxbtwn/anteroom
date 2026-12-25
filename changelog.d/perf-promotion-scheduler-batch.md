@@ -1,1 +1,0 @@
-- Reduced background database work in the promotion scheduler and offer like-event filtering so automated sharing and offers stay responsive under load.
