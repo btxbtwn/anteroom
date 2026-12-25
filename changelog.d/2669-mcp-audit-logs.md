@@ -1,0 +1,1 @@
+- Emit structured JSON audit logs (`anteroom.mcp.audit`) for every MCP `tools/call` invocation with seller ID, caller auth type, token/OAuth ID and label, tool name, target conversation IDs, permission result, outcome, and duration without logging secrets or listing payloads.

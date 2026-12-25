@@ -2548,3 +2548,134 @@ def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, signing
     finally:
         mcp_tokens.clear_auth_failures(engine=engine)
 
+
+def test_mcp_tool_calls_emit_structured_audit_logs_without_leaking_secrets(caplog):
+    """Allowed and permission-denied MCP tool calls emit structured audit records without secrets or listing payloads."""
+    import logging
+    from anteroom.services import mcp_audit, mcp_tokens
+
+    client = TestClient(app)
+
+    # Create a read-only PAT so we can verify auth_type='pat', caller_id, caller_label, and permission='denied'.
+    with SessionLocal() as db:
+        created = mcp_tokens.create_token(
+            db,
+            name="Audit Bot",
+            permissions={"listings": "read", "analytics": "read", "marketplaces": "none"},
+        )
+    raw_token = created["token"]
+    token_id = created["id"]
+    pat_headers = {"Authorization": f"Bearer {raw_token}"}
+
+    caplog.set_level(logging.INFO, logger=mcp_audit.AUDIT_LOGGER_NAME)
+
+    # 1. Allowed loopback write call with sensitive-looking payload fields (must NOT appear in audit log).
+    secret_note = "PRIVATE_BUYER_EMAIL_alice@example.com_DO_NOT_LOG"
+    draft, err = _call_tool(
+        client,
+        "create_draft_listing",
+        {"title": "Secret Vintage Jacket", "description": "Full listing payload text", "private_notes": secret_note},
+    )
+    assert not err, draft
+    conv_id = draft["conversation_id"]
+
+    # 2. Allowed PAT read call targeting conv_id.
+    got, err = _call_tool(client, "get_listing", {"conversation_id": conv_id}, extra_headers=pat_headers)
+    assert not err, got
+
+    # 3. Permission-denied PAT write call targeting conv_id.
+    denied, err = _call_tool(
+        client,
+        "edit_listing",
+        {"conversation_id": conv_id, "fields": {"title": "Blocked edit"}},
+        extra_headers=pat_headers,
+    )
+    assert err
+
+    audit_records = [
+        json.loads(rec.getMessage())
+        for rec in caplog.records
+        if rec.name == mcp_audit.AUDIT_LOGGER_NAME
+    ]
+    assert len(audit_records) == 3
+
+    create_rec, read_rec, denied_rec = audit_records
+
+    assert create_rec["event"] == "mcp.tool_call"
+    assert create_rec["auth_type"] == "loopback"
+    assert create_rec["seller_id"] == "local"
+    assert create_rec["tool"] == "create_draft_listing"
+    assert create_rec["permission"] == "allowed"
+    assert create_rec["outcome"] == "ok"
+    assert conv_id in create_rec["target_ids"]
+    assert isinstance(create_rec["duration_ms"], int) and create_rec["duration_ms"] >= 0
+
+    assert read_rec["auth_type"] == "pat"
+    assert read_rec["caller_id"] == token_id
+    assert read_rec["caller_label"] == "mcp:Audit Bot"
+    assert read_rec["tool"] == "get_listing"
+    assert read_rec["target_ids"] == [conv_id]
+    assert read_rec["permission"] == "allowed"
+    assert read_rec["outcome"] == "ok"
+
+    assert denied_rec["auth_type"] == "pat"
+    assert denied_rec["caller_id"] == token_id
+    assert denied_rec["caller_label"] == "mcp:Audit Bot"
+    assert denied_rec["tool"] == "edit_listing"
+    assert denied_rec["target_ids"] == [conv_id]
+    assert denied_rec["permission"] == "denied"
+    assert denied_rec["outcome"] == "tool_error"
+
+    # Verify zero leakage of bearer tokens, private notes, or listing payloads across all audit logs.
+    combined = "\n".join(rec.getMessage() for rec in caplog.records if rec.name == mcp_audit.AUDIT_LOGGER_NAME)
+    assert raw_token not in combined
+    assert secret_note not in combined
+    assert "Full listing payload text" not in combined
+    assert "Secret Vintage Jacket" not in combined
+
+    # Verify deferred tool outcomes finalize as tool_error when post-session work sets isError=True.
+    caplog.clear()
+    tracker = mcp_audit.AuditTracker(mcp_audit.build_context(hosted=False, seller_id=None))
+    deferred_resp = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "refused"}], "isError": True}}
+    tracker.defer(0, tool="publish_listing", target_ids=[conv_id], started=0.0, response_obj=deferred_resp)
+    tracker.finalize_deferred()
+    deferred_records = [json.loads(r.getMessage()) for r in caplog.records if r.name == mcp_audit.AUDIT_LOGGER_NAME]
+    assert len(deferred_records) == 1
+    assert deferred_records[0]["tool"] == "publish_listing"
+    assert deferred_records[0]["outcome"] == "tool_error"
+
+
+@pytest.mark.hosted_logging
+def test_hosted_logging_installs_mcp_audit_info_handler():
+    """hosted_logging.install() configures an INFO handler on anteroom.mcp.audit preserving structured fields."""
+    import io
+    import logging
+    from anteroom.services import hosted_logging, mcp_audit
+
+    hosted_logging.install()
+    audit_logger = logging.getLogger(mcp_audit.AUDIT_LOGGER_NAME)
+    audit_handlers = [h for h in audit_logger.handlers if isinstance(h.formatter, hosted_logging._McpAuditFormatter)]
+    assert audit_handlers, "hosted_logging.install() must attach an INFO handler for anteroom.mcp.audit"
+    buf = io.StringIO()
+    orig_stream = audit_handlers[0].stream
+    audit_handlers[0].stream = buf
+    try:
+        mcp_audit.log_tool_call(
+            mcp_audit.build_context(
+                hosted=True,
+                seller_id="11111111-2222-3333-4444-555555555555",
+                token_id="tok1",
+                caller_label="mcp:Bot",
+            ),
+            tool="get_listing",
+            target_ids=["conv-1"],
+            permission="allowed",
+            outcome="ok",
+            duration_ms=12,
+        )
+    finally:
+        audit_handlers[0].stream = orig_stream
+    emitted = buf.getvalue()
+    assert '"seller_id":"11111111-2222-3333-4444-555555555555"' in emitted
+    assert '"tool":"get_listing"' in emitted
+
