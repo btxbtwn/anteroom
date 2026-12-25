@@ -654,7 +654,7 @@ jobs:
           pid_types=$!
           .venv/bin/lint-imports >"$RUNNER_TEMP/code-health-logs/lint-imports.log" 2>&1 &
           pid_layers=$!
-          .venv/bin/python scripts/check-dead-code.py >"$RUNNER_TEMP/code-health-logs/dead-code.log" 2>&1 &
+          (.venv/bin/python scripts/test_dead_code_scan.py && .venv/bin/python scripts/check-dead-code.py) >"$RUNNER_TEMP/code-health-logs/dead-code.log" 2>&1 &
           pid_dead=$!
           .venv/bin/python scripts/check-design.py >"$RUNNER_TEMP/code-health-logs/design.log" 2>&1 &
           pid_design=$!

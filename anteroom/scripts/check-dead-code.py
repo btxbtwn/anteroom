@@ -45,35 +45,31 @@ def _collect_files() -> list[str]:
     files: list[str] = []
     for rel_dir in SCAN_PATHS:
         base = ROOT / rel_dir
-        if not base.exists():
-            continue
+        if not base.is_dir():
+            raise SystemExit(f"Missing scan directory: {base}")
         for path in sorted(base.rglob("*.py")):
             rel = path.relative_to(ROOT).as_posix()
             if rel.startswith(EXCLUDED_PREFIX):
                 continue
             files.append(rel)
-    if ALLOWLIST.exists():
-        files.append(ALLOWLIST.relative_to(ROOT).as_posix())
+    files.append(ALLOWLIST.relative_to(ROOT).as_posix())
     return files
 
 
-def _scan_chunk(rel_paths: list[str]) -> tuple[list[tuple[str, int, str, str]], set[str], bool]:
-    """Run vulture on a shard of files and return (defined_items, used_names, had_error)."""
+def _scan_chunk(rel_paths: list[str]) -> tuple[list[tuple[str, str]], set[str]]:
+    """Locally used declarations cannot become unused when other shards are added."""
     os.chdir(ROOT)
-    v = Vulture(ignore_decorators=IGNORE_DECORATORS)
-    v.scavenge(rel_paths)
-    defined: list[tuple[str, int, str, str]] = []
-    for bucket in (v.defined_classes, v.defined_funcs, v.defined_methods, v.defined_props):
-        for item in bucket:
-            if item.confidence < MIN_CONFIDENCE:
-                continue
-            rel = Path(item.filename).as_posix()
-            if not rel.startswith("server/anteroom/"):
-                continue
-            defined.append((rel, item.first_lineno, item.name, item.get_report()))
-    # vulture sets found_dead_code_or_error=True on syntax/IO errors too; we only care
-    # about actual parse/read errors, which vulture prints to stderr.
-    return defined, set(v.used_names), False
+    scanner = Vulture(ignore_decorators=IGNORE_DECORATORS)
+    scanner.scavenge(rel_paths)
+    if scanner.exit_code:
+        raise SystemExit(scanner.exit_code)
+    candidates = [
+        (item.name, item.get_report())
+        for bucket in (scanner.unused_classes, scanner.unused_funcs, scanner.unused_methods, scanner.unused_props)
+        for item in bucket
+        if item.confidence >= MIN_CONFIDENCE and item.filename.is_relative_to(ROOT / "server/anteroom")
+    ]
+    return candidates, set(scanner.used_names)
 
 
 def _shard_by_size(rel_paths: list[str], workers: int) -> list[list[str]]:
@@ -95,31 +91,18 @@ def vulture() -> list[str]:
     workers = min(os.cpu_count() or 1, MAX_WORKERS, len(files))
     chunks = _shard_by_size(files, workers)
 
-    all_defined: list[tuple[str, int, str, str]] = []
-    all_used: set[str] = set()
+    candidates: list[tuple[str, str]] = []
+    used: set[str] = set()
+    with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
+        for local_candidates, local_used in pool.map(_scan_chunk, chunks):
+            candidates.extend(local_candidates)
+            used.update(local_used)
 
-    if len(chunks) <= 1:
-        defined, used, _ = _scan_chunk(chunks[0])
-        all_defined.extend(defined)
-        all_used.update(used)
-    else:
-        with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
-            for defined, used, _ in pool.map(_scan_chunk, chunks):
-                all_defined.extend(defined)
-                all_used.update(used)
+    def location(report: str) -> tuple[str, int]:
+        path, line, _ = report.split(":", 2)
+        return path.lower(), int(line)
 
-    seen: set[tuple[str, int, str]] = set()
-    unused: list[tuple[str, int, str]] = []
-    for rel, lineno, name, report in all_defined:
-        if name in all_used:
-            continue
-        key = (rel, lineno, report)
-        if key in seen:
-            continue
-        seen.add(key)
-        unused.append((rel.lower(), lineno, report))
-    unused.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
-    return [report for _, _, report in unused]
+    return sorted((report for name, report in candidates if name not in used), key=location)
 
 
 def findings(lines: list[str]) -> list[str]:
