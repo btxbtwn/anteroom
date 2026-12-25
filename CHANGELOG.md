@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1677 — 2026-12-25
+
+- Sped up the Auto-Relist preview by batch-loading candidate readiness data instead of querying each listing separately.
+
 ## 0.1.1676 — 2026-12-25
 
 - Bulk copy preview (`batch_preview`) now batch-preloads conversations, active tasks/jobs, marketplace states, revision IDs, and photos in 6 constant queries without loading full `listing_json` blobs.
