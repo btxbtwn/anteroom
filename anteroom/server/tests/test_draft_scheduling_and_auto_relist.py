@@ -3259,6 +3259,169 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertNotEqual(listing.scheduled_status, "scheduled")
         self.assertIsNone(listing.scheduled_publish_at)
 
+    def test_preview_status_sql_count_is_constant_for_5_vs_20_within_cap_candidates(self):
+        from sqlalchemy import event
+
+        from anteroom.models.catalog import CategoryFieldSchema, CategoryTreeNode
+        from anteroom.services import category_fields
+
+        def _seed_and_count(market: str, count: int) -> tuple[int, int, int]:
+            # Reset relevant tables between runs on the same engine.
+            self.db.query(MarketplaceListing).delete()
+            self.db.query(MarketplaceRelistRule).delete()
+            self.db.query(CategoryFieldSchema).delete()
+            self.db.query(CategoryTreeNode).delete()
+            self.db.commit()
+
+            auto_relist.save_rule(self.db, market, {
+                "enabled": True,
+                "min_age_days": 1 if market == "ebay" else 30,
+                "daily_cap": 50,
+                "price_adjust_mode": "percent",
+                "price_adjust_value": 10,
+                "price_floor": 10.0,
+                **({"ebay_recreate_before_gtc_minutes": 120} if market == "ebay" else {}),
+            }, confirm=True)
+
+            listed_at = (
+                _now() - timedelta(days=29, hours=23)
+                if market == "ebay"
+                else _now() - timedelta(days=45)
+            )
+            for i in range(count):
+                cat_id = f"{11554 + i}" if market == "ebay" else f"pm-cat-{i}"
+                cat_path = f"Clothing > Cat {i}" if market == "ebay" else f"Women > Cat {i}"
+                self.db.add(CategoryTreeNode(
+                    marketplace=market, category_id=cat_id, parent_id="",
+                    label=f"Cat {i}", path=cat_path, is_leaf=True, has_children=False,
+                ))
+                self.db.add(CategoryFieldSchema(
+                    marketplace=market, category_id=cat_id, fields=[], fetched_at=datetime.now(UTC),
+                ))
+                if market == "ebay":
+                    self.db.add(CategoryFieldSchema(
+                        marketplace="ebay_aspects_v3", category_id=cat_id, fields=[], fetched_at=datetime.now(UTC),
+                    ))
+                conv, _listing, _rev = self._create_draft(
+                    f"Batch Preview {market} {i}",
+                    price=50.0,
+                    category_path=f"Clothing, Shoes & Accessories > Women > Cat {i}",
+                    direct_category_ids={"ebay": cat_id} if market == "ebay" else {},
+                    marketplace_categories={market: cat_path},
+                    marketplace_category_ids={market: cat_id},
+                )
+                lid = f"5f000000000000000000{i:04d}" if market == "poshmark" else f"123456{i:06d}"
+                url = (
+                    f"https://poshmark.com/listing/{lid}"
+                    if market == "poshmark"
+                    else f"https://www.ebay.com/itm/{lid}"
+                )
+                self.db.add(MarketplaceListing(
+                    id=new_id(), conversation_id=conv.id, marketplace=market, state="published",
+                    listing_id=lid, listing_url=url, listed_at=listed_at, listed_price=50.0,
+                ))
+            self.db.commit()
+            category_fields.clear_memory_cache()
+            self.db.expire_all()
+
+            stmts: list[str] = []
+
+            def _on_exec(_conn, _cursor, statement, _parameters, _context, _executemany):
+                stmts.append(statement.strip())
+
+            engine = self.db.get_bind()
+            event.listen(engine, "before_cursor_execute", _on_exec)
+            try:
+                result = auto_relist.preview_status(self.db, marketplace=market, limit=25)
+            finally:
+                event.remove(engine, "before_cursor_execute", _on_exec)
+
+            savepoints = sum(1 for s in stmts if s.upper().startswith(("SAVEPOINT", "RELEASE SAVEPOINT")))
+            return len(stmts), savepoints, len(result["rules"][0]["candidates"])
+
+        for market in ("poshmark", "ebay"):
+            with self.subTest(market=market):
+                sql_5, sp_5, cand_5 = _seed_and_count(market, 5)
+                sql_20, sp_20, cand_20 = _seed_and_count(market, 20)
+                self.assertEqual(cand_5, 5)
+                self.assertEqual(cand_20, 20)
+                self.assertLessEqual(sql_20, sql_5)
+                self.assertEqual(sp_20, sp_5)
+                self.assertLessEqual(sp_20, 4)
+
+    def test_prepare_many_matches_single_item_prepare_and_gaps_parity(self):
+        from anteroom.models.catalog import CategoryFieldSchema, CategoryTreeNode
+        from anteroom.services import category_fields, direct_preflight
+
+        self.db.add_all([
+            CategoryTreeNode(
+                marketplace="ebay", category_id="11554", parent_id="",
+                label="Jeans", path="Clothing > Jeans", is_leaf=True, has_children=False,
+            ),
+            CategoryTreeNode(
+                marketplace="ebay", category_id="11450", parent_id="",
+                label="Clothing", path="Clothing", is_leaf=False, has_children=True,
+            ),
+            CategoryFieldSchema(
+                marketplace="ebay_aspects_v3",
+                category_id="11554",
+                fields=[{
+                    "id": "Department",
+                    "name": "Department",
+                    "required": True,
+                    "usage": "REQUIRED",
+                    "mode": "free_text",
+                    "multi": False,
+                    "max_values": 1,
+                    "max_length": 65,
+                    "values": [],
+                }],
+                fetched_at=datetime.now(UTC),
+            ),
+        ])
+        self.db.commit()
+
+        conv_pm, _l1, rev_pm = self._create_draft(
+            "Poshmark Parity",
+            price=40.0,
+            poshmark_specifics={"availability": "for_sale", "price": 42},
+        )
+        conv_eb_leaf, _l2, rev_eb_leaf = self._create_draft(
+            "eBay Leaf Parity",
+            price=55.0,
+            direct_category_ids={"ebay": "11554"},
+            ebay_specifics={"brand": "Patagonia"},
+        )
+        conv_eb_parent, _l3, rev_eb_parent = self._create_draft(
+            "eBay NonLeaf Parity",
+            price=60.0,
+            direct_category_ids={"ebay": "11450"},
+        )
+        category_fields.clear_memory_cache()
+
+        for market, pairs in (
+            ("poshmark", [(conv_pm, dict(rev_pm.listing_json))]),
+            ("ebay", [(conv_eb_leaf, dict(rev_eb_leaf.listing_json)), (conv_eb_parent, dict(rev_eb_parent.listing_json))]),
+        ):
+            with self.subTest(market=market):
+                batched_snapshots, batched_ctx = direct_preflight.prepare_many(self.db, pairs, market)
+                for conv, payload in pairs:
+                    single = direct_preflight.prepare(self.db, conv, payload, market)
+                    single_gaps = direct_preflight.gaps(single, market, direct_preflight.Context(db=self.db))
+                    batched = batched_snapshots[conv.id]
+                    batched_gaps = direct_preflight.gaps(batched, market, batched_ctx)
+                    self.assertEqual(batched, single)
+                    self.assertEqual(batched_gaps, single_gaps)
+
+    def test_preflight_context_schema_rows_reuses_session_db(self):
+        from anteroom.services import direct_preflight
+
+        ctx = direct_preflight.Context(db=self.db)
+        with patch("anteroom.services.category_fields.load_rows", return_value=[]) as mocked_load:
+            rows = ctx.schema_rows("ebay_aspects_v3", "11554")
+        self.assertEqual(rows, [])
+        mocked_load.assert_called_once_with("ebay_aspects_v3", "11554", db=self.db)
+
 
 if __name__ == "__main__":
     unittest.main()
