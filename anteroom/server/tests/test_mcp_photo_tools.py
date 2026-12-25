@@ -884,11 +884,14 @@ def test_crop_listing_photos_records_http_storage_error_per_photo_without_losing
     first_id, second_id = added["added_photo_ids"]
 
     real_write = photo_edits.write_edit
-    calls = {"n": 0}
+    second_source = next(
+        p.original_filename or p.stored_filename
+        for p in _listing_photos(conv_id)
+        if p.id == second_id
+    )
 
     def fail_second(source, mime, edits):
-        calls["n"] += 1
-        if calls["n"] == 2:
+        if source == second_source:
             raise HTTPException(502, "Storage temporarily unavailable")
         return real_write(source, mime, edits)
 
