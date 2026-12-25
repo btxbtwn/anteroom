@@ -504,13 +504,11 @@ def test_sign_in_polling_is_slow_and_backs_off(monkeypatch):
     assert accounts._next_poll_delay(0) == 5
 
 
-def test_autodelist_classify_sales_batches_queries_in_constant_count(monkeypatch):
+def test_autodelist_classify_sales_batches_queries_in_constant_count(monkeypatch, migrated_engine):
     """autodelist_for_sales._classify_sales runs O(1) SQL queries for 5 vs 25 paid sales."""
-    from sqlalchemy import create_engine, event
+    from sqlalchemy import event
     from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
 
-    from anteroom.database import Base
     from anteroom.models.conversation import Conversation
     from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
@@ -520,26 +518,25 @@ def test_autodelist_classify_sales_batches_queries_in_constant_count(monkeypatch
     monkeypatch.setattr(user_settings, "auto_adjust_quantity_enabled", lambda: False)
     monkeypatch.setattr(mac_workspace, "account_shown", lambda: False)
 
+    Session = sessionmaker(bind=migrated_engine)
+
     def count_queries(n: int) -> tuple[int, dict[str, str]]:
-        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
-        Session = sessionmaker(bind=engine)
         sale_ids: list[str] = []
         with Session() as db:
             for i in range(n):
-                conv = Conversation(title=f"Item {i}", status="listed")
+                conv = Conversation(title=f"Item {n}-{i}", status="listed")
                 db.add(conv)
                 db.flush()
                 rev_id = listing_persistence.save_revision(
-                    db, conv.id, {"title": f"Item {i}", "quantity": 3}, "user", commit=False
+                    db, conv.id, {"title": f"Item {n}-{i}", "quantity": 3}, "user", commit=False
                 ).id
                 MarketplaceListingRepo(db).save(
                     conv.id, "ebay",
-                    {"state": "published", "listing_id": f"ebay-{i}",
-                     "listing_url": f"https://www.ebay.com/itm/ebay-{i}", "revision_id": rev_id},
+                    {"state": "published", "listing_id": f"ebay-{n}-{i}",
+                     "listing_url": f"https://www.ebay.com/itm/ebay-{n}-{i}", "revision_id": rev_id},
                 )
                 sale = MarketplaceSale(
-                    marketplace="ebay", listing_id=f"ebay-{i}", order_id=f"ord-{i}", line_id=f"line-{i}",
+                    marketplace="ebay", listing_id=f"ebay-{n}-{i}", order_id=f"ord-{n}-{i}", line_id=f"line-{n}-{i}",
                     quantity=1, order_status="paid", conversation_id=conv.id,
                 )
                 db.add(sale)
@@ -548,8 +545,15 @@ def test_autodelist_classify_sales_batches_queries_in_constant_count(monkeypatch
             db.commit()
 
         queries: list[str] = []
-        event.listen(engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
-        notes = asyncio.run(accounts.autodelist_for_sales(sale_ids, session_factory=Session))
+
+        def record(*args):
+            queries.append(args[2])
+
+        event.listen(migrated_engine, "before_cursor_execute", record)
+        try:
+            notes = asyncio.run(accounts.autodelist_for_sales(sale_ids, session_factory=Session))
+        finally:
+            event.remove(migrated_engine, "before_cursor_execute", record)
         return len(queries), notes
 
     q5, notes5 = count_queries(5)
@@ -558,16 +562,15 @@ def test_autodelist_classify_sales_batches_queries_in_constant_count(monkeypatch
     assert q25 == q5, f"expected O(1) SQL queries (5 sales={q5}, 25 sales={q25})"
 
 
-def test_autodelist_classify_sales_preserves_duplicates_none_listing_id_and_skips_ineligible(monkeypatch):
+def test_autodelist_classify_sales_preserves_duplicates_none_listing_id_and_skips_ineligible(
+    monkeypatch, migrated_engine
+):
     """Batching stocks_after_sales preserves duplicate-key row handling, listing_id=None, and ineligible skips."""
     from datetime import timedelta
     from unittest.mock import AsyncMock
 
-    from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
 
-    from anteroom.database import Base
     from anteroom.models.conversation import Conversation, utcnow
     from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
@@ -580,9 +583,7 @@ def test_autodelist_classify_sales_preserves_duplicates_none_listing_id_and_skip
         user_settings,
     )
 
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
+    Session = sessionmaker(bind=migrated_engine)
 
     with Session() as db:
         # 1) Remaining stock with two paid sale rows sharing the exact same (conv_id, marketplace, listing_id) key.

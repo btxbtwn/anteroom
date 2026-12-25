@@ -244,36 +244,33 @@ def test_stock_read_after_a_sale_keeps_database_steps_off_the_event_loop(etsy_im
     assert not any(on_loop), f"{sum(on_loop)} of {len(on_loop)} statements ran on the event loop thread"
 
 
-def test_unknown_stock_batches_queries_in_constant_count(monkeypatch):
+def test_unknown_stock_batches_queries_in_constant_count(monkeypatch, migrated_engine):
     """_unknown_stock runs O(1) SQL queries regardless of batch size and keeps sorted target order."""
-    from sqlalchemy import create_engine, event
+    from sqlalchemy import event
     from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
 
-    from anteroom.database import Base
     from anteroom.models.conversation import Conversation
     from anteroom.services import sale_inventory
 
+    Session = sessionmaker(bind=migrated_engine)
+
     def count_queries(n: int) -> tuple[int, list[tuple[str, str, str]]]:
-        engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
-        Session = sessionmaker(bind=engine)
         sale_ids: list[str] = []
         with Session() as db:
             for i in range(n):
-                conv = Conversation(title=f"Item {i}", status="listed")
+                conv = Conversation(title=f"Item {n}-{i}", status="listed")
                 db.add(conv)
                 db.flush()
                 rev_id = listing_persistence.save_revision(
-                    db, conv.id, {"title": f"Item {i}", "quantity": 3}, "user", commit=False
+                    db, conv.id, {"title": f"Item {n}-{i}", "quantity": 3}, "user", commit=False
                 ).id
                 MarketplaceListingRepo(db).save(
                     conv.id, "ebay",
-                    {"state": "published", "listing_id": f"ebay-{i:02d}",
-                     "listing_url": f"https://www.ebay.com/itm/ebay-{i:02d}", "revision_id": rev_id},
+                    {"state": "published", "listing_id": f"ebay-{n}-{i:02d}",
+                     "listing_url": f"https://www.ebay.com/itm/ebay-{n}-{i:02d}", "revision_id": rev_id},
                 )
                 sale = MarketplaceSale(
-                    marketplace="ebay", listing_id=f"ebay-{i:02d}", order_id=f"ord-{i}", line_id=f"line-{i}",
+                    marketplace="ebay", listing_id=f"ebay-{n}-{i:02d}", order_id=f"ord-{n}-{i}", line_id=f"line-{n}-{i}",
                     quantity=1, order_status="paid", conversation_id=conv.id,
                 )
                 db.add(sale)
@@ -282,8 +279,15 @@ def test_unknown_stock_batches_queries_in_constant_count(monkeypatch):
             db.commit()
 
         queries: list[str] = []
-        event.listen(engine, "before_cursor_execute", lambda *args: queries.append(args[2]))
-        result = marketplace_inventory._unknown_stock(Session, sale_ids)
+
+        def record(*args):
+            queries.append(args[2])
+
+        event.listen(migrated_engine, "before_cursor_execute", record)
+        try:
+            result = marketplace_inventory._unknown_stock(Session, sale_ids)
+        finally:
+            event.remove(migrated_engine, "before_cursor_execute", record)
         return len(queries), result
 
     q5, targets5 = count_queries(5)
@@ -293,9 +297,6 @@ def test_unknown_stock_batches_queries_in_constant_count(monkeypatch):
     assert q25 == q5, f"expected O(1) SQL queries (5 sales={q5}, 25 sales={q25})"
 
     # Short-circuit when no paid eBay/Etsy targets qualify (no stocks_after_sales call).
-    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
     with Session() as db:
         conv = Conversation(title="Skipped", status="listed")
         db.add(conv)
