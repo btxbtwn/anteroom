@@ -6,6 +6,18 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1665 — 2026-12-25
+
+- iPhone-only development checks now avoid unrelated server tests when only standalone tooling changes.
+
+## 0.1.1664 — 2026-12-25
+
+- Bulk delete preview now batch-preloads item, job, task, bundle, sale, and marketplace state in constant queries instead of 8 queries per item, cutting 300-item previews from ~2,400 SQL queries to ~8.
+
+## 0.1.1663 — 2026-12-25
+
+- Reduce local test and build memory usage by capping frontend test workers on lower-RAM machines and enabling incremental TypeScript builds.
+
 ## 0.1.1662 — 2026-12-25
 
 - Speed up eBay offer previews by batching database checks and preview saves across all selected listings.

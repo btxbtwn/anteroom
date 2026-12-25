@@ -1,1 +1,0 @@
-- Bulk delete preview now batch-preloads item, job, task, bundle, sale, and marketplace state in constant queries instead of 8 queries per item, cutting 300-item previews from ~2,400 SQL queries to ~8.
