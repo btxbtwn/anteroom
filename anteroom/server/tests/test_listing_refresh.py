@@ -553,21 +553,9 @@ def _count_discover_queries(migrated_engine, n: int, mode: str) -> int:
 
 
 @pytest.mark.parametrize("mode", ["review_needed", "ready_staged", "manual_diff"])
-def test_discover_staging_query_count_is_constant(tmp_path, migrated_engine, mode):
-    from sqlalchemy import create_engine
-
-    def run_for(n: int) -> int:
-        path = tmp_path / f"{mode}_{n}.db"
-        with migrated_engine.connect() as conn:
-            conn.exec_driver_sql(f"VACUUM INTO '{path}'")
-        engine = create_engine(f"sqlite:///{path}")
-        try:
-            return _count_discover_queries(engine, n, mode)
-        finally:
-            engine.dispose()
-
-    q5 = run_for(5)
-    q25 = run_for(25)
+def test_discover_staging_query_count_is_constant(engine_at_revision, mode):
+    q5 = _count_discover_queries(engine_at_revision("head"), 5, mode)
+    q25 = _count_discover_queries(engine_at_revision("head"), 25, mode)
     assert q25 == q5, f"{mode}: expected O(1) queries (5 items={q5}, 25 items={q25})"
 
 
