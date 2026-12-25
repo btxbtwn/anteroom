@@ -15,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PostgresTimingArtifacts(unittest.TestCase):
+    def test_cloud_runner_setup_only_runs_with_the_node_suite(self):
+        jobs = yaml.load((ROOT / '.github/workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
+        steps = jobs['studio-backend-postgres']['steps']
+        setup = next(step for step in steps if step.get('uses', '').startswith('actions/setup-node@'))
+        install = next(step for step in steps if step.get('name') == 'Install cloud runner dependencies')
+        check = next(step for step in steps if step.get('name') == 'Check cloud runners')
+        for step in (setup, install, check):
+            self.assertEqual(step.get('if'), 'matrix.group == 1')
+
     def test_workflow_uploads_only_successful_postgres_observations(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         postgres = workflow.split('  studio-backend-postgres:', 1)[1].split('  extension:', 1)[0]
@@ -48,7 +57,7 @@ class PostgresTimingArtifacts(unittest.TestCase):
         self.assertIn("if: success() && steps.postgres-tests.outcome == 'success'", postgres)
         self.assertIn('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', postgres)
         self.assertIn('retention-days: 7', postgres)
-        self.assertIn('--splits 8 --group ${{ matrix.group }}', postgres)
+        self.assertIn('--splits 4 --group ${{ matrix.group }}', postgres)
 
     def assert_hash_only_upload_paths(self, value, allowed):
         entries = [line.strip() for line in value.splitlines() if line.strip()]

@@ -690,7 +690,7 @@ jobs:
     uses: ./.github/workflows/dependency-audit.yml
 
   studio-backend:
-    name: Studio backend (${{ matrix.group }}/8)
+    name: Studio backend (${{ matrix.group }}/4)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
@@ -703,7 +703,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6, 7, 8]
+        group: [1, 2, 3, 4]
     defaults:
       run:
         working-directory: anteroom
@@ -751,16 +751,12 @@ jobs:
         run: python ../.github/scripts/test-verification-inventory.py
         env:
           PYTEST_PLUGINS: ""
-      - run: |
-          PYTEST_PLUGINS='' python -m pytest --collect-only -q -p pg_timing_seed >/dev/null
-          python -m pytest --rootdir=. -q -n auto --splits 8 --group ${{ matrix.group }} \
-            --durations-path "${{ runner.temp }}/sqlite-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json"
+      - run: python -m pytest -q -n auto --splits 4 --group ${{ matrix.group }}
         env:
           SEMBLE_MODEL_NAME: ${{ steps.semble-model.outputs.path }}
           HF_HUB_OFFLINE: "1"
           VERIFICATION_INVENTORY_PATH: ${{ runner.temp }}/inventory-sqlite-${{ matrix.group }}.json
           ANTEROOM_DATA_DIR: ${{ runner.temp }}/anteroom-data
-          PG_DURATIONS_PATH: ${{ runner.temp }}/sqlite-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json
 
       - name: Retain complete backend collection evidence
         if: success() && inputs.full_verification
@@ -773,7 +769,7 @@ jobs:
           retention-days: 30
 
   studio-backend-postgres:
-    name: Studio backend Postgres (${{ matrix.group }}/8)
+    name: Studio backend Postgres (${{ matrix.group }}/4)
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
@@ -786,7 +782,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6, 7, 8]
+        group: [1, 2, 3, 4]
     services:
       postgres:
         # Pinned by digest (the postgres:16 index on 2026-11-11); Dependabot
@@ -888,7 +884,7 @@ jobs:
           mkdir "${{ runner.temp }}/pg-observations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}"
           test ! -e "${{ runner.temp }}/pg-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json"
           PYTEST_PLUGINS='' python -m pytest --collect-only -q -p pg_timing_seed >/dev/null
-          python -m pytest --rootdir=. -q -n auto -p pg_inventory --splits 8 --group ${{ matrix.group }} \
+          python -m pytest --rootdir=. -q -n auto -p pg_inventory --splits 4 --group ${{ matrix.group }} \
           --store-durations --clean-durations \
           --durations-path "${{ runner.temp }}/pg-durations-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}.json"
         env:
@@ -1072,26 +1068,6 @@ jobs:
         with:
           name: pg-duration-observations-${{ github.run_id }}-4
           path: ${{ runner.temp }}/pg-inventories/4
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.changes.outputs.backend == 'true'
-        with:
-          name: pg-duration-observations-${{ github.run_id }}-5
-          path: ${{ runner.temp }}/pg-inventories/5
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.changes.outputs.backend == 'true'
-        with:
-          name: pg-duration-observations-${{ github.run_id }}-6
-          path: ${{ runner.temp }}/pg-inventories/6
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.changes.outputs.backend == 'true'
-        with:
-          name: pg-duration-observations-${{ github.run_id }}-7
-          path: ${{ runner.temp }}/pg-inventories/7
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.changes.outputs.backend == 'true'
-        with:
-          name: pg-duration-observations-${{ github.run_id }}-8
-          path: ${{ runner.temp }}/pg-inventories/8
       - name: Verify exact Postgres shard coverage and observations
         if: needs.changes.outputs.backend == 'true'
         run: >-
@@ -1099,4 +1075,4 @@ jobs:
           --directory "${{ runner.temp }}/pg-inventories"
           --commit "$(git rev-parse HEAD)" --lock anteroom/uv.lock
           --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}"
-          --dependency-result "${{ needs.studio-backend-postgres.result }}" --splits 8
+          --dependency-result "${{ needs.studio-backend-postgres.result }}" --splits 4

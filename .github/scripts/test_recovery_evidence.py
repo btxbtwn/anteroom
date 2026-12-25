@@ -63,13 +63,12 @@ class RecoveryEvidenceTests(unittest.TestCase):
         self.jobs = [{'id': i, 'run_id': 42, 'name': name,
                       'status': 'completed', 'conclusion': 'success'} for i, name in enumerate(
                           ['prepare', *['checks / '+n for n in sorted(verification.CHECKS)], 'evidence'], 1)]
-        shard_count = verification.BACKEND_SHARD_COUNTS[0]
-        ids = [verification.digest(verification.REGRESSION),
-               *[verification.digest(f'test-{i}') for i in range(2, shard_count + 1)]]
+        ids = [verification.digest(verification.REGRESSION), verification.digest('another-test'),
+               verification.digest('third-test'), verification.digest('fourth-test')]
         self.inventories = [{**{k: self.source[k] for k in ['target', 'tree', 'run_id', 'attempt']},
                              'database': db, 'group': group, 'expected': ids,
                              'selected': [ids[group-1]], 'passed': [ids[group-1]], 'skipped': []}
-                            for db in ['sqlite', 'postgres'] for group in range(1, shard_count + 1)]
+                            for db in ['sqlite', 'postgres'] for group in [1, 2, 3, 4]]
         reg_case_id = verification.digest('pw-chat-streaming')
         full_browser = [
             {'id': verification.digest('desktop-case'), 'project': 'desktop', 'file': verification.digest('chat'), 'expected': 'passed'},
@@ -146,7 +145,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
         result = self.check()
         self.assertFalse(result['deployment_authorized'])
         self.assertEqual(result['target'], self.pin.target)
-        self.assertEqual(result['backend_inventory']['postgres']['passed'], verification.BACKEND_SHARD_COUNTS[1])
+        self.assertEqual(result['backend_inventory']['postgres']['passed'], 4)
         self.assertTrue(result['browser_inventory']['regression']['passed'])
         self.assertEqual(result['live_reconciliation'], 'not performed')
         self.assertEqual(result['native_changes'], ['anteroom-ios/example.swift'])
