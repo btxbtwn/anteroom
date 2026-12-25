@@ -1,0 +1,1 @@
+- iPhone-only development checks now avoid unrelated server tests when only standalone tooling changes.
