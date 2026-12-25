@@ -425,3 +425,39 @@ def test_cloud_like_checks_pace_to_interval_while_scheduled_ticks_still_run(monk
     assert tick.await_count == 5
     assert like_checks[(USER_ID, 'poshmark')] == 1810.0
 
+
+def test_recovered_seller_skips_prepare_seller_session_on_repeat_ticks(monkeypatch):
+    import asyncio
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+    from anteroom.services import hosted_promotion_scheduler as scheduler, promotion_automations
+
+    sessions = 0
+
+    async def fake_worker_session(fn, *args, **kwargs):
+        nonlocal sessions
+        sessions += 1
+        fn(object(), *args, **kwargs)
+
+    monkeypatch.setattr(scheduler, 'for_seller', lambda owner: owner)
+    monkeypatch.setattr(scheduler, 'use', lambda _ctx: nullcontext())
+    monkeypatch.setattr(scheduler, 'in_worker_session', fake_worker_session)
+    monkeypatch.setattr(scheduler, 'fail_stalled_jobs', lambda _db: None)
+    monkeypatch.setattr(promotion_automations, 'recover', lambda _db: None)
+    monkeypatch.setattr(promotion_automations, 'check_new_likes', AsyncMock())
+    monkeypatch.setattr(promotion_automations, 'tick', AsyncMock())
+
+    chrome_recovered: set[str] = set()
+    asyncio.run(scheduler.check_seller(USER_ID, chrome_recovered))
+    assert sessions == 1 and USER_ID in chrome_recovered
+    asyncio.run(scheduler.check_seller(USER_ID, chrome_recovered))
+    assert sessions == 1
+
+    sessions = 0
+    cloud_recovered: set[str] = set()
+    asyncio.run(scheduler.check_cloud_seller(USER_ID, ('poshmark',), cloud_recovered))
+    assert sessions == 1 and USER_ID in cloud_recovered
+    asyncio.run(scheduler.check_cloud_seller(USER_ID, ('poshmark',), cloud_recovered))
+    assert sessions == 1
+
+

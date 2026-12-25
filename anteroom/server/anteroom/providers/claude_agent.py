@@ -42,7 +42,7 @@ def listing_scratch_dir() -> Path:
     return ensure_scratch_dir("claude-listing-workspace")
 
 
-def _image_block(url: str) -> dict | None:
+def image_block(url: str) -> dict | None:
     if url.startswith("data:"):
         header, _, data = url.partition(",")
         if not data or ";base64" not in header:
@@ -79,7 +79,7 @@ def to_claude_turn(messages: list[dict]) -> list[dict]:
                 elif part.get("type") == "image_url":
                     image_url = part.get("image_url")
                     url = image_url.get("url") if isinstance(image_url, dict) else image_url
-                    block = _image_block(str(url or ""))
+                    block = image_block(str(url or ""))
                     if block is not None:
                         images.append(block)
         text = "\n".join(piece for piece in texts if piece)

@@ -13,6 +13,7 @@ Seller-enabled automations (``promotion_automations``) review and send through
 the same functions. Nothing here lists, publishes or delists.
 """
 from __future__ import annotations
+from collections.abc import Iterable, Mapping
 from typing import cast as type_cast
 from sqlalchemy.engine import CursorResult
 
@@ -247,20 +248,17 @@ def live_entry(entry: dict, marketplace: str) -> tuple[str | None, str | None]:
     return str(entry["listing_id"]), None
 
 
-def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new_like_at: datetime | None = None) -> str | None:
-    """Why this action may not be sent on this listing now, if anything stops it."""
-    now = _now()
-    eligible = ListingPromotion.state.in_(("sending", "unknown", "done"))
-    if (marketplace, action) == ("mercari", "offer"):
-        # Do not load the listing's lifetime of skipped previews. Recognized
-        # hints last at most 72 hours plus the rounding allowance.
-        eligible = or_(eligible, and_(ListingPromotion.state == "skipped",
-                                      ListingPromotion.finished_at > now - timedelta(hours=73),
-                                      ListingPromotion.finished_at <= now))
-    rows = db.query(ListingPromotion).filter(
-        ListingPromotion.marketplace == marketplace, ListingPromotion.listing_id == listing_id,
-        ListingPromotion.action == action, eligible,
-    ).all()
+_BLOCKING_QUERY_CHUNK_SIZE = 400
+
+
+def _blocking_reason(
+    rows: list[ListingPromotion],
+    marketplace: str,
+    action: str,
+    now: datetime,
+    *,
+    new_like_at: datetime | None = None,
+) -> str | None:
     if any(row.state in ("sending", "unknown") for row in rows):
         return f"An earlier {action} on this listing is unconfirmed. Check it first."
     if marketplace == "mercari" and action == "offer":
@@ -273,10 +271,56 @@ def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new
                     and isinstance(row.finished_at, datetime) and row.finished_at.tzinfo is None
                     and timedelta(0) <= now - row.finished_at < wait):
                 return MERCARI_COOLDOWN_NOTE
-    if action in ("offer", "bundle_offer") and any(row.sent_at and row.sent_at > _now() - OFFER_COOLDOWN
-                                 and (new_like_at is None or row.sent_at >= new_like_at) for row in rows):
+    if action in ("offer", "bundle_offer") and any(
+        row.sent_at and row.sent_at > now - OFFER_COOLDOWN
+        and (new_like_at is None or row.sent_at >= new_like_at)
+        for row in rows
+    ):
         return "An offer was sent on this listing in the last 24 hours."
     return None
+
+
+def blocking_many(
+    db: Session,
+    marketplace: str,
+    listing_ids: Iterable[str],
+    action: str,
+    *,
+    new_like_ats: Mapping[str, datetime | None] | None = None,
+) -> dict[str, str]:
+    """Map each blocked listing_id to why this action may not be sent now."""
+    unique_ids = list(dict.fromkeys(listing_ids))
+    if not unique_ids:
+        return {}
+    now = _now()
+    eligible = ListingPromotion.state.in_(("sending", "unknown", "done"))
+    if (marketplace, action) == ("mercari", "offer"):
+        # Do not load the listing's lifetime of skipped previews. Recognized
+        # hints last at most 72 hours plus the rounding allowance.
+        eligible = or_(eligible, and_(ListingPromotion.state == "skipped",
+                                      ListingPromotion.finished_at > now - timedelta(hours=73),
+                                      ListingPromotion.finished_at <= now))
+    rows_by_listing: dict[str, list[ListingPromotion]] = {}
+    for start in range(0, len(unique_ids), _BLOCKING_QUERY_CHUNK_SIZE):
+        chunk = unique_ids[start:start + _BLOCKING_QUERY_CHUNK_SIZE]
+        for row in db.query(ListingPromotion).filter(
+            ListingPromotion.marketplace == marketplace,
+            ListingPromotion.listing_id.in_(chunk),
+            ListingPromotion.action == action,
+            eligible,
+        ).all():
+            rows_by_listing.setdefault(row.listing_id, []).append(row)
+    blocked: dict[str, str] = {}
+    for listing_id, rows in rows_by_listing.items():
+        new_like_at = new_like_ats.get(listing_id) if new_like_ats is not None else None
+        if reason := _blocking_reason(rows, marketplace, action, now, new_like_at=new_like_at):
+            blocked[listing_id] = reason
+    return blocked
+
+
+def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new_like_at: datetime | None = None) -> str | None:
+    """Why this action may not be sent on this listing now, if anything stops it."""
+    return blocking_many(db, marketplace, [listing_id], action, new_like_ats={listing_id: new_like_at}).get(listing_id)
 
 
 def likes_at_last_offer(db: Session, marketplace: str, listing_id: str) -> int | None:

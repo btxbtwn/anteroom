@@ -739,6 +739,7 @@ def sync_relist_schedules(
     listed_index: ListedIndex | None = None,
     still_pending: set[tuple[str, str]] | None = None,
     reflow_all: bool = False,
+    eligible_out: dict[str, dict[str, Any]] | None = None,
 ) -> int:
     """Sync and reflow persisted cadence relist slots for enabled non-eBay Auto-Relist rules.
 
@@ -841,6 +842,8 @@ def sync_relist_schedules(
             and item["conversation_id"] not in skipped_convs
         ]
         eligible_by_conv = {item["conversation_id"]: item for item in eligible_list}
+        if eligible_out is not None:
+            eligible_out.update(eligible_by_conv)
 
         surviving: list[MarketplaceRelistSchedule] = []
         for row in existing_scheduled:
@@ -1633,10 +1636,40 @@ def _preview_candidates(db: Session, rule: MarketplaceRelistRule, remaining: int
     details = []
     selected_items = (within_cap + blocked)[:limit]
     restarts = listing_refresh.staged_prices(db, {item["conversation_id"] for item, _ in selected_items if item.get("refresh_due")})
+    proposed_prices: dict[str, float | None] = {}
+    staged_data: dict[str, tuple[dict, dict]] = {}
+    batch_items: list[tuple[Any, dict]] = []
     for item, state in selected_items:
-        new_price = restarts.get((item["conversation_id"], market), compute_relist_price(item["price"], rule))
+        conv_id = item["conversation_id"]
+        new_price = restarts.get((conv_id, market), compute_relist_price(item["price"], rule))
+        proposed_prices[conv_id] = new_price
+        if state == "within_cap" and item["revision_id"] is not None:
+            original_data = item["listing_fields"]
+            data = original_data
+            current_val = price_for(original_data, market)
+            price_changes = new_price is not None and (
+                current_val is None or round(float(current_val), 2) != round(new_price, 2)
+            )
+            if price_changes and new_price is not None:
+                data = _snapshot_with_relist_price(data, market, new_price)
+            if market == "mercari" and mercari_smart_pricing_meets_price(data):
+                if data is original_data:
+                    data = copy.deepcopy(data)
+                _disable_mercari_smart_pricing_at_floor(data)
+            staged_data[conv_id] = (original_data, data)
+            batch_items.append((item["conversation"], data))
+
+    prepared_snapshots, preflight_context = (
+        direct_preflight.prepare_many(db, batch_items, market)
+        if batch_items
+        else ({}, direct_preflight.Context(db=db))
+    )
+
+    for item, state in selected_items:
+        conv_id = item["conversation_id"]
+        new_price = proposed_prices[conv_id]
         detail = {
-            "conversation_id": item["conversation_id"], "title": item["title"], "listing_id": item["listing_id"],
+            "conversation_id": conv_id, "title": item["title"], "listing_id": item["listing_id"],
             "revision_id": item["revision_id"], "listed_at": _iso(item["listed_at"]),
             "price": item["price"], "proposed_price": new_price, "status": state,
         }
@@ -1644,20 +1677,9 @@ def _preview_candidates(db: Session, rule: MarketplaceRelistRule, remaining: int
             if item["revision_id"] is None:
                 gaps = [direct_preflight.gap("listing", "Save the listing's fields before relisting.")]
             else:
-                original_data = item["listing_fields"]
-                data = original_data
-                current_val = price_for(original_data, market)
-                price_changes = new_price is not None and (
-                    current_val is None or round(float(current_val), 2) != round(new_price, 2)
-                )
-                if price_changes and new_price is not None:
-                    data = _snapshot_with_relist_price(data, market, new_price)
-                if market == "mercari" and mercari_smart_pricing_meets_price(data):
-                    if data is original_data:
-                        data = copy.deepcopy(data)
-                    _disable_mercari_smart_pricing_at_floor(data)
-                prepared = direct_preflight.prepare(db, item["conversation"], data, market)
-                gaps = direct_preflight.gaps(prepared, market, direct_preflight.Context(db=db))
+                original_data, data = staged_data[conv_id]
+                prepared = prepared_snapshots[conv_id]
+                gaps = direct_preflight.gaps(prepared, market, preflight_context)
                 if market == "mercari" and (note := _mercari_smart_pricing_disabled_note(original_data, data, future=True)):
                     gaps.append(direct_preflight.gap("mercari_specifics.smartPricing.enabled", note, blocking=False))
             detail.update(local_fields_ready=not direct_preflight.blocking(gaps), listing_gaps=gaps)
@@ -2106,6 +2128,7 @@ def _load_enabled_rules_and_candidates(
                 log.info("Auto-relist skips %s this pass: %s", rule.marketplace, refusal)
                 continue
         if scheduled and not dry_run and cadence.enabled and rule.marketplace in CADENCE_RELIST_MARKETPLACES:
+            eligible_by_conv: dict[str, dict[str, Any]] = {}
             sync_relist_schedules(
                 db,
                 marketplace=rule.marketplace,
@@ -2113,6 +2136,7 @@ def _load_enabled_rules_and_candidates(
                 commit=False,
                 listed_index=listed_index,
                 still_pending=still_pending,
+                eligible_out=eligible_by_conv,
             )
             due_schedules = (
                 db.query(MarketplaceRelistSchedule)
@@ -2138,16 +2162,19 @@ def _load_enabled_rules_and_candidates(
                     break
                 if (sched.conversation_id, rule.marketplace) in still_pending:
                     continue
-                matched = _eligible_candidates(
-                    db,
-                    rule,
-                    moment,
-                    conv_id=sched.conversation_id,
-                    respect_backoff=respect_backoff,
-                    listed_index=listed_index,
-                    cadence=cadence,
-                )
-                item = matched[0] if matched else None
+                if respect_backoff:
+                    item = eligible_by_conv.get(sched.conversation_id)
+                else:
+                    matched = _eligible_candidates(
+                        db,
+                        rule,
+                        moment,
+                        conv_id=sched.conversation_id,
+                        respect_backoff=False,
+                        listed_index=listed_index,
+                        cadence=cadence,
+                    )
+                    item = matched[0] if matched else None
                 if item is None or (sched.listing_id and item["listing_id"] != sched.listing_id):
                     continue
                 new_price = compute_relist_price(item["price"], rule)

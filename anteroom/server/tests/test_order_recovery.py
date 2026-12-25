@@ -412,3 +412,47 @@ def test_recovery_respects_ebays_30_day_modification_window(recovery):
     today = datetime.now(UTC).date()
     assert recover(recovery, start=(today - timedelta(days=30)).isoformat()).status_code == 422
     assert recovery.remote.order_calls == []
+
+
+def test_order_recovery_save_batches_listing_lookups_for_5_vs_25_new_lines(migrated_engine):
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+
+    from anteroom.services.order_recovery import OrderLine
+
+    Session = sessionmaker(bind=migrated_engine)
+    select_counts = {}
+    for n in (5, 25):
+        with Session() as db:
+            db.query(MarketplaceSale).delete()
+            db.commit()
+
+        lines = [
+            OrderLine(
+                f"ord-{n}-{i}",
+                f"line-{i}",
+                f"100000000{i:03d}",
+                1,
+                "paid",
+                datetime(2026, 11, 1),
+                datetime(2026, 11, 1),
+            )
+            for i in range(n)
+        ]
+        selects: list[str] = []
+
+        def listener(_conn, _cursor, statement, _parameters, _context, _executemany, sink=selects):
+            if statement.lstrip().upper().startswith("SELECT"):
+                sink.append(statement)
+
+        with Session() as db:
+            event.listen(migrated_engine, "before_cursor_execute", listener)
+            try:
+                counts = order_recovery._save(db, "ebay", lines, datetime(2026, 11, 2))
+            finally:
+                event.remove(migrated_engine, "before_cursor_execute", listener)
+        assert counts["recorded"] == n
+        select_counts[n] = len(selects)
+
+    assert select_counts[5] == select_counts[25]
+    assert select_counts[25] <= 6
