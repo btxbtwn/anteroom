@@ -224,8 +224,8 @@ test("stable gates depend on three-project execution and preserve all project di
   assert.match(hosted, /npm run e2e:hosted -- --project=phone/);
   const hostedApiPorts = [...hosted.matchAll(/ANTEROOM_PORT=(\d+)/g)].map((m) => m[1]);
   const hostedWebPorts = [...hosted.matchAll(/ANTEROOM_WEB_PORT=(\d+)/g)].map((m) => m[1]);
-  assert.equal(new Set(hostedApiPorts).size, 2);
-  assert.equal(new Set(hostedWebPorts).size, 2);
+  assert.equal(new Set(hostedApiPorts).size, 4);
+  assert.equal(new Set(hostedWebPorts).size, 4);
 });
 
 test("rejects missing, duplicated, foreign or relabeled cases", () => {
