@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 /// The Assistant tab (AssistantPage.tsx with its chats panel): questions about
@@ -11,7 +10,6 @@ struct BusinessAssistantView: View {
     @State private var model: BusinessAssistantModel
     @State private var path = NavigationPath()
     @State private var showingChats = false
-    @State private var picked: [PhotosPickerItem] = []
     @State private var following = true
 
     init(api: AnteroomAPI, attachmentsAvailable: Bool, managedAI: Bool = false) {
@@ -244,26 +242,7 @@ struct BusinessAssistantView: View {
     private var composer: some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 8) {
-            if !model.attachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(model.attachments) { attachment in
-                            ZStack(alignment: .topTrailing) {
-                                if let image = UIImage(data: attachment.preview) {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                        .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 6))
-                                }
-                                Button("Remove image", systemImage: "xmark.circle.fill") {
-                                    model.attachments.removeAll { $0.id == attachment.id }
-                                }
-                                .labelStyle(.iconOnly)
-                                .foregroundStyle(.white, .black.opacity(0.6))
-                                .frame(width: 32, height: 32)
-                            }
-                        }
-                    }
-                }
-            }
+            AssistantAttachmentStrip(attachments: $model.attachments)
             // The web's composer: the message on top, its tools along the bottom.
             VStack(alignment: .leading, spacing: 0) {
                 TextField("Ask about sales, inventory or listings…", text: $model.text, axis: .vertical)
@@ -275,12 +254,7 @@ struct BusinessAssistantView: View {
                     .accessibilityIdentifier("assistant-input")
                 HStack(spacing: 4) {
                     if attachmentsAvailable {
-                        PhotosPicker(selection: $picked, maxSelectionCount: max(1, 6 - model.attachments.count), matching: .images) {
-                            Image(systemName: "paperclip").foregroundStyle(WorkspaceStyle.mutedText)
-                        }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .disabled(model.attachments.count >= 6)
-                        .accessibilityLabel("Attach images, \(model.attachments.count) of 6")
+                        AssistantPhotoPicker(attachments: $model.attachments, error: $model.error)
                     }
                     Spacer()
                     if model.live != nil {
@@ -304,15 +278,7 @@ struct BusinessAssistantView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .workspaceComposerBar()
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            Task {
-                for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self) { await model.attach(data) }
-                }
-            }
-        }
+
     }
 }
 

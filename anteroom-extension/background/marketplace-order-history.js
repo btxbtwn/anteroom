@@ -235,8 +235,8 @@ async function poshmarkOrderHistory(settled, incremental = false, region) {
     const rows = body.data.sales_summary.filter(row => SALE_LISTING_ID.poshmark.test(String(row?.id ?? '')) && !seen.has(String(row.id)));
     rows.forEach(row => seen.add(String(row.id)));
     const ids = rows.map(row => String(row.id));
-    const pending = historyPending(ids, settled);
-    for (const row of rows.filter(row => pending.includes(String(row.id)))) {
+    for (const row of rows) {
+      if (settled.has(String(row.id))) continue;
       if (details >= HISTORY_MAX_DETAILS) { more = true; break; }
       await salePause(false);
       details += 1;

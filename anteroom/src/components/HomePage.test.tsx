@@ -265,7 +265,7 @@ describe("HomePage", () => {
       dismissBtn!.click();
     });
     await settle();
-    expect(api.home.dismissAttention).toHaveBeenCalledWith("still_listed:conv_1", "still_listed", expect.any(String));
+    expect(api.home.dismissAttention).toHaveBeenCalledWith("still_listed:conv_1", "still_listed");
     expect(container.textContent).not.toContain("Vintage Wool Coat sold on eBay — still live on Poshmark");
 
     const dismissedTab = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Snoozed");
@@ -285,7 +285,7 @@ describe("HomePage", () => {
       restoreBtn!.click();
     });
     await settle();
-    expect(api.home.restoreAttention).toHaveBeenCalledWith("unsent_edits:conv_2", expect.any(String));
+    expect(api.home.restoreAttention).toHaveBeenCalledWith("unsent_edits:conv_2");
   });
 
   it("shows a stale sales check alert with the live count and reconnect guidance", async () => {
@@ -341,17 +341,12 @@ describe("HomePage", () => {
       restoreDup!.click();
     });
     await settle();
-    expect(api.home.restoreAttention).toHaveBeenCalledWith("duplicate:conv_7:conv_8", expect.any(String));
+    expect(api.home.restoreAttention).toHaveBeenCalledWith("duplicate:conv_7:conv_8");
     expect(container.textContent).not.toContain("Possible duplicate: Band Tee");
   });
 
   it("moves an alert out of Active as soon as Dismiss is clicked", async () => {
-    let finishDismiss!: (result: { ok: boolean; dismissal: {
-      item_key: string;
-      dismissed_at: string;
-      expires_at: string;
-      reappears_in_days: number;
-    } }) => void;
+    let finishDismiss!: FinishDismiss;
     api.home.dismissAttention.mockReturnValueOnce(new Promise((resolve) => { finishDismiss = resolve; }));
     await renderHome();
 
@@ -379,22 +374,15 @@ describe("HomePage", () => {
   });
 
   it("lets Restore of a different alert run while a slow Dismiss is still saving", async () => {
-    let finishDismiss!: (result: { ok: boolean; dismissal: {
-      item_key: string;
-      dismissed_at: string;
-      expires_at: string;
-      reappears_in_days: number;
-    } }) => void;
+    let finishDismiss!: FinishDismiss;
     api.home.dismissAttention.mockReturnValueOnce(new Promise((resolve) => { finishDismiss = resolve; }));
     await renderHome();
 
-    const byLabel = (label: string) => [...container.querySelectorAll("button")]
-      .find((node) => node.textContent?.trim() === label)!;
-    await act(() => byLabel("Snooze 7 days").click());
+    await act(() => buttonByText("Snooze 7 days").click());
     await settle();
     expect(api.home.dismissAttention).toHaveBeenCalledOnce();
 
-    await act(() => byLabel("Snoozed").click());
+    await act(() => buttonByText("Snoozed").click());
     const restorePitcher = [...container.querySelectorAll("button")].find(
       (node) => node.getAttribute("aria-label") === "Restore Ceramic Pitcher has unsent edits",
     )!;
@@ -417,27 +405,20 @@ describe("HomePage", () => {
   });
 
   it("keeps Restore when a slower same-alert Dismiss finishes later", async () => {
-    let finishDismiss!: (result: { ok: boolean; dismissal: {
-      item_key: string;
-      dismissed_at: string;
-      expires_at: string;
-      reappears_in_days: number;
-    } }) => void;
+    let finishDismiss!: FinishDismiss;
     let finishRestore!: (result: { ok: boolean; restored: boolean; item_key: string }) => void;
     api.home.dismissAttention.mockReturnValueOnce(new Promise((resolve) => { finishDismiss = resolve; }));
     api.home.restoreAttention.mockReturnValueOnce(new Promise((resolve) => { finishRestore = resolve; }));
     await renderHome();
 
-    const byLabel = (label: string) => [...container.querySelectorAll("button")]
-      .find((node) => node.textContent?.trim() === label)!;
     const coat = "Vintage Wool Coat sold on eBay — still live on Poshmark";
 
-    await act(() => byLabel("Snooze 7 days").click());
+    await act(() => buttonByText("Snooze 7 days").click());
     await settle();
     expect(api.home.dismissAttention).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain(coat);
 
-    await act(() => byLabel("Snoozed").click());
+    await act(() => buttonByText("Snoozed").click());
     const restoreCoat = [...container.querySelectorAll("button")].find(
       (node) => node.getAttribute("aria-label") === `Restore ${coat}`,
     )!;
@@ -462,7 +443,7 @@ describe("HomePage", () => {
     expect(container.textContent).not.toContain(coat);
     expect(api.home.restoreAttention).toHaveBeenCalledOnce();
 
-    await act(() => byLabel("Active").click());
+    await act(() => buttonByText("Active").click());
     await act(() => finishRestore({
       ok: true,
       restored: true,
@@ -477,13 +458,10 @@ describe("HomePage", () => {
     api.home.updateGoal.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
     await renderHome();
 
-    const button = (label: string) => [...container.querySelectorAll("button")]
-      .find((node) => node.getAttribute("aria-label") === label || node.textContent?.trim() === label)!;
     const target = () => container.querySelector<HTMLInputElement>('[aria-label="Goal target"]');
     const setTarget = (value: string) => {
       const input = target()!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      setInput(input, value);
     };
 
     await act(() => button("Edit Monthly Profit").click());
@@ -515,15 +493,12 @@ describe("HomePage", () => {
     api.home.updateGoal.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
     await renderHome();
 
-    const button = (label: string) => [...container.querySelectorAll("button")]
-      .find((node) => node.getAttribute("aria-label") === label || node.textContent?.trim() === label)!;
     const coat = "Vintage Wool Coat sold on eBay — still live on Poshmark";
 
     await act(() => button("Edit Monthly Profit").click());
     await act(() => {
       const input = container.querySelector<HTMLInputElement>('[aria-label="Goal target"]')!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "2400");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      setInput(input, "2400");
     });
     await act(() => button("Save changes").click());
     await settle();
@@ -556,8 +531,6 @@ describe("HomePage", () => {
     });
     await settle();
 
-    const button = (label: string) => [...container.querySelectorAll("button")]
-      .find((node) => node.getAttribute("aria-label") === label || node.textContent?.trim() === label)!;
     const coat = "Vintage Wool Coat sold on eBay — still live on Poshmark";
 
     await act(() => button("Snooze 7 days").click());
@@ -572,8 +545,7 @@ describe("HomePage", () => {
     await act(() => button("Edit Monthly Profit").click());
     await act(() => {
       const input = container.querySelector<HTMLInputElement>('[aria-label="Goal target"]')!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "2500");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      setInput(input, "2500");
     });
     await act(() => button("Save changes").click());
     await settle();
@@ -1064,10 +1036,8 @@ describe("HomePage", () => {
     expect(api.home.upsertGoal).not.toHaveBeenCalled();
 
     // Entering a negative target and submitting also shows inline FormError.
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     await act(async () => {
-      setter.call(targetInput, "-5");
-      targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setInput(targetInput, "-5");
     });
     expect(targetInput.getAttribute("aria-invalid")).toBeNull();
     await act(async () => { saveBtn.click(); });
@@ -1093,3 +1063,21 @@ describe("HomePage", () => {
   });
 
 });
+
+type FinishDismiss = (result: { ok: boolean; dismissal: {
+  item_key: string;
+  dismissed_at: string;
+  expires_at: string;
+  reappears_in_days: number;
+} }) => void;
+
+const button = (label: string) => [...container.querySelectorAll("button")]
+  .find((node) => node.getAttribute("aria-label") === label || node.textContent?.trim() === label)!;
+
+function setInput(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+const buttonByText = (label: string) => [...container.querySelectorAll("button")]
+  .find((node) => node.textContent?.trim() === label)!;

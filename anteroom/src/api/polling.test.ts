@@ -3,7 +3,6 @@ import {
   activityPollMs,
   BUSY_POLL_MS,
   conversationJobsPollMs,
-  fillLogPollMs,
   hasOpenJob,
   IDLE_POLL_MS,
   INVENTORY_BUSY_POLL_MS,
@@ -84,8 +83,6 @@ describe("query poll rules", () => {
     expect(conversationJobsPollMs([{ status: "completed" }], true)).toBe(BUSY_POLL_MS);
     expect(conversationJobsPollMs([{ status: "completed" }], false)).toBe(IDLE_POLL_MS);
     expect(conversationJobsPollMs([{ status: "queued" }], false)).toBe(BUSY_POLL_MS);
-    expect(fillLogPollMs("completed")).toBe(IDLE_POLL_MS);
-    expect(fillLogPollMs("dispatched")).toBe(BUSY_POLL_MS);
     expect(activityPollMs(false)).toBe(IDLE_POLL_MS);
     expect(activityPollMs(true)).toBe(LIVE_POLL_MS);
   });

@@ -41,37 +41,22 @@ export function installConfirmationMessage(data: UpdateStatus) {
   const version = data.short_sha || (data.remote_sha ? data.remote_sha.slice(0, 7) : "");
   const headline = updateHeadline(data);
   const lines = data.commits || [];
-  if (data.packaged) {
-    const title = headline
-      ? `Install “${headline}” and restart Anteroom?`
-      : `Install update${version ? ` ${version}` : ""} and restart Anteroom?`;
-    const details = [
-      version ? `Build ${version}` : "",
-      headline ? "" : "A new Mac build is on GitHub.",
-      ...lines.filter((line) => line.trim() && line.trim() !== headline),
-    ].filter(Boolean);
-    return [
-      title,
-      "",
-      ...details,
-      "",
-      "The app will quit and reopen. Make sure you're ready before continuing.",
-    ].join("\n");
-  }
-  const n = data.behind || 0;
   const title = headline
     ? `Install “${headline}” and restart Anteroom?`
     : `Install update${version ? ` ${version}` : ""} and restart Anteroom?`;
-  const details = [
-    headline ? "" : `Update available on main (${n} commit${n === 1 ? "" : "s"}).`,
-    ...lines.filter((line) => line.trim() && line.trim() !== headline),
-  ].filter(Boolean);
+  const n = data.behind || 0;
+  const details = data.packaged
+    ? [version ? `Build ${version}` : "", headline ? "" : "A new Mac build is on GitHub."]
+    : [headline ? "" : `Update available on main (${n} commit${n === 1 ? "" : "s"}).`];
   return [
     title,
     "",
-    ...details,
+    ...details.filter(Boolean),
+    ...lines.filter((line) => line.trim() && line.trim() !== headline),
     "",
-    "Any running tasks will be interrupted. Make sure you're ready before continuing.",
+    data.packaged
+      ? "The app will quit and reopen. Make sure you're ready before continuing."
+      : "Any running tasks will be interrupted. Make sure you're ready before continuing.",
   ].join("\n");
 }
 

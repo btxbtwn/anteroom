@@ -442,6 +442,21 @@ function ListingFormulasSection() {
     saveMutation.mutate({ description: descriptionToSave, description_enabled: true });
   };
 
+  const descriptionEditor = (
+    <Label className="grid gap-1 text-xs font-normal text-muted-foreground">
+      Description
+      <Textarea
+        size="sm"
+        className="font-mono text-xs"
+        value={description}
+        onChange={(e) => setDescriptionDraft({ text: e.target.value, blockIds: null })}
+        spellCheck={false}
+        rows={6}
+        aria-label="Description formula"
+      />
+    </Label>
+  );
+
   return (
     <SettingsSection id="listing-formulas" title="Listing formulas">
       <SettingsRow
@@ -519,18 +534,7 @@ function ListingFormulasSection() {
             {blocks ? (
               <div className="grid min-w-0 gap-2">
                 {!usingBlocks ? (
-                  <Label className="grid gap-1 text-xs font-normal text-muted-foreground">
-                    Description
-                    <Textarea
-                      size="sm"
-                      className="font-mono text-xs"
-                      value={description}
-                      onChange={(e) => setDescriptionDraft({ text: e.target.value, blockIds: null })}
-                      spellCheck={false}
-                      rows={6}
-                      aria-label="Description formula"
-                    />
-                  </Label>
+                  descriptionEditor
                 ) : (
                   <div className="grid gap-0.5">
                     <span className="text-xs font-medium text-muted-foreground">Description</span>
@@ -552,18 +556,7 @@ function ListingFormulasSection() {
                 />
               </div>
             ) : (
-              <Label className="grid gap-1 text-xs font-normal text-muted-foreground">
-                Description
-                <Textarea
-                  size="sm"
-                  className="font-mono text-xs"
-                  value={description}
-                  onChange={(e) => setDescriptionDraft({ text: e.target.value, blockIds: null })}
-                  spellCheck={false}
-                  rows={6}
-                  aria-label="Description formula"
-                />
-              </Label>
+              descriptionEditor
             )}
             <div className="flex flex-wrap items-center gap-2">
               <Button

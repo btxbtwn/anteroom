@@ -541,7 +541,7 @@ const clothing = extra => ({ title: 'Boys graphic tee', description: 'Soft cotto
     specifics: { shipping: { payerId: 1, carrierId: 2508, location: '70115', deliveryMethod: 'mercari_shipping' } },
     aspects: {}, sizes: BOYS_SIZES, ships_from_zip: '70115', ...extra?.form } });
 
-function withMercariBrand(c, journal, answer) {
+function withMercariBrand(c, answer) {
   const asked = [];
   c.mercariCatalogData = async () => {
     asked.push('masterQuery');
@@ -557,9 +557,9 @@ const CLOTHING_DRAFT = { name: 'Boys graphic tee', description: 'Soft cotton tee
   photos: [{ id: 'i1' }, { id: 'i2' }] };
 
 test('a full Mercari clothing listing sends its category, size, brand, label inside shipping, payer and ZIP, and no box until the shoebox question is answered', async () => {
-  const { c, requests, journal, setDraft } = worker();
+  const { c, requests, setDraft } = worker();
   setDraft(CLOTHING_DRAFT);
-  const asked = withMercariBrand(c, journal, [200, [{ value: '9', label: 'Nike SB' }, { value: '5813', label: 'NIKE' }]]);
+  const asked = withMercariBrand(c, [200, [{ value: '9', label: 'Nike SB' }, { value: '5813', label: 'NIKE' }]]);
   const result = await c.runMercariNative(message({ listing: clothing({ package_dimensions_in: '13x10x3' }) }));
   assert.equal(result.ok, true);
   const common = requests.find(r => r.body.operationName === 'addDraftItemMutation').body.variables.input.common;
@@ -579,7 +579,7 @@ test('a Mercari draft that lost its label, payer, size or brand is refused, and 
     [{ itemSize: null }, /\(size\)/], [{ brand: null }, /\(brand\)/], [{ itemCategory: { id: 1881 } }, /\(category\)/]]) {
     const saved = worker();
     saved.setDraft({ ...CLOTHING_DRAFT, ...lost });
-    withMercariBrand(saved.c, saved.journal, [200, [{ value: '5813', label: 'Nike' }]]);
+    withMercariBrand(saved.c, [200, [{ value: '5813', label: 'Nike' }]]);
     const result = await saved.c.runMercariNative(message({ listing: clothing() }));
     assert.equal(result.ok, false);
     assert.match(result.error, named);
@@ -587,7 +587,7 @@ test('a Mercari draft that lost its label, payer, size or brand is refused, and 
       draftItemQuery: { draftItem: { ...CLOTHING_DRAFT, ...lost, draftItemStatus: 'DRAFT_ITEM_STATUS_READY', draftItemActionsRequired: [] } },
       listDraftItemMutation: { listDraftItem: 'm12345678901' },
     }[op]) });
-    withMercariBrand(listed.c, listed.journal, [200, [{ value: '5813', label: 'Nike' }]]);
+    withMercariBrand(listed.c, [200, [{ value: '5813', label: 'Nike' }]]);
     const refused = await listed.c.runMercariNative(publish({ listing: clothing() }));
     assert.equal(refused.ok, false);
     assert.equal(refused.safe_to_retry, true);
@@ -727,8 +727,8 @@ test('Mercari validates seller fields after receiving an attempt', async () => {
 });
 
 test('a Mercari brand catalog failure stops before any upload', async () => {
-  const { c, requests, journal } = worker();
-  withMercariBrand(c, journal, [503, {}]);
+  const { c, requests } = worker();
+  withMercariBrand(c, [503, {}]);
   const result = await c.runMercariNative(message({ listing: clothing() }));
   assert.equal(result.error_code, 'rejected');
   assert.ok(result.error);
@@ -740,12 +740,12 @@ test('Mercari lists with no brand when the seller clears it, and omits a name it
   const { c } = worker();
   const deadline = Date.now() + 30000;
   c.mercariCatalogData = async () => { throw new Error('should not read brands'); };
-  assert.equal(await c.mercariBrandId({ brand: 'BRIGGS', mercari_specifics: {}, seller_fields: ['mercari_specifics.brand'] }, deadline), null);
-  assert.equal(await c.mercariBrandId({ brand: 'BRIGGS', mercari_specifics: { brand: 'No Brand/Not sure' } }, deadline), null);
-  assert.equal(await c.mercariBrandId({ brand: 'BRIGGS', mercari_specifics: { noBrand: true, brand: 'Nike' } }, deadline), null);
+  assert.equal((await c.mercariBrandSelection({ brand: 'BRIGGS', mercari_specifics: {}, seller_fields: ['mercari_specifics.brand'] }, deadline)).id, null);
+  assert.equal((await c.mercariBrandSelection({ brand: 'BRIGGS', mercari_specifics: { brand: 'No Brand/Not sure' } }, deadline)).id, null);
+  assert.equal((await c.mercariBrandSelection({ brand: 'BRIGGS', mercari_specifics: { noBrand: true, brand: 'Nike' } }, deadline)).id, null);
   c.mercariCatalogData = async () => ({ itemBrands: [{ id: 30138, name: 'GB Girls' }, { id: 5813, name: 'Nike' }] });
-  assert.equal(await c.mercariBrandId({ brand: 'BRIGGS', mercari_specifics: { brand: 'GB girls' } }, deadline), 30138);
-  assert.equal(await c.mercariBrandId({ brand: 'BRIGGS' }, deadline), null);
+  assert.equal((await c.mercariBrandSelection({ brand: 'BRIGGS', mercari_specifics: { brand: 'GB girls' } }, deadline)).id, 30138);
+  assert.equal((await c.mercariBrandSelection({ brand: 'BRIGGS' }, deadline)).id, null);
   const { c: run, requests, setDraft } = worker();
   setDraft({ ...CLOTHING_DRAFT, brand: { id: 0 } });
   run.mercariCatalogData = async () => ({ itemBrands: [{ id: 9, name: 'Nike SB' }] });
@@ -781,10 +781,10 @@ test('editing a Mercari draft clears a stale brand when the listing has no brand
 });
 
 test('a Mercari draft input it no longer accepts is reported as a form change, safe to retry', async () => {
-  const { c, journal } = worker({ respond: op => (op === 'addDraftItemMutation'
+  const { c } = worker({ respond: op => (op === 'addDraftItemMutation'
     ? { errors: [{ message: 'Field "sizeId" is not defined by type "DraftItemCommonInput".', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] }
     : { uploadDraftItemImage: { images: [{ id: 'i1' }] } }) });
-  withMercariBrand(c, journal, [200, [{ value: '5813', label: 'Nike' }]]);
+  withMercariBrand(c, [200, [{ value: '5813', label: 'Nike' }]]);
   const result = await c.runMercariNative(message({ listing: clothing() }));
   assert.equal(result.error_code, 'schema_drift');
   assert.equal(result.safe_to_retry, true);
@@ -820,16 +820,18 @@ test('Mercari reads its own catalog over GraphQL without session export', async 
   const master = await c.mercariCatalogData(Date.now() + 30000);
   assert.equal(master.itemBrands[0].name, 'GB Girls');
   assert.match(requests[0].body.query, /itemSizeGroups/);
-  assert.equal(await c.mercariBrandId({ brand: 'GB girls', form: { overrides: { brand: '999' } } }, Date.now() + 30000), 30138);
+  assert.equal((await c.mercariBrandSelection({ brand: 'GB girls', form: { overrides: { brand: '999' } } }, Date.now() + 30000)).id, 30138);
   assert.ok(!JSON.stringify(journal).includes('private-session'));
   const prepared = c.mercariCatalogListing({ size: 'XL (18/20)', direct_category_ids: { mercari: '1911' },
     form: { sizes: [{ id: 999, name: 'XL (18/20)' }] } }, master);
   assert.equal(c.mercariSize(prepared, 1911).id, 168);
   assert.equal(prepared.form.sizes[0].name, 'XL (14-16)');
   assert.equal(c.mercariCatalogListing({ direct_category_ids: { mercari: '999999' } }, master).direct_category_ids.mercari, '999999');
-  // Mercari's picker offers a category with subcategories ("All Girls tops & t-shirts"), but not a top-level one.
-  c.mercariCatalogListing({ direct_category_ids: { mercari: '1877' } }, master);
-  c.mercariCatalogListing({ direct_category_ids: { mercari: '3' } }, master);
+  const category = mercari => JSON.parse(JSON.stringify(
+    c.mercariCatalogListing({ direct_category_ids: { mercari } }, master).form.overrides.categoryV2));
+  assert.deepEqual(category('1877'), { id: 1877, hasChildren: true, children: ['Girls (4+)'],
+    displayPath: ['Kids', 'Girls tops & t-shirts'] });
+  assert.deepEqual(category('3'), { id: 3, hasChildren: true, children: ['Girls tops & t-shirts'], displayPath: ['Kids'] });
 });
 
 test('native Mercari preparation replaces stale sizes and labels before uploading and verifies its result', async () => {
@@ -966,4 +968,14 @@ test('a safe Mercari read retries a temporary GraphQL error; writes never do', a
   });
   assert.equal(disabledCommon.isAutoPriceDrop, false);
   assert.equal('minPriceForAutoPriceDrop' in disabledCommon, false);
+});
+
+test('Mercari classifies read failures independently of retry permission', async () => {
+  const { c, requests } = worker({ respond: () => ({ errors: [{ message: 'Unable to contact API' }] }) });
+  for (const body of [{ operationName: 'offerToLikerable' }, { operationName: 'offerToLikerInit' }, { query: 'query { item }' }]) {
+    await assert.rejects(c.mercariRequest(body, { deadline: Date.now() + 30000 }), { code: 'network', rejected: true });
+  }
+  await assert.rejects(c.mercariRequest({ operationName: 'editListing' }, { deadline: Date.now() + 30000 }),
+    { code: 'uncertain', rejected: false });
+  assert.equal(requests.length, 4);
 });

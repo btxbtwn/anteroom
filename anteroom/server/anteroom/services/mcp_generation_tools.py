@@ -24,56 +24,50 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.repositories.queries import ConversationRepo
+from anteroom.services.mcp_schema import WRITE_ANNOTATIONS, prop, tool_def
 from anteroom.services.service_context import current
 
 _PLACEHOLDER = "_anteroom_generation"
+_QUERY_CHUNK_SIZE = 400
 # The hosted app's per-seller budget for new background work, set by the route:
 # each draft queued here takes from it, as each Generate in the app does.
 submission_limit: ContextVar[Callable[[], None] | None] = ContextVar("mcp_submission_limit", default=None)
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "generate_listings",
-        "title": "Generate drafts",
-        "description": (
+    tool_def(
+        "generate_listings",
+        "Generate drafts",
+        (
             "Start generating drafts from their photos and Item Details (set SKU, labels, and notes "
             "first). Optionally enable read_size_tag and/or read_measurements to fill blank fields "
             "before generating. Skips drafts without photos or already generating/live/sold. Poll "
             "get_listing's generation field for status. Stops at a saved draft; never publishes."
         ),
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "minItems": 1,
-                    "uniqueItems": True,
-                    "description": "The drafts to generate (listing / conversation IDs).",
-                },
-                "read_size_tag": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "First read each draft's size tag from its saved photos into blank Item Details Size.",
-                },
-                "read_measurements": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "First read each draft's yardstick measurements into blank Item Details measurements.",
-                },
-                "garment": {
-                    "type": "string",
-                    "enum": ["top", "pants", "skirt"],
-                    "description": "With read_measurements: which measurements to read. Default: the garment Item Details shows for each draft.",
-                },
-            },
-            "required": ["conversation_ids"],
-            "additionalProperties": False,
+        {
+            "conversation_ids": prop(
+                "array", "The drafts to generate (listing / conversation IDs).",
+                items=prop("string"), min_items=1, unique_items=True,
+            ),
+            "read_size_tag": prop(
+                "boolean", "First read each draft's size tag from its saved photos into blank Item Details Size.",
+                default=False,
+            ),
+            "read_measurements": prop(
+                "boolean", "First read each draft's yardstick measurements into blank Item Details measurements.",
+                default=False,
+            ),
+            "garment": prop(
+                "string",
+                "With read_measurements: which measurements to read. Default: the garment Item Details shows for each draft.",
+                enum=["top", "pants", "skirt"],
+            ),
         },
-    },
+        required=["conversation_ids"],
+        annotations=WRITE_ANNOTATIONS,
+    ),
 ]
 
 # Generation rewrites the draft, so it needs Listings write access.
@@ -129,21 +123,48 @@ def _reads(args: dict[str, Any]) -> dict[str, Any] | None:
     return {**wanted, "garment": garment}
 
 
-def _why_not(db: Session, conv_id: str) -> str | None:
+def _preload_readiness(
+    db: Session, ids: list[str],
+) -> tuple[dict[str, Conversation], set[str], dict[str, list[Photo]]]:
+    """Batch-load conversations, live-marketplace flags, and item photos (marketplace is None)."""
+    convs: dict[str, Conversation] = {}
+    live_ids: set[str] = set()
+    photos_by_conv: dict[str, list[Photo]] = {cid: [] for cid in ids}
+    for start in range(0, len(ids), _QUERY_CHUNK_SIZE):
+        chunk = ids[start:start + _QUERY_CHUNK_SIZE]
+        for conv in db.scalars(select(Conversation).where(Conversation.id.in_(chunk))):
+            convs[conv.id] = conv
+        live_ids.update(db.scalars(
+            select(MarketplaceListing.conversation_id)
+            .where(MarketplaceListing.conversation_id.in_(chunk), MarketplaceListing.state.in_(LIVE_STATES))
+            .distinct()
+        ))
+        for photo in db.scalars(
+            select(Photo)
+            .where(Photo.conversation_id.in_(chunk), Photo.marketplace.is_(None))
+            .order_by(Photo.display_order)
+        ):
+            photos_by_conv.setdefault(photo.conversation_id, []).append(photo)
+    return convs, live_ids, photos_by_conv
+
+
+def _why_not(
+    conv_id: str,
+    conv: Conversation | None,
+    *,
+    is_live: bool,
+    has_photos: bool,
+) -> str | None:
     """Why this item is not generated, or None when it is a draft with photos."""
-    repo = ConversationRepo(db)
-    conv = repo.get(conv_id)
     if conv is None:
         return "Listing not found."
     if conv.status == "in_progress" or _reading_on_the_mac(conv_id):
         return "Already generating."
     if conv.status != "draft":
         return f"Not a draft (it is {conv.status}): generating would rewrite a listing buyers see."
-    live = db.scalar(select(MarketplaceListing.id).where(
-        MarketplaceListing.conversation_id == conv_id, MarketplaceListing.state.in_(LIVE_STATES)).limit(1))
-    if live is not None:
+    if is_live:
         return "Live on a marketplace: generating would rewrite a listing buyers see."
-    if not repo.get_photos(conv_id):
+    if not has_photos:
         return "No photos to generate from. Add its photos first."
     return None
 
@@ -158,16 +179,25 @@ def _generate_listings(db: Session, args: dict[str, Any], **_kw: Any) -> dict[st
     skipped: list[dict[str, str]] = []
     ready: list[str] = []
     warnings: list[dict[str, str]] = []
-    from anteroom.services.photo_roles import roles_for_conversation, warning_for_roles
+    from anteroom.services.photo_roles import roles_for_conversations, warning_for_roles
 
+    convs, live_ids, photos_by_conv = _preload_readiness(db, ids)
     for conv_id in ids:
-        reason = _why_not(db, conv_id)
+        reason = _why_not(
+            conv_id,
+            convs.get(conv_id),
+            is_live=conv_id in live_ids,
+            has_photos=bool(photos_by_conv.get(conv_id)),
+        )
         if reason is not None:
             skipped.append({"conversation_id": conv_id, "reason": reason})
         else:
             ready.append(conv_id)
-            if message := warning_for_roles(roles_for_conversation(db, conv_id)):
-                warnings.append({"conversation_id": conv_id, "field": "photos", "message": message})
+
+    roles_by_conv = roles_for_conversations(db, ready, photos_by_conv=photos_by_conv)
+    for conv_id in ready:
+        if message := warning_for_roles(roles_by_conv.get(conv_id, ())):
+            warnings.append({"conversation_id": conv_id, "field": "photos", "message": message})
     db.rollback()
     if current() is None:
         # On the Mac generation runs in this process: start it once the session is closed.
@@ -330,14 +360,9 @@ def record_mac_reads(
 
 def pending_generations(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """(tool result, drafts to start) for each call that still has to start generating (the Mac)."""
-    found = []
-    for response in body if isinstance(body, list) else [body]:
-        result = response.get("result") if isinstance(response, dict) else None
-        if isinstance(result, dict):
-            for item in result.get("content", []):
-                if isinstance(item, dict) and _PLACEHOLDER in item:
-                    found.append((result, item[_PLACEHOLDER]))
-    return found
+    from anteroom.services.mcp_http import pending_results
+
+    return pending_results(body, _PLACEHOLDER)
 
 
 def finish(result: dict[str, Any], spec: dict[str, Any], started: list[str], skipped: list[dict[str, str]]) -> None:

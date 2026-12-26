@@ -8,7 +8,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from anteroom.database import Base
-from anteroom.models.conversation import Conversation
 from anteroom.models.fill_log import FillLogEntry  # noqa: F401
 from anteroom.models.job import Job  # noqa: F401
 from anteroom.models.registry import FieldRegistry  # noqa: F401
@@ -83,9 +82,6 @@ class RegistryMergeTest(unittest.TestCase):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
         self.db = sessionmaker(bind=engine)()
-        self.conv = Conversation(title="Tee")
-        self.db.add(self.conv)
-        self.db.commit()
         self.repo = RegistryRepo(self.db)
         self.service = RegistryService(self.db)
         self.category = "Clothing, Shoes & Accessories > Women > Women's Clothing > Tops"
@@ -177,11 +173,9 @@ class CategoryMappingTest(unittest.TestCase):
         listing = {
             "title": "Fruit of the Loom M Retro Graphic Sweatshirt Blue",
             "department": "Men",
-            "category_path": MEN_TSHIRT_PATH,
-            "ebay_specifics": {"department": "Men", "type": "T-Shirt"},
+            "category_path": path,
+            "ebay_specifics": {"department": "Men", "type": "Sweatshirt"},
         }
-        listing["category_path"] = path
-        listing["ebay_specifics"]["type"] = "Sweatshirt"
         align_listing_gender(listing, [
             {"op": "replace", "path": "/category_path", "value": path},
             {"op": "replace", "path": "/ebay_specifics/type", "value": "Sweatshirt"},

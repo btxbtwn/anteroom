@@ -156,7 +156,7 @@ def test_local_check_driver_uses_selected_groups(
     assert result.returncode == 0, result.stdout + result.stderr
     invoked = "\n".join(json.loads(line)[1] for line in commands.read_text().splitlines())
     assert ("npm run build" in invoked) == frontend
-    assert ("-m pytest -q -n auto" in invoked) == backend
+    assert ("-m pytest -q -n " in invoked) == backend
     assert ("source-contract-tests.py" in invoked) == (source_contracts and not backend)
     assert ("check-browser-shards.sh" in invoked) == browser
     assert ("npm run e2e:hosted" in invoked) == browser
@@ -268,16 +268,6 @@ def test_deploy_builds_and_waits_for_tested_code_before_migrating() -> None:
     assert wait < build < migrate < deploy
 
 
-def _load_gate():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("wait_for_tested_code", ROOT / ".github" / "scripts" / "wait-for-tested-code.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def test_release_commits_resolve_to_the_merge_they_ship(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def commit(message: str) -> str:
         subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=tmp_path, check=True)
@@ -290,7 +280,7 @@ def test_release_commits_resolve_to_the_merge_they_ship(tmp_path: Path, monkeypa
     merge = commit("Merge pull request #1 from x/y")
     release = commit("Release Anteroom 0.1.2")
     monkeypatch.chdir(tmp_path)
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     assert gate.code_commit(release) == merge
     assert gate.code_commit(merge) == merge
 
@@ -317,7 +307,7 @@ def main_since_production(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> di
 
 def test_every_merge_since_production_is_checked(main_since_production: dict[str, str]) -> None:
     shas = main_since_production
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     assert gate.commits_to_check(shas["release"], shas["production"])[0] == [shas["m1"], shas["m2"]]
     # A manual run of a merge checks that merge too.
     assert gate.commits_to_check(shas["m2"], shas["production"])[0] == [shas["m1"], shas["m2"]]
@@ -345,7 +335,7 @@ def test_deploy_needs_ci_on_every_merge_since_production(
     main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys, head, production, ci, passes
 ) -> None:
     shas = main_since_production
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     by_sha = {shas[name]: ("completed", conclusion) for name, conclusion in ci.items()}
     monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas[head], "--timeout", "0"])
     monkeypatch.setattr(gate, "production_commit", lambda repo: shas[production] if production else None)
@@ -376,7 +366,7 @@ def test_a_deploy_ci_started_defers_instead_of_waiting_for_pending_ci(
     main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys, ci, code, deferred
 ) -> None:
     shas = main_since_production
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas["release"], "--timeout", "0", "--defer-pending"])
@@ -405,7 +395,7 @@ def test_a_manual_deploy_still_waits_for_pending_ci(
     main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     shas = main_since_production
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     output = tmp_path / "github-output"
     polls = []
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
@@ -423,7 +413,7 @@ def test_ci_results_in_any_order_ship_the_newest_tested_commit_once_all_passed(
 ) -> None:
     """Deploy runs as the workflow starts them: one per passed push CI run, each deferring or shipping."""
     shas = main_since_production
-    wait, gate = _load_gate(), _load_script("deploy-gate")
+    wait, gate = _load_script("wait-for-tested-code"), _load_script("deploy-gate")
     ci: dict[str, tuple[str, str]] = {shas[name]: ("queued", "") for name in ("m1", "m2", "release")}
     world = {"production": shas["production"]}
     shipped: list[str] = []
@@ -469,7 +459,7 @@ def test_a_failed_merge_blocks_the_deploy_a_later_pass_starts(
     main_since_production: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     shas = main_since_production
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     ci = {shas["m1"]: ("completed", "failure"), shas["m2"]: ("completed", "success")}
     monkeypatch.setattr(sys, "argv", ["gate", "--repo", "o/r", "--head", shas["release"], "--timeout", "0", "--defer-pending"])
     monkeypatch.setattr(gate, "production_commit", lambda repo: shas["production"])
@@ -515,7 +505,7 @@ def test_only_passed_ci_for_a_push_to_this_repositorys_main_starts_a_deploy() ->
 
 
 def test_production_commit_is_the_last_recorded_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     deployed = "d" * 40
     responses = {
         "repos/o/r/actions/workflows/deploy-hosted.yml/runs?status=success&per_page=50": {
@@ -534,7 +524,7 @@ def test_production_commit_is_the_last_recorded_deploy(monkeypatch: pytest.Monke
 
 
 def test_a_deploy_record_older_than_the_runs_read_is_unknown_not_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     runs = "repos/o/r/actions/workflows/deploy-hosted.yml/runs?status=success&per_page=2"
     responses: dict[str, object] = {
         runs: {"workflow_runs": [{"id": 1}, {"id": 2}]},
@@ -603,7 +593,7 @@ def test_an_unknown_deploy_record_still_checks_every_merge_production_lacks(
     versioned_main: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys, ci, code
 ) -> None:
     shas = versioned_main
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     _unknown_history(gate, monkeypatch, shas, ci, lambda url: "0.1.1")
     # Production reports 0.1.1: it runs live_release, docs, m1 or m2. Counting
     # from the oldest of them can only check more merges, never fewer.
@@ -620,7 +610,7 @@ def test_an_unknown_deploy_record_deploys_nothing_when_production_cannot_place_i
     versioned_main: dict[str, str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys, live
 ) -> None:
     shas = versioned_main
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     output = tmp_path / "github-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
 
@@ -640,7 +630,7 @@ def test_an_unknown_deploy_record_deploys_nothing_when_production_cannot_place_i
 
 def test_runs_that_deferred_or_skipped_do_not_hide_the_last_deploy(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fifty successful runs that shipped nothing must not make production's commit unknown."""
-    gate = _load_gate()
+    gate = _load_script("wait-for-tested-code")
     deployed = "d" * 40
     runs = "repos/o/r/actions/workflows/deploy-hosted.yml/runs?status=success&per_page=50"
     responses: dict[str, object] = {
@@ -719,7 +709,7 @@ def test_deploy_gate_ships_the_newest_tested_commit_from_the_trigger_up(commits,
     assert gate.choose(commits, notes.__contains__, ci.__getitem__)[0] == chosen
 
 
-def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) -> None:
+def _deploy_repo(tmp_path: Path):
     repo = tmp_path / "repo"
     (repo / "anteroom").mkdir(parents=True)
     (repo / "changelog.d").mkdir()
@@ -741,6 +731,11 @@ def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) ->
         return git("rev-parse", "HEAD")
 
     git("init", "-q")
+    return repo, git, commit
+
+
+def test_deploy_gate_checks_out_its_choice_and_writes_outputs(tmp_path: Path) -> None:
+    repo, git, commit = _deploy_repo(tmp_path)
     trigger = commit("1.0.0", "Release Anteroom 1.0.0")
     commit("1.0.0", "Merge pull request #2", note=True)
     release = commit("1.0.1", "Release Anteroom 1.0.1")
@@ -802,24 +797,7 @@ def test_deploy_gate_batches_during_cooldown_skips_deployed_and_allows_manual_di
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
-    repo = tmp_path / "repo"
-    (repo / "anteroom").mkdir(parents=True)
-    (repo / "changelog.d").mkdir()
-    (repo / "changelog.d" / "README.md").write_text("notes\n")
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
-            cwd=repo, check=True, capture_output=True, text=True,
-        ).stdout.strip()
-
-    def commit(version: str, message: str) -> str:
-        (repo / "anteroom" / "VERSION").write_text(version + "\n")
-        git("add", "-A")
-        git("commit", "-qm", message)
-        return git("rev-parse", "HEAD")
-
-    git("init", "-q")
+    repo, git, commit = _deploy_repo(tmp_path)
     deployed = commit("1.0.0", "Release Anteroom 1.0.0")
     newer = commit("1.0.1", "Release Anteroom 1.0.1")
 

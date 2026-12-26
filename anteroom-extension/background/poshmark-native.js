@@ -194,7 +194,9 @@ function poshmarkClient(deadline, csrf, origin = POSHMARK) {
   // Photo uploads are safe to repeat. A 400 usually means a stale request
   // token, so the token is read again once, as Poshmark's own editor does.
   client.photo = async (postId, image) => {
-    const bytes = Uint8Array.from(atob(image.base64), char => char.charCodeAt(0));
+    const bytes = image.bytes instanceof Uint8Array
+      ? image.bytes
+      : Uint8Array.from(atob(image.base64), char => char.charCodeAt(0));
     for (let attempt = 0; ; attempt += 1) {
       const form = new FormData();
       form.append('file', new Blob([bytes], { type: image.mime_type }), image.name);
@@ -541,7 +543,8 @@ function poshmarkPostFields(catalog, listing, { brand = '', styleTags = [], draf
   const blankCost = listing.cost == null || listing.cost === '';
   const colors = poshmarkColors(listing, catalog);
   const minimum = poshmarkSmartMinimum(listing);
-  const smartEnabled = minimum > 0 || listing.poshmark_specifics?.smartSell?.enabled === true;
+  const smartEnabled = availability !== 'not_for_sale'
+    && (minimum > 0 || listing.poshmark_specifics?.smartSell?.enabled === true);
   // The item's cost (Anteroom's share of the box price), in dollars and cents as Poshmark's editor keeps it.
   const currency = listing._seller_region === 'CA' ? 'CAD' : 'USD';
   const privateFields = {
@@ -581,7 +584,10 @@ async function poshmarkPreparedPost(listing, deadline, origin = POSHMARK, { draf
     const discounts = await poshmarkShippingDiscounts(deadline, origin);
     const selected = discountId ? discounts.find(row => row.id === discountId)
       : discounts.find(row => Number(row.discount_amount?.val) === 0);
-    post.seller_shipping_discount = { id: selected?.id ?? discountId };
+    if (!selected) throw marketplaceMissing('poshmark', [{
+      field: 'poshmark_specifics.shippingDiscountId', needs: 'an available shipping discount option',
+    }]);
+    post.seller_shipping_discount = { id: selected.id };
   }
   return post;
 }

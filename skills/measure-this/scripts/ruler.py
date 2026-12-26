@@ -93,6 +93,19 @@ def _hsv_bands(image: Image.Image) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return hue, sat, val
 
 
+def _light_wood(hue: np.ndarray, sat: np.ndarray, val: np.ndarray) -> np.ndarray:
+    return (hue > 8) & (hue < 42) & (sat > 7) & (sat < 150) & (val > 150)
+
+
+def _dark_wood(hue: np.ndarray, sat: np.ndarray, val: np.ndarray) -> np.ndarray:
+    return (hue > 8) & (hue < 44) & (sat > 36) & (sat < 200) & (val > 50) & (val < 225)
+
+
+def _wood_masks(image: Image.Image) -> tuple[np.ndarray, np.ndarray]:
+    bands = _hsv_bands(image)
+    return _light_wood(*bands), _dark_wood(*bands)
+
+
 def wood_mask(image: Image.Image) -> np.ndarray:
     """Pixels the colour of unfinished wood, from tan in shade to near white in full sun.
 
@@ -100,21 +113,17 @@ def wood_mask(image: Image.Image) -> np.ndarray:
     cream and white garments through as well; `find_sticks` tells them apart by shape and
     periodic ruler tick marks.
     """
-    hue, sat, val = _hsv_bands(image)
-    return (hue > 8) & (hue < 42) & (sat > 7) & (sat < 150) & (val > 150)
+    return _light_wood(*_hsv_bands(image))
 
 
 def dark_wood_mask(image: Image.Image) -> np.ndarray:
     """Pixels of darker or weathered wooden rulers (e.g. vintage folding rulers on light fabric)."""
-    hue, sat, val = _hsv_bands(image)
-    return (hue > 8) & (hue < 44) & (sat > 36) & (sat < 200) & (val > 50) & (val < 225)
+    return _dark_wood(*_hsv_bands(image))
 
 
 def any_wood_mask(image: Image.Image) -> np.ndarray:
     """Union of bright and darker wooden ruler masks in a single HSV pass."""
-    hue, sat, val = _hsv_bands(image)
-    light = (hue > 8) & (hue < 42) & (sat > 7) & (sat < 150) & (val > 150)
-    dark = (hue > 8) & (hue < 44) & (sat > 36) & (sat < 200) & (val > 50) & (val < 225)
+    light, dark = _wood_masks(image)
     return light | dark
 
 
@@ -200,9 +209,7 @@ def _verify_stick(
 
     # Check colour continuity and contrast on a 2x horizontally downsampled strip first.
     strip_sm = strip.resize((max(out_w // 2, 32), out_h), Image.Resampling.BILINEAR)
-    hue, sat, val = _hsv_bands(strip_sm)
-    light_sm = (hue > 8) & (hue < 42) & (sat > 7) & (sat < 150) & (val > 150)
-    dark_sm = (hue > 8) & (hue < 44) & (sat > 36) & (sat < 200) & (val > 50) & (val < 225)
+    light_sm, dark_sm = _wood_masks(strip_sm)
     wood_sm = light_sm | dark_sm
     if mask_fn is wood_mask:
         strip_mask_sm = light_sm
@@ -280,8 +287,6 @@ def _verify_stick(
     cs_r = np.cumsum(np.pad(in_dx, ((1, 0), (0, 0))), axis=0)
     bands = (cs_r[k_rows:] - cs_r[:-k_rows]) / k_rows
     n_in = bands.shape[0]
-    if n_in < 1:
-        return None
 
     min_period = max(3.2, w * 0.08)
     max_period = max(min_period * 1.8, min(36.0, w * 0.48))
@@ -405,9 +410,7 @@ def find_sticks(image: Image.Image, limit: int = 2) -> list[Stick]:
         (max(round(image.width * scale), 1), max(round(image.height * scale), 1)),
         Image.Resampling.BILINEAR,
     )
-    hue, sat, val = _hsv_bands(small)
-    w_mask = (hue > 8) & (hue < 42) & (sat > 7) & (sat < 150) & (val > 150)
-    d_mask = (hue > 8) & (hue < 44) & (sat > 36) & (sat < 200) & (val > 50) & (val < 225)
+    w_mask, d_mask = _wood_masks(small)
     t_mask = tick_edge_wood_mask(small, wood=(w_mask | d_mask))
 
     side = int(math.hypot(*small.size)) + 2
@@ -508,8 +511,7 @@ def find_sticks(image: Image.Image, limit: int = 2) -> list[Stick]:
                 row = r_lo + int(score[r_lo:r_hi].argmax())
                 if best is None or score[row] > best[0]:
                     best = (float(score[row]), ang, row, width, rot)
-        if best is None:
-            continue
+        assert best is not None  # Both trial angles and widths are nonempty.
         _, ang, row, _, rows = best
         profile = rows.sum(axis=1)
         level = profile[row] * 0.5

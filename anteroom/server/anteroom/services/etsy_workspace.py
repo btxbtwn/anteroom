@@ -62,9 +62,6 @@ def identity(
     return _id(conn.account_id), str(account.get("connectedAt", ""))
 
 
-_identity = identity
-
-
 def assert_identity(
     expected: tuple[str, str],
     *,

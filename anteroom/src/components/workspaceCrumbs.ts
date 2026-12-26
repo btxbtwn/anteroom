@@ -5,12 +5,7 @@ export type WorkspaceCrumbs = {
   title: string | null;
 };
 
-export const HOME_CRUMB = "Today";
-export const LISTINGS_CRUMB = "Inventory";
-export const SETTINGS_CRUMB = "Settings";
-export const ANALYTICS_CRUMB = "Analytics";
-export const ASSISTANT_CRUMB = "Assistant";
-export const UNTITLED_LISTING = "Untitled listing";
+const LISTINGS_CRUMB = "Inventory";
 
 export type WorkspaceView = "home" | "listings" | "inventory" | "settings" | "analytics" | "assistant" | "automations";
 
@@ -20,19 +15,19 @@ export function workspaceCrumbs(
   listing: { title?: string | null } | null | undefined,
   detail?: string | null,
 ): WorkspaceCrumbs {
-  if (view === "home") return { context: HOME_CRUMB, title: null };
+  if (view === "home") return { context: "Today", title: null };
   if (view === "automations") return { context: "Automations", title: null };
   if (view === "inventory") return { context: LISTINGS_CRUMB, title: null };
   if (view === "settings") {
-    return { context: SETTINGS_CRUMB, title: settingsLabel.trim() || null };
+    return { context: "Settings", title: settingsLabel.trim() || null };
   }
   if (view === "analytics") {
-    return { context: ANALYTICS_CRUMB, title: null };
+    return { context: "Analytics", title: null };
   }
   if (view === "assistant") {
     const title = String(detail || "").trim();
-    return { context: ASSISTANT_CRUMB, title: title && title !== "New thread" ? title : null };
+    return { context: "Assistant", title: title && title !== "New thread" ? title : null };
   }
   if (!listing) return { context: LISTINGS_CRUMB, title: null };
-  return { context: LISTINGS_CRUMB, title: String(listing.title || "").trim() || UNTITLED_LISTING };
+  return { context: LISTINGS_CRUMB, title: String(listing.title || "").trim() || "Untitled listing" };
 }

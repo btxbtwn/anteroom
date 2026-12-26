@@ -127,3 +127,18 @@ it("invalidates native-preflight after saving seller details so review banners r
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["native-preflight", "first"] });
   client.clear();
 });
+
+it("does not retry a failed save when typing continued during the request", async () => {
+  vi.useFakeTimers();
+  const { client, update } = setup();
+  const edits = itemDetailsEdits(client, "failed");
+  update.mockRejectedValueOnce(new Error("offline"));
+  edits.change({ sku: "A" }, true);
+  edits.change({ sku: "AB" });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(edits.getSnapshot()).toMatchObject({ patch: { sku: "AB" }, error: "offline" });
+  edits.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  client.clear();
+});

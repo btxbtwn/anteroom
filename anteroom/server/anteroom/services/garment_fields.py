@@ -79,20 +79,21 @@ def _category_texts(listing: dict) -> list[str]:
                 texts.append(joined)
 
     add(listing.get("category_path"))
+    markets = ("ebay", "etsy", "poshmark", "mercari", "depop")
     categories = listing.get("marketplace_categories")
     if isinstance(categories, dict):
-        for market in ("ebay", "etsy", "poshmark", "mercari", "depop"):
+        for market in markets:
             if market in categories:
                 add(categories.get(market))
         for market, value in categories.items():
-            if market not in {"ebay", "etsy", "poshmark", "mercari", "depop"}:
+            if market not in markets:
                 add(value)
     direct = listing.get("direct_category_ids")
     if isinstance(direct, dict):
-        for market in ("ebay", "etsy", "poshmark", "mercari", "depop"):
+        for market in markets:
             add(direct.get(f"{market}_path"))
         for key, value in direct.items():
-            if key.endswith("_path"):
+            if key.endswith("_path") and key.removesuffix("_path") not in markets:
                 add(value)
     objects = listing.get("marketplace_category_objects")
     if isinstance(objects, dict):
@@ -251,17 +252,13 @@ def _allowed_ebay_type(row: dict, value: str) -> str | None:
     options = [str(item) for item in row.get("options") or [] if str(item or "").strip()]
     raw_option_values = row.get("option_values")
     option_values: dict[str, object] = raw_option_values if isinstance(raw_option_values, dict) else {}
-    values = [str(item) for item in option_values.values() if str(item or "").strip()]
     labels = list(dict.fromkeys([*options, *[str(key) for key in option_values]]))
-    if not labels and not values:
+    if not labels:
         return value
     wanted = value.casefold()
     for label in labels:
         if label.casefold() == wanted or str(option_values.get(label, "")).casefold() == wanted:
             return label
-    for label, stored in option_values.items():
-        if str(stored).casefold() == wanted:
-            return str(label)
     return None
 
 

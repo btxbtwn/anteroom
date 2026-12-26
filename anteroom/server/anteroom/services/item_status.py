@@ -229,6 +229,7 @@ def statuses(
     *,
     preloaded_lines: dict[str, list[MarketplaceSale]] | None = None,
     whole_shop: bool = False,
+    preloaded_marketplace_listings: list | None = None,
 ) -> dict[str, ItemStatus]:
     """Status for each ``(conversation_id, parsed notes)``, with a few bulk reads."""
     if not conversations:
@@ -237,12 +238,14 @@ def statuses(
     from anteroom.services.marketplace_delist import MARKETPLACES, removed_marketplaces
 
     ids = {conv_id for conv_id, _notes in conversations}
-    if not ids:
-        return {}
     if not whole_shop and len(ids) > 500:
         result = {}
         for start in range(0, len(conversations), 500):
-            result.update(statuses(db, conversations[start:start + 500], preloaded_lines=preloaded_lines))
+            result.update(statuses(
+                db, conversations[start:start + 500],
+                preloaded_lines=preloaded_lines,
+                preloaded_marketplace_listings=preloaded_marketplace_listings,
+            ))
         return result
     lines = preloaded_lines if preloaded_lines is not None else paid_lines(db, None if whole_shop else ids)
     from anteroom.models.bundle import BundleComponent
@@ -282,25 +285,14 @@ def statuses(
     # established quantity == 1 (exact match with max(1, quantities.get(id, 1))).
     # Checking only conversations that ever held quantity > 1 avoids large VALUES CTE
     # window scans across single-quantity thrift inventory.
-    if whole_shop:
-        multi_ids = {
-            conv_id
-            for (conv_id,) in db.execute(
-                select(ListingRevision.conversation_id)
-                .where(ListingRevision.inventory_quantity > 1)
-                .distinct()
-            )
-            if conv_id in ids
-        }
-    else:
-        multi_ids = {
-            conv_id
-            for (conv_id,) in db.execute(
-                select(ListingRevision.conversation_id)
-                .where(ListingRevision.conversation_id.in_(ids), ListingRevision.inventory_quantity > 1)
-                .distinct()
-            )
-        }
+    multi_query = (
+        select(ListingRevision.conversation_id)
+        .where(ListingRevision.inventory_quantity > 1)
+        .distinct()
+    )
+    if not whole_shop:
+        multi_query = multi_query.where(ListingRevision.conversation_id.in_(ids))
+    multi_ids = {conv_id for (conv_id,) in db.execute(multi_query) if conv_id in ids}
     if multi_ids:
         if len(multi_ids) > 500:
             quantities: dict[str, int] = {}
@@ -315,22 +307,32 @@ def statuses(
     direct: dict[str, dict[str, str]] = {}
     observations: dict[str, dict[str, dict]] = {}
     observed_ids = set(lines) & ids
-    ml_stmt = select(
-        MarketplaceListing.conversation_id,
-        MarketplaceListing.marketplace,
-        MarketplaceListing.state,
-        MarketplaceListing.listing_url,
-        MarketplaceListing.inventory_observation,
-    ).where(
-        MarketplaceListing.state.in_(LIVE_STATES) | MarketplaceListing.inventory_observation.is_not(None)
-    )
-    if not whole_shop:
-        ml_stmt = ml_stmt.where(MarketplaceListing.conversation_id.in_(ids))
-    for conv_id, marketplace, state, url, observation in db.execute(ml_stmt):
-        if state in LIVE_STATES:
-            direct.setdefault(conv_id, {})[marketplace] = url or ""
-        if conv_id in observed_ids and isinstance(observation, dict):
-            observations.setdefault(conv_id, {})[marketplace] = observation
+    if preloaded_marketplace_listings is not None:
+        for row in preloaded_marketplace_listings:
+            conv_id = row.conversation_id
+            if not whole_shop and conv_id not in ids:
+                continue
+            if row.state in LIVE_STATES:
+                direct.setdefault(conv_id, {})[row.marketplace] = row.listing_url or ""
+            if conv_id in observed_ids and isinstance(row.inventory_observation, dict):
+                observations.setdefault(conv_id, {})[row.marketplace] = row.inventory_observation
+    else:
+        ml_stmt = select(
+            MarketplaceListing.conversation_id,
+            MarketplaceListing.marketplace,
+            MarketplaceListing.state,
+            MarketplaceListing.listing_url,
+            MarketplaceListing.inventory_observation,
+        ).where(
+            MarketplaceListing.state.in_(LIVE_STATES) | MarketplaceListing.inventory_observation.is_not(None)
+        )
+        if not whole_shop:
+            ml_stmt = ml_stmt.where(MarketplaceListing.conversation_id.in_(ids))
+        for conv_id, marketplace, state, url, observation in db.execute(ml_stmt):
+            if state in LIVE_STATES:
+                direct.setdefault(conv_id, {})[marketplace] = url or ""
+            if conv_id in observed_ids and isinstance(observation, dict):
+                observations.setdefault(conv_id, {})[marketplace] = observation
     result = {}
     for conv_id, notes in conversations:
         vendoo = str(notes.get("vendooStatus") or "")

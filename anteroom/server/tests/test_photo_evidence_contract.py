@@ -135,17 +135,16 @@ def test_logs_sanitized_schema_path_once_without_model_text(caplog):
     assert "PRIVATE_SELLER_LABEL_TEXT_12345" not in message
 
 
-def test_failed_generation_does_not_triple_log_operator_errors(caplog, monkeypatch):
+def _run_failed_task(monkeypatch, task_id, token, failure):
     import asyncio
-    import logging
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from anteroom.services import background_worker
     from anteroom.services.background_loop import BackgroundLoop
-    from anteroom.services.listing_generate import photo_analysis_failure
 
     async def fake_execute(task_id, token):
-        raise background_worker._ReportedDraftTaskFailure("already emitted error event")
+        raise failure
 
     finished: list[tuple[str, str, str | None]] = []
 
@@ -154,16 +153,27 @@ def test_failed_generation_does_not_triple_log_operator_errors(caplog, monkeypat
     monkeypatch.setattr(background_worker, "for_seller", lambda owner, task_lease=None: SimpleNamespace(
         task_outcome={}, spawned_tasks=set(),
     ))
-    monkeypatch.setattr(background_worker, "use", lambda ctx: _NullContext(ctx))
+    monkeypatch.setattr(background_worker, "use", nullcontext)
 
     loop = BackgroundLoop("test-heartbeat")
     try:
-        with caplog.at_level(logging.ERROR):
-            err = photo_analysis_failure("The AI returned incomplete or malformed photo evidence.")
-            assert getattr(err, "logged", False) is True
-            asyncio.run(background_worker.run_claimed("task-1", "seller-1", "tok-1", heartbeat_loop=loop))
+        asyncio.run(background_worker.run_claimed(task_id, "seller-1", token, heartbeat_loop=loop))
     finally:
         loop.stop()
+    return finished
+
+
+def test_failed_generation_does_not_triple_log_operator_errors(caplog, monkeypatch):
+    import logging
+
+    from anteroom.services import background_worker
+    from anteroom.services.listing_generate import photo_analysis_failure
+
+    with caplog.at_level(logging.ERROR):
+        err = photo_analysis_failure("The AI returned incomplete or malformed photo evidence.")
+        assert getattr(err, "logged", False) is True
+        failure = background_worker._ReportedDraftTaskFailure("already emitted error event")
+        finished = _run_failed_task(monkeypatch, "task-1", "tok-1", failure)
 
     assert finished == [("task-1", "tok-1", "The draft task stopped. Review the saved draft and try again.")]
     error_messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
@@ -173,43 +183,11 @@ def test_failed_generation_does_not_triple_log_operator_errors(caplog, monkeypat
 
 
 def test_unexpected_draft_task_exception_still_logs_error(caplog, monkeypatch):
-    import asyncio
     import logging
-    from types import SimpleNamespace
 
-    from anteroom.services import background_worker
-    from anteroom.services.background_loop import BackgroundLoop
-
-    async def fake_execute(task_id, token):
-        raise ValueError("unexpected worker bug")
-
-    finished: list[tuple[str, str, str | None]] = []
-
-    monkeypatch.setattr(background_worker, "_execute", fake_execute)
-    monkeypatch.setattr(background_worker.queue, "finish", lambda tid, tok, error=None: finished.append((tid, tok, error)))
-    monkeypatch.setattr(background_worker, "for_seller", lambda owner, task_lease=None: SimpleNamespace(
-        task_outcome={}, spawned_tasks=set(),
-    ))
-    monkeypatch.setattr(background_worker, "use", lambda ctx: _NullContext(ctx))
-
-    loop = BackgroundLoop("test-heartbeat")
-    try:
-        with caplog.at_level(logging.ERROR):
-            asyncio.run(background_worker.run_claimed("task-2", "seller-1", "tok-2", heartbeat_loop=loop))
-    finally:
-        loop.stop()
+    with caplog.at_level(logging.ERROR):
+        finished = _run_failed_task(monkeypatch, "task-2", "tok-2", ValueError("unexpected worker bug"))
 
     assert finished == [("task-2", "tok-2", "The draft task stopped. Review the saved draft and try again.")]
     error_messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
     assert any("Draft task failed (ValueError at " in msg for msg in error_messages)
-
-
-class _NullContext:
-    def __init__(self, ctx):
-        self.ctx = ctx
-
-    def __enter__(self):
-        return self.ctx
-
-    def __exit__(self, *args):
-        return False

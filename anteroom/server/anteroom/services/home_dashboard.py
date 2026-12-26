@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -77,6 +79,17 @@ _MARKETPLACE_LABELS = {
     "depop": "Depop",
     "etsy": "Etsy",
 }
+
+
+@dataclass(frozen=True)
+class _ConvRow:
+    """Lightweight conversation projection reused from preloaded analytics inputs."""
+
+    id: str
+    title: str | None
+    updated_at: datetime | None
+    status: str | None
+    created_at: datetime | None
 
 
 class HomeGoalError(ValueError):
@@ -189,6 +202,7 @@ def _today_summary(
     now_utc: datetime,
     tz: ZoneInfo,
     direct_listed_rows: list[tuple[str, datetime]] | None = None,
+    preloaded_conv_timestamps: dict[str, tuple[datetime | None, datetime | None]] | None = None,
 ) -> dict[str, Any]:
     local_today = now_utc.astimezone(tz).date()
     start_utc, end_utc = _day_bounds_utc(local_today, tz)
@@ -198,12 +212,19 @@ def _today_summary(
     listed_ids = _listed_conversation_ids_in_window(
         db, analytics_rows, start_utc, end_utc, direct_listed_rows=direct_listed_rows,
     )
-    drafts_created = int(
-        db.query(func.count(Conversation.id))
-        .filter(Conversation.created_at >= start_naive, Conversation.created_at < end_naive)
-        .scalar()
-        or 0
-    )
+    if preloaded_conv_timestamps is not None:
+        drafts_created = sum(
+            1
+            for created_at, _updated_at in preloaded_conv_timestamps.values()
+            if created_at is not None and start_naive <= _naive_utc(created_at) < end_naive
+        )
+    else:
+        drafts_created = int(
+            db.query(func.count(Conversation.id))
+            .filter(Conversation.created_at >= start_naive, Conversation.created_at < end_naive)
+            .scalar()
+            or 0
+        )
 
     today_sales = [
         row
@@ -386,7 +407,11 @@ def compute_goal_progress(
     }
 
 
-def _delist_resolved(current_step: str | None, last_error: str | None, raw_notes: str | None) -> bool:
+def _delist_resolved(
+    current_step: str | None,
+    last_error: str | None,
+    raw_notes: str | dict[str, Any] | None,
+) -> bool:
     """Whether a failed delist has since been resolved on every marketplace it failed on.
 
     That delist recorded each failure in ``marketplaceDelists``. A later delete
@@ -399,7 +424,7 @@ def _delist_resolved(current_step: str | None, last_error: str | None, raw_notes
 
     if current_step != "native_delist" or last_error != DELIST_INCOMPLETE:
         return False
-    notes = parse_notes(raw_notes)
+    notes = raw_notes if isinstance(raw_notes, dict) else parse_notes(raw_notes)
     delists = notes.get("marketplaceDelists")
     marks = notes.get("marketplaceMarks")
     if not isinstance(delists, dict):
@@ -725,21 +750,27 @@ def _still_listed_items(
     return items
 
 
-def _connection_items(db: Session, now_utc: datetime, *, strict: bool) -> list[dict[str, Any]]:
+def _connection_items(
+    db: Session, now_utc: datetime, *, strict: bool,
+) -> tuple[list[dict[str, Any]], set[str] | None]:
     from anteroom.services import marketplace_accounts
 
     items: list[dict[str, Any]] = []
     # 2. Expired or disconnected marketplace sessions/connections
     seen_session_markets: set[str] = set()
+    active_cloud_markets: set[str] | None = None
     try:
         cloud_rows = db.scalars(select(CloudMarketplaceSession).where(
             CloudMarketplaceSession.marketplace.in_(SUPPORTED_CLOUD_MARKETPLACES),
         )).all()
+        active_cloud_markets = set()
         for row in cloud_rows:
+            market = str(row.marketplace).lower()
             expires = _utc(row.expires_at)
             is_expired = row.state == "connected" and expires is not None and expires <= now_utc
+            if row.state == "connected" and not is_expired:
+                active_cloud_markets.add(market)
             if row.state in _DISCONNECTED_CLOUD_STATES or is_expired:
-                market = str(row.marketplace).lower()
                 seen_session_markets.add(market)
                 reason = row.last_error or (
                     "Session expired. Reconnect in Settings → Connections."
@@ -791,7 +822,7 @@ def _connection_items(db: Session, now_utc: datetime, *, strict: bool) -> list[d
             raise
         _recover_read_error(db, exc)
 
-    return items
+    return items, active_cloud_markets
 
 
 def _relative_span(elapsed: timedelta) -> str:
@@ -910,12 +941,20 @@ def _scheduled_waiting_items(db: Session, now_utc: datetime) -> list[dict[str, A
     return items
 
 
-def _sale_check_connection_up(db: Session, marketplace: str) -> bool:
+def _sale_check_connection_up(
+    db: Session,
+    marketplace: str,
+    *,
+    active_cloud_markets: set[str] | None = None,
+) -> bool:
     """Whether this marketplace has an active cloud session or Chrome can read its orders."""
     from anteroom.services import cloud_sessions
 
     try:
-        if cloud_sessions.has_active_session(marketplace, db=db):
+        if active_cloud_markets is not None:
+            if cloud_sessions.is_cloud_enabled(marketplace) and str(marketplace or "").lower() in active_cloud_markets:
+                return True
+        elif cloud_sessions.has_active_session(marketplace, db=db):
             return True
     except Exception:
         pass
@@ -960,6 +999,9 @@ def _collect_sale_check_attention(
     conversation_created_at: dict[str, datetime | None],
     preloaded_direct: dict[str, dict[str, dict[str, Any]]] | None = None,
     preloaded_statuses: dict[str, Any] | None = None,
+    active_cloud_markets: set[str] | None = None,
+    preloaded_ml_rows: list[Any] | None = None,
+    whole_shop: bool = False,
 ) -> list[dict[str, Any]]:
     """Warn when a marketplace with live listings has had no successful sale check recently."""
     from anteroom.services import item_status
@@ -1001,7 +1043,10 @@ def _collect_sale_check_attention(
         statuses = preloaded_statuses
     else:
         statuses = item_status.statuses(
-            db, [(conv_id, conversation_notes.get(conv_id) or {}) for conv_id in candidate_ids],
+            db,
+            [(conv_id, conversation_notes.get(conv_id) or {}) for conv_id in candidate_ids],
+            whole_shop=whole_shop,
+            preloaded_marketplace_listings=preloaded_ml_rows,
         )
 
     def add_live(market: str, conv_id: str, stamp: datetime | None) -> None:
@@ -1077,7 +1122,7 @@ def _collect_sale_check_attention(
             continue
         label = _market_name(market)
         noun = "item" if count == 1 else "items"
-        connected = _sale_check_connection_up(db, market)
+        connected = _sale_check_connection_up(db, market, active_cloud_markets=active_cloud_markets)
         if connected:
             reconnect = f"Reconnect {label} in Settings → Connections; checks are failing."
         else:
@@ -1132,109 +1177,177 @@ def _collect_attention_items(
     *,
     now_utc: datetime,
     dismissed_keys: set[str],
+    hidden_kinds: set[str] | frozenset[str] | None = None,
     preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
     preloaded_similar_convs: list[tuple[str, Any, Any, Any]] | None = None,
+    preloaded_conv_timestamps: dict[str, tuple[datetime | None, datetime | None]] | None = None,
+    preloaded_revisions: dict[str, str] | None = None,
+    preloaded_ml_rows: list[Any] | None = None,
     preloaded_reviews: list[Any] | None = None,
     preloaded_statuses: dict[str, Any] | None = None,
+    out_conv_by_id: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     from anteroom.repositories.note_fields import note_fields
     from anteroom.services import poshmark_health, similar_items
     from anteroom.services.pending_edits import pending_edit_ids
 
+    hidden = hidden_kinds or frozenset()
     items: list[dict[str, Any]] = []
 
-    items.extend(_still_listed_items(db, strict=False))
-    items.extend(_connection_items(db, now_utc, strict=False))
-    try:
-        items.extend(_scheduled_waiting_items(db, now_utc))
-    except Exception as exc:
-        _recover_read_error(db, exc)
+    if "still_listed" not in hidden:
+        items.extend(_still_listed_items(db, strict=False))
+    active_cloud_markets: set[str] | None = None
+    if "expired_session" not in hidden:
+        conn_items, active_cloud_markets = _connection_items(db, now_utc, strict=False)
+        items.extend(conn_items)
+    if "scheduled_waiting" not in hidden:
+        try:
+            items.extend(_scheduled_waiting_items(db, now_utc))
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
-    if preloaded_similar_convs is not None:
-        conversations = db.query(
-            Conversation.id,
-            Conversation.title,
-            Conversation.updated_at,
-            Conversation.status,
-            Conversation.created_at,
-        ).all()
-        similar_convs = preloaded_similar_convs
-    else:
-        conversations = db.query(
-            Conversation.id,
-            Conversation.title,
-            Conversation.updated_at,
-            Conversation.status,
-            Conversation.created_at,
-            note_fields(Conversation.notes, db.get_bind()),
-        ).all()
-        similar_convs = [(row[0], row[1], row[3], row[5]) for row in conversations]
-    conv_by_id = {conv.id: conv for conv in conversations}
-    from anteroom.services.vendoo_import import parse_notes
+    need_sale_check = "sale_check_stale" not in hidden
+    need_poshmark_health = not ({"poshmark_listing_inactive", "poshmark_sharing_paused"} <= hidden)
+    # failed_listings and failed_latest_jobs populate covered_failed_job_ids used by
+    # _collect_auto_relist_attention (kind "relist_gap"), so only skip them when both are hidden.
+    need_failed_jobs = "failed_job" not in hidden or "relist_gap" not in hidden
+    need_unsent_edits = "unsent_edits" not in hidden
+    need_return_review = "return_review" not in hidden
+    need_pending_approval = "pending_approval" not in hidden
+    need_relist_gap = "relist_gap" not in hidden
+    need_failed_automation_runs = "failed_job" not in hidden
+    need_duplicates = _DUPLICATE_KIND not in hidden
 
-    sale_check_notes = {
-        conv_id: notes_raw if isinstance(notes_raw, dict) else parse_notes(notes_raw)
-        for conv_id, _title, _status, notes_raw in similar_convs
-    }
-    sale_check_created = {conv.id: conv.created_at for conv in conversations}
+    need_conversations = (
+        need_sale_check
+        or need_poshmark_health
+        or need_failed_jobs
+        or need_unsent_edits
+        or need_return_review
+        or need_relist_gap
+        or need_duplicates
+    )
+    need_ml_rows = need_sale_check or need_failed_jobs or need_unsent_edits
+
+    conversations: list[Any] = []
+    similar_convs: list[tuple[str, Any, Any, Any]] = []
+    conv_by_id: dict[str, Any] = {}
+    sale_check_notes: dict[str, dict[str, Any]] = {}
+    sale_check_created: dict[str, datetime | None] = {}
+    if need_conversations:
+        if preloaded_similar_convs is not None and preloaded_conv_timestamps is not None:
+            conversations = [
+                _ConvRow(
+                    id=conv_id,
+                    title=title,
+                    updated_at=(ts := preloaded_conv_timestamps.get(conv_id, (None, None)))[1],
+                    status=status,
+                    created_at=ts[0],
+                )
+                for conv_id, title, status, _notes in preloaded_similar_convs
+            ]
+            similar_convs = preloaded_similar_convs
+        elif preloaded_similar_convs is not None:
+            conversations = db.query(
+                Conversation.id,
+                Conversation.title,
+                Conversation.updated_at,
+                Conversation.status,
+                Conversation.created_at,
+            ).all()
+            similar_convs = preloaded_similar_convs
+        else:
+            conversations = db.query(
+                Conversation.id,
+                Conversation.title,
+                Conversation.updated_at,
+                Conversation.status,
+                Conversation.created_at,
+                note_fields(Conversation.notes, db.get_bind()),
+            ).all()
+            similar_convs = [(row[0], row[1], row[3], row[5]) for row in conversations]
+        conv_by_id = {conv.id: conv for conv in conversations}
+        if out_conv_by_id is not None:
+            out_conv_by_id.update(conv_by_id)
+        from anteroom.services.vendoo_import import parse_notes
+
+        sale_check_notes = {
+            conv_id: notes_raw if isinstance(notes_raw, dict) else parse_notes(notes_raw)
+            for conv_id, _title, _status, notes_raw in similar_convs
+        }
+        sale_check_created = {conv.id: conv.created_at for conv in conversations}
 
     # Single compact read of MarketplaceListing shared across sale checks,
     # failed-publish alerts, latest-job recovery checks, and unsent-edits.
-    ml_rows = (
-        db.query(
-            MarketplaceListing.conversation_id,
-            MarketplaceListing.marketplace,
-            MarketplaceListing.state,
-            MarketplaceListing.listing_url,
-            MarketplaceListing.listed_at,
-            MarketplaceListing.created_at,
-            MarketplaceListing.updated_at,
-            MarketplaceListing.error,
-            MarketplaceListing.error_code,
-            MarketplaceListing.marketplace_message,
-            MarketplaceListing.job_id,
-            MarketplaceListing.revision_id,
-        )
-        .order_by(MarketplaceListing.state.in_(LIVE_STATES), MarketplaceListing.updated_at)
-        .all()
-    )
+    ml_rows: list[Any] = []
     sale_check_direct: dict[str, dict[str, dict[str, Any]]] = {}
     live_revs: dict[str, set[str]] = {}
     live_ok_pairs: set[tuple[str, str]] = set()
-    failed_listings = []
-    for ml in ml_rows:
-        market = str(ml.marketplace or "").lower()
-        if market in SALE_CHECK_MARKETS:
-            sale_check_direct.setdefault(str(ml.conversation_id), {})[market] = {
-                "state": ml.state,
-                "listing_url": ml.listing_url,
-                "listed_at": ml.listed_at,
-                "created_at": ml.created_at,
-            }
-        if ml.state in LIVE_STATES:
-            if not (ml.error and ml.error_code not in NON_FAILURE_WARNING_CODES):
-                live_ok_pairs.add((ml.conversation_id, ml.marketplace))
-            if ml.marketplace != "depop" or ml.state != "published" or (ml.listing_url is not None and ml.listing_url != ""):
-                revs = live_revs.setdefault(ml.conversation_id, set())
-                if ml.revision_id:
-                    revs.add(ml.revision_id)
-        if ml.state in _FAILED_LISTING_STATES or ml.error is not None:
-            failed_listings.append(ml)
+    failed_listings: list[Any] = []
+    if need_ml_rows:
+        if preloaded_ml_rows is not None:
+            ml_rows = preloaded_ml_rows
+        else:
+            ml_rows = (
+                db.query(
+                    MarketplaceListing.conversation_id,
+                    MarketplaceListing.marketplace,
+                    MarketplaceListing.state,
+                    MarketplaceListing.listing_url,
+                    MarketplaceListing.listed_at,
+                    MarketplaceListing.created_at,
+                    MarketplaceListing.updated_at,
+                    MarketplaceListing.error,
+                    MarketplaceListing.error_code,
+                    MarketplaceListing.marketplace_message,
+                    MarketplaceListing.job_id,
+                    MarketplaceListing.revision_id,
+                    MarketplaceListing.inventory_observation,
+                )
+                .order_by(MarketplaceListing.state.in_(LIVE_STATES), MarketplaceListing.updated_at)
+                .all()
+            )
+        for ml in ml_rows:
+            market = str(ml.marketplace or "").lower()
+            if market in SALE_CHECK_MARKETS:
+                sale_check_direct.setdefault(str(ml.conversation_id), {})[market] = {
+                    "state": ml.state,
+                    "listing_url": ml.listing_url,
+                    "listed_at": ml.listed_at,
+                    "created_at": ml.created_at,
+                }
+            if ml.state in LIVE_STATES:
+                if not (ml.error and ml.error_code not in NON_FAILURE_WARNING_CODES):
+                    live_ok_pairs.add((ml.conversation_id, ml.marketplace))
+                if ml.marketplace != "depop" or ml.state != "published" or (ml.listing_url is not None and ml.listing_url != ""):
+                    revs = live_revs.setdefault(ml.conversation_id, set())
+                    if ml.revision_id:
+                        revs.add(ml.revision_id)
+            if ml.state in _FAILED_LISTING_STATES or ml.error is not None:
+                failed_listings.append(ml)
 
-    try:
-        items.extend(_collect_sale_check_attention(
-            db,
-            now_utc=now_utc,
-            conversation_notes=sale_check_notes,
-            conversation_created_at=sale_check_created,
-            preloaded_direct=sale_check_direct,
-            preloaded_statuses=preloaded_statuses,
-        ))
-        items.extend(
-            poshmark_health.attention_items(db, now_utc=now_utc, conversation_notes=sale_check_notes)
-        )
-    except Exception as exc:
-        _recover_read_error(db, exc)
+    if need_sale_check:
+        try:
+            items.extend(_collect_sale_check_attention(
+                db,
+                now_utc=now_utc,
+                conversation_notes=sale_check_notes,
+                conversation_created_at=sale_check_created,
+                preloaded_direct=sale_check_direct,
+                preloaded_statuses=preloaded_statuses,
+                active_cloud_markets=active_cloud_markets,
+                preloaded_ml_rows=ml_rows,
+                whole_shop=True,
+            ))
+        except Exception as exc:
+            _recover_read_error(db, exc)
+    if need_poshmark_health:
+        try:
+            items.extend(
+                poshmark_health.attention_items(db, now_utc=now_utc, conversation_notes=sale_check_notes)
+            )
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
     # 3. Failed marketplace publishes and failed jobs. Surface every failed or
     # unconfirmed marketplace listing first so one failure never hides another
@@ -1244,250 +1357,264 @@ def _collect_attention_items(
     # publishes, and a direct listing job whose listing is now live and healthy
     # was corrected and needs no alert.
     covered_failed_job_ids: set[str] = set()
-    for ml in failed_listings:
-        if not ml.error and ml.state not in _FAILED_LISTING_STATES:
-            continue
-        if ml.state in LIVE_STATES and ml.error_code in NON_FAILURE_WARNING_CODES:
-            continue
-        conv = conv_by_id.get(ml.conversation_id)
-        if conv is None:
-            continue
-        if ml.job_id:
-            covered_failed_job_ids.add(ml.job_id)
-        default_detail = (
-            f"{_market_name(ml.marketplace)} listing result was not confirmed."
-            if ml.state == "unknown"
-            else f"{_market_name(ml.marketplace)} listing error."
-        )
-        detail = (ml.error or default_detail).strip()
-        own = (ml.marketplace_message or "").strip()
-        if own and own.casefold() not in detail.casefold():
-            detail = f"{detail} {own}"
-        items.append({
-            "key": f"publish-error:{ml.conversation_id}:{ml.marketplace}",
-            "kind": "failed_job",
-            "priority": "high",
-            "title": conv.title or "Untitled listing",
-            "detail": f"{_market_name(ml.marketplace)}: {detail[:180]}",
-            "action_label": "Fix listing",
-            "target": {"view": "listings", "conversation_id": ml.conversation_id},
-            "occurred_at": _iso(ml.updated_at),
-            # A new attempt runs as a new job; background saves (a price or
-            # inventory read) touch updated_at and must not undo a Resolve.
-            "fingerprint": _fingerprint(ml.state, ml.error, ml.marketplace_message, ml.job_id),
-        })
-
-    ranked_jobs = (
-        select(
-            Job.id,
-            Job.conversation_id,
-            Job.status,
-            Job.current_step,
-            Job.last_error,
-            Job.updated_at,
-            Job.created_at,
-            func.row_number()
-            .over(
-                partition_by=Job.conversation_id,
-                order_by=(Job.created_at.desc().nulls_last(), Job.id.desc()),
+    if need_failed_jobs:
+        emit_failed_job = "failed_job" not in hidden
+        for ml in failed_listings:
+            if not ml.error and ml.state not in _FAILED_LISTING_STATES:
+                continue
+            if ml.state in LIVE_STATES and ml.error_code in NON_FAILURE_WARNING_CODES:
+                continue
+            conv = conv_by_id.get(ml.conversation_id)
+            if conv is None:
+                continue
+            if ml.job_id:
+                covered_failed_job_ids.add(ml.job_id)
+            if not emit_failed_job:
+                continue
+            default_detail = (
+                f"{_market_name(ml.marketplace)} listing result was not confirmed."
+                if ml.state == "unknown"
+                else f"{_market_name(ml.marketplace)} listing error."
             )
-            .label("position"),
-        )
-        .subquery()
-    )
-    failed_latest_jobs = db.execute(
-        select(
-            ranked_jobs.c.id,
-            ranked_jobs.c.conversation_id,
-            ranked_jobs.c.current_step,
-            ranked_jobs.c.last_error,
-            ranked_jobs.c.updated_at,
-            ranked_jobs.c.created_at,
-            Conversation.notes,
-        )
-        .join(Conversation, Conversation.id == ranked_jobs.c.conversation_id)
-        .where(ranked_jobs.c.position == 1, ranked_jobs.c.status == "failed")
-    ).all()
-    for job in failed_latest_jobs:
-        if job.id in covered_failed_job_ids:
-            continue
-        # Share, offer, and bundle jobs are promotions, not listing publishes.
-        if job.current_step == _PROMOTION_JOB_STEP:
-            continue
-        conv_id = job.conversation_id
-        conv = conv_by_id.get(conv_id)
-        if conv is None:
-            continue
-        marketplace = _listing_job_marketplace(job.current_step)
-        if marketplace is not None and (conv_id, marketplace) in live_ok_pairs:
-            # The listing is now live and healthy; the failed attempt was corrected.
-            continue
-        if _delist_resolved(job.current_step, job.last_error, job.notes):
-            continue
-        covered_failed_job_ids.add(job.id)
-        detail = (job.last_error or "A recent listing job failed.").strip()
-        items.append({
-            "key": f"failed-job:{conv_id}:{job.id}",
-            "kind": "failed_job",
-            "priority": "high",
-            "title": conv.title or "Untitled listing",
-            "detail": detail[:200],
-            "action_label": "Inspect listing",
-            "target": {"view": "listings", "conversation_id": conv_id},
-            "occurred_at": _iso(job.updated_at or job.created_at),
-            "fingerprint": _fingerprint(job.id, job.current_step, job.last_error),
-        })
+            detail = (ml.error or default_detail).strip()
+            own = (ml.marketplace_message or "").strip()
+            if own and own.casefold() not in detail.casefold():
+                detail = f"{detail} {own}"
+            items.append({
+                "key": f"publish-error:{ml.conversation_id}:{ml.marketplace}",
+                "kind": "failed_job",
+                "priority": "high",
+                "title": conv.title or "Untitled listing",
+                "detail": f"{_market_name(ml.marketplace)}: {detail[:180]}",
+                "action_label": "Fix listing",
+                "target": {"view": "listings", "conversation_id": ml.conversation_id},
+                "occurred_at": _iso(ml.updated_at),
+                # A new attempt runs as a new job; background saves (a price or
+                # inventory read) touch updated_at and must not undo a Resolve.
+                "fingerprint": _fingerprint(ml.state, ml.error, ml.marketplace_message, ml.job_id),
+            })
 
-    # 4. Listings with unsent live edits
-    try:
-        revisions = {
-            conv_id: rev_id
-            for conv_id, rev_id in db.query(Listing.conversation_id, Listing.current_revision_id).all()
-            if rev_id
-        }
-        unsent_ids = pending_edit_ids(
-            db, conversations, revisions, commit_backfill=False, preloaded_live_revisions=live_revs,
+        ranked_jobs = (
+            select(
+                Job.id,
+                Job.conversation_id,
+                Job.status,
+                Job.current_step,
+                Job.last_error,
+                Job.updated_at,
+                Job.created_at,
+                func.row_number()
+                .over(
+                    partition_by=Job.conversation_id,
+                    order_by=(Job.created_at.desc().nulls_last(), Job.id.desc()),
+                )
+                .label("position"),
+            )
+            .subquery()
         )
-        for conv_id in sorted(unsent_ids):
+        failed_latest_jobs = db.execute(
+            select(
+                ranked_jobs.c.id,
+                ranked_jobs.c.conversation_id,
+                ranked_jobs.c.current_step,
+                ranked_jobs.c.last_error,
+                ranked_jobs.c.updated_at,
+                ranked_jobs.c.created_at,
+            )
+            .where(ranked_jobs.c.position == 1, ranked_jobs.c.status == "failed")
+        ).all()
+        for job in failed_latest_jobs:
+            if job.id in covered_failed_job_ids:
+                continue
+            # Share, offer, and bundle jobs are promotions, not listing publishes.
+            if job.current_step == _PROMOTION_JOB_STEP:
+                continue
+            conv_id = job.conversation_id
             conv = conv_by_id.get(conv_id)
             if conv is None:
                 continue
+            marketplace = _listing_job_marketplace(job.current_step)
+            if marketplace is not None and (conv_id, marketplace) in live_ok_pairs:
+                # The listing is now live and healthy; the failed attempt was corrected.
+                continue
+            if _delist_resolved(job.current_step, job.last_error, sale_check_notes.get(conv_id)):
+                continue
+            covered_failed_job_ids.add(job.id)
+            if not emit_failed_job:
+                continue
+            detail = (job.last_error or "A recent listing job failed.").strip()
             items.append({
-                "key": f"unsent:{conv_id}",
-                "kind": "unsent_edits",
-                "priority": "medium",
+                "key": f"failed-job:{conv_id}:{job.id}",
+                "kind": "failed_job",
+                "priority": "high",
                 "title": conv.title or "Untitled listing",
-                "detail": "Saved local edits have not been sent to live marketplaces yet.",
-                "action_label": "Review edits",
+                "detail": detail[:200],
+                "action_label": "Inspect listing",
                 "target": {"view": "listings", "conversation_id": conv_id},
-                "occurred_at": _iso(conv.updated_at),
-                # The saved version not yet sent: another edit makes a new one.
-                "fingerprint": _fingerprint(revisions.get(conv_id)),
+                "occurred_at": _iso(job.updated_at or job.created_at),
+                "fingerprint": _fingerprint(job.id, job.current_step, job.last_error),
             })
-    except Exception as exc:
-        _recover_read_error(db, exc)
+
+    # 4. Listings with unsent live edits
+    if need_unsent_edits:
+        try:
+            revisions = (
+                preloaded_revisions
+                if preloaded_revisions is not None
+                else {
+                    conv_id: rev_id
+                    for conv_id, rev_id in db.query(Listing.conversation_id, Listing.current_revision_id).all()
+                    if rev_id
+                }
+            )
+            unsent_ids = pending_edit_ids(
+                db, conversations, revisions, commit_backfill=False, preloaded_live_revisions=live_revs,
+            )
+            for conv_id in sorted(unsent_ids):
+                conv = conv_by_id.get(conv_id)
+                if conv is None:
+                    continue
+                items.append({
+                    "key": f"unsent:{conv_id}",
+                    "kind": "unsent_edits",
+                    "priority": "medium",
+                    "title": conv.title or "Untitled listing",
+                    "detail": "Saved local edits have not been sent to live marketplaces yet.",
+                    "action_label": "Review edits",
+                    "target": {"view": "listings", "conversation_id": conv_id},
+                    "occurred_at": _iso(conv.updated_at),
+                    # The saved version not yet sent: another edit makes a new one.
+                    "fingerprint": _fingerprint(revisions.get(conv_id)),
+                })
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
     # 4b. Refunded or cancelled sales still needing return, restock, or relist review
-    try:
-        refunded = (
-            db.query(MarketplaceSale, SaleReturn.id)
-            .outerjoin(SaleReturn, SaleReturn.sale_id == MarketplaceSale.id)
-            .filter(
-                MarketplaceSale.order_status.in_(("refunded", "cancelled")),
-                MarketplaceSale.conversation_id.isnot(None),
-                SaleReturn.id.is_(None),
+    if need_return_review:
+        try:
+            refunded = (
+                db.query(MarketplaceSale, SaleReturn.id)
+                .outerjoin(SaleReturn, SaleReturn.sale_id == MarketplaceSale.id)
+                .filter(
+                    MarketplaceSale.order_status.in_(("refunded", "cancelled")),
+                    MarketplaceSale.conversation_id.isnot(None),
+                    SaleReturn.id.is_(None),
+                )
+                .order_by(MarketplaceSale.received_at.desc())
+                .limit(50)
+                .all()
             )
-            .order_by(MarketplaceSale.received_at.desc())
-            .limit(50)
-            .all()
-        )
-        seen_conversations: set[str] = set()
-        for sale, _return_id in refunded:
-            conv_id = sale.conversation_id
-            if conv_id is None:
-                continue
-            conv = conv_by_id.get(conv_id)
-            if conv is None or conv_id in seen_conversations:
-                continue
-            seen_conversations.add(conv_id)
-            market = _market_name(sale.marketplace)
-            status_label = "Refunded" if sale.order_status == "refunded" else "Cancelled"
-            items.append({
-                "key": f"return-review:{sale.id}",
-                "kind": "return_review",
-                "priority": "medium",
-                "title": conv.title or "Untitled listing",
-                "detail": f"{status_label} on {market}. Record the return, restock, and decide whether to relist.",
-                "action_label": "Review return",
-                "target": {"view": "listings", "conversation_id": conv_id},
-                "occurred_at": _iso(sale.order_updated_at or sale.received_at),
-                "fingerprint": _fingerprint(sale.id, sale.order_status, sale.financial_revision),
-            })
-    except Exception as exc:
-        _recover_read_error(db, exc)
+            seen_conversations: set[str] = set()
+            for sale, _return_id in refunded:
+                conv_id = sale.conversation_id
+                if conv_id is None:
+                    continue
+                conv = conv_by_id.get(conv_id)
+                if conv is None or conv_id in seen_conversations:
+                    continue
+                seen_conversations.add(conv_id)
+                market = _market_name(sale.marketplace)
+                status_label = "Refunded" if sale.order_status == "refunded" else "Cancelled"
+                items.append({
+                    "key": f"return-review:{sale.id}",
+                    "kind": "return_review",
+                    "priority": "medium",
+                    "title": conv.title or "Untitled listing",
+                    "detail": f"{status_label} on {market}. Record the return, restock, and decide whether to relist.",
+                    "action_label": "Review return",
+                    "target": {"view": "listings", "conversation_id": conv_id},
+                    "occurred_at": _iso(sale.order_updated_at or sale.received_at),
+                    "fingerprint": _fingerprint(sale.id, sale.order_status, sale.financial_revision),
+                })
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
     # 5a. Pending automation approvals (waiting for approval)
-    pending_approvals = (
-        db.query(AutomationApproval)
-        .filter(AutomationApproval.status == "pending")
-        .order_by(AutomationApproval.created_at.desc())
-        .all()
-    )
-    for approval in pending_approvals:
-        markets = ", ".join(_market_name(m) for m in (approval.marketplaces or []))
-        action = {"publish": "list", "delist": "delist", "relist": "relist", "update": "update"}.get(
-            str(approval.action or ""), str(approval.action or "change")
+    if need_pending_approval:
+        pending_approvals = (
+            db.query(AutomationApproval)
+            .filter(AutomationApproval.status == "pending")
+            .order_by(AutomationApproval.created_at.desc())
+            .all()
         )
-        items.append({
-            "key": f"approval:{approval.id}",
-            "kind": "pending_approval",
-            "priority": "medium",
-            "title": approval.title or "Automation change waiting for approval",
-            "detail": f"Waiting for approval to {action}{f' on {markets}' if markets else ''}.",
-            "action_label": "Review approval",
-            "target": {"view": "automations", "conversation_id": approval.conversation_id},
-            "occurred_at": _iso(approval.created_at),
-            "fingerprint": _fingerprint(approval.status, approval.review_basis, _iso(approval.created_at)),
-        })
-
-    gaps, covered_relist_pairs = _relist_gap_items(db)
-    items.extend(gaps)
-
-    # 5c. Unresolved Auto-Relist failures and unconfirmed outcomes (#2356)
-    try:
-        items.extend(
-            _collect_auto_relist_attention(
-                db,
-                conv_by_id,
-                now_utc=now_utc,
-                covered_relist_pairs=covered_relist_pairs,
-                covered_failed_job_ids=covered_failed_job_ids,
+        for approval in pending_approvals:
+            markets = ", ".join(_market_name(m) for m in (approval.marketplaces or []))
+            action = {"publish": "list", "delist": "delist", "relist": "relist", "update": "update"}.get(
+                str(approval.action or ""), str(approval.action or "change")
             )
-        )
-    except Exception as exc:
-        _recover_read_error(db, exc)
+            items.append({
+                "key": f"approval:{approval.id}",
+                "kind": "pending_approval",
+                "priority": "medium",
+                "title": approval.title or "Automation change waiting for approval",
+                "detail": f"Waiting for approval to {action}{f' on {markets}' if markets else ''}.",
+                "action_label": "Review approval",
+                "target": {"view": "automations", "conversation_id": approval.conversation_id},
+                "occurred_at": _iso(approval.created_at),
+                "fingerprint": _fingerprint(approval.status, approval.review_basis, _iso(approval.created_at)),
+            })
+
+    if need_relist_gap:
+        gaps, covered_relist_pairs = _relist_gap_items(db)
+        items.extend(gaps)
+
+        # 5c. Unresolved Auto-Relist failures and unconfirmed outcomes (#2356)
+        try:
+            items.extend(
+                _collect_auto_relist_attention(
+                    db,
+                    conv_by_id,
+                    now_utc=now_utc,
+                    covered_relist_pairs=covered_relist_pairs,
+                    covered_failed_job_ids=covered_failed_job_ids,
+                )
+            )
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
     # 5d. Terminal custom scheduled automation run failures (#2356)
-    try:
-        items.extend(_collect_failed_automation_runs(db, now_utc=now_utc))
-    except Exception as exc:
-        _recover_read_error(db, exc)
+    if need_failed_automation_runs:
+        try:
+            items.extend(_collect_failed_automation_runs(db, now_utc=now_utc))
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
     # 6. Potential duplicate / similar listings (read-only, no Storage fetches)
-    try:
-        reviewed_pairs = (
-            {(row.first_id, row.second_id) for row in preloaded_reviews}
-            if preloaded_reviews is not None
-            else None
-        )
-        similar = similar_items.find_similar(
-            db, compute_fingerprints=False, limit=25,
-            include_beyond_limit=lambda a, b: _duplicate_key(a, b) in dismissed_keys,
-            preloaded_facets=preloaded_facets,
-            preloaded_conversations=similar_convs,
-            preloaded_reviewed=reviewed_pairs,
-        )
-        for pair in similar.get("pairs") or []:
-            first = pair.get("first") or {}
-            second = pair.get("second") or {}
-            first_id = str(first.get("id") or "")
-            second_id = str(second.get("id") or "")
-            if not first_id or not second_id:
-                continue
-            reasons = ", ".join(str(r).replace("_", " ") for r in (pair.get("reasons") or []))
-            items.append({
-                "key": _duplicate_key(first_id, second_id),
-                "kind": _DUPLICATE_KIND,
-                "priority": "low",
-                "title": f"Possible duplicate: {first.get('title') or 'Untitled'}",
-                "detail": f"Matches “{second.get('title') or 'Untitled'}” ({reasons or 'similar item'}).",
-                "action_label": "Review duplicates",
-                "target": {"view": "settings", "settings_section": "listings", "target_id": "similar-items"},
-                "occurred_at": None,
-                "fingerprint": _fingerprint(first_id, second_id),
-            })
-    except Exception as exc:
-        _recover_read_error(db, exc)
+    if need_duplicates:
+        try:
+            reviewed_pairs = (
+                {(row.first_id, row.second_id) for row in preloaded_reviews}
+                if preloaded_reviews is not None
+                else None
+            )
+            similar = similar_items.find_similar(
+                db, compute_fingerprints=False, limit=25,
+                include_beyond_limit=lambda a, b: _duplicate_key(a, b) in dismissed_keys,
+                preloaded_facets=preloaded_facets,
+                preloaded_conversations=similar_convs,
+                preloaded_reviewed=reviewed_pairs,
+            )
+            for pair in similar.get("pairs") or []:
+                first = pair.get("first") or {}
+                second = pair.get("second") or {}
+                first_id = str(first.get("id") or "")
+                second_id = str(second.get("id") or "")
+                if not first_id or not second_id:
+                    continue
+                reasons = ", ".join(str(r).replace("_", " ") for r in (pair.get("reasons") or []))
+                items.append({
+                    "key": _duplicate_key(first_id, second_id),
+                    "kind": _DUPLICATE_KIND,
+                    "priority": "low",
+                    "title": f"Possible duplicate: {first.get('title') or 'Untitled'}",
+                    "detail": f"Matches “{second.get('title') or 'Untitled'}” ({reasons or 'similar item'}).",
+                    "action_label": "Review duplicates",
+                    "target": {"view": "settings", "settings_section": "listings", "target_id": "similar-items"},
+                    "occurred_at": None,
+                    "fingerprint": _fingerprint(first_id, second_id),
+                })
+        except Exception as exc:
+            _recover_read_error(db, exc)
 
     items.sort(
         key=lambda item: (
@@ -1529,19 +1656,37 @@ def home_summary(
                 min_start_utc = s_utc
             if e_utc > max_end_utc:
                 max_end_utc = e_utc
-    direct_listed_rows = [
-        (conv_id, listed_at)
-        for conv_id, listed_at in db.query(MarketplaceListing.conversation_id, MarketplaceListing.listed_at)
-        .filter(
-            MarketplaceListing.listed_at.is_not(None),
-            MarketplaceListing.listed_at >= _naive_utc(min_start_utc),
-            MarketplaceListing.listed_at < _naive_utc(max_end_utc),
-        )
-        .all()
-        if conv_id and listed_at is not None
-    ]
+    min_start_naive = _naive_utc(min_start_utc)
+    max_end_naive = _naive_utc(max_end_utc)
+    if analytics_inputs.marketplace_listings is not None:
+        direct_listed_rows = [
+            (ml.conversation_id, ml.listed_at)
+            for ml in analytics_inputs.marketplace_listings
+            if ml.conversation_id
+            and ml.listed_at is not None
+            and min_start_naive <= _naive_utc(ml.listed_at) < max_end_naive
+        ]
+    else:
+        direct_listed_rows = [
+            (conv_id, listed_at)
+            for conv_id, listed_at in db.query(MarketplaceListing.conversation_id, MarketplaceListing.listed_at)
+            .filter(
+                MarketplaceListing.listed_at.is_not(None),
+                MarketplaceListing.listed_at >= min_start_naive,
+                MarketplaceListing.listed_at < max_end_naive,
+            )
+            .all()
+            if conv_id and listed_at is not None
+        ]
 
-    today = _today_summary(db, analytics_rows, now_utc=clock, tz=tz, direct_listed_rows=direct_listed_rows)
+    today = _today_summary(
+        db,
+        analytics_rows,
+        now_utc=clock,
+        tz=tz,
+        direct_listed_rows=direct_listed_rows,
+        preloaded_conv_timestamps=analytics_inputs.conversation_timestamps,
+    )
     goals = [
         compute_goal_progress(
             db, goal, analytics_rows, now_utc=clock, tz=tz, direct_listed_rows=direct_listed_rows,
@@ -1565,6 +1710,9 @@ def home_summary(
             now=clock,
             preloaded_facets=preloaded_facets,
             preloaded_similar_convs=preloaded_similar_convs,
+            preloaded_conv_timestamps=analytics_inputs.conversation_timestamps,
+            preloaded_revisions=analytics_inputs.current_revisions,
+            preloaded_ml_rows=analytics_inputs.marketplace_listings,
             preloaded_statuses=analytics_inputs.statuses,
         ),
     }
@@ -1583,7 +1731,12 @@ def _hidden_rows(db: Session, now_utc: datetime) -> tuple[dict[str, AttentionDis
     return snoozed, resolved
 
 
-def _resolved_duplicates(db: Session, *, preloaded_reviews: list[Any] | None = None) -> list[dict[str, Any]]:
+def _resolved_duplicates(
+    db: Session,
+    *,
+    preloaded_reviews: list[Any] | None = None,
+    conv_by_id: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Pairs the seller said are different items, newest first."""
     from anteroom.models.similar_item import SimilarItemReview
 
@@ -1601,7 +1754,14 @@ def _resolved_duplicates(db: Session, *, preloaded_reviews: list[Any] | None = N
             .all()
         )
     ids = {conv_id for row in rows for conv_id in (row.first_id, row.second_id)}
-    titles = dict(db.query(Conversation.id, Conversation.title).filter(Conversation.id.in_(ids)).all()) if ids else {}
+    if conv_by_id is not None:
+        titles = {
+            conv_id: conv.title
+            for conv_id in ids
+            if (conv := conv_by_id.get(conv_id)) is not None
+        }
+    else:
+        titles = dict(db.query(Conversation.id, Conversation.title).filter(Conversation.id.in_(ids)).all()) if ids else {}
     return [
         {
             "key": _duplicate_key(row.first_id, row.second_id),
@@ -1629,7 +1789,8 @@ def email_attention_items(
     if "still_listed" in kinds:
         items.extend(_still_listed_items(db, strict=True, received_by=sales_received_by))
     if "expired_session" in kinds:
-        items.extend(_connection_items(db, clock, strict=True))
+        conn_items, _ = _connection_items(db, clock, strict=True)
+        items.extend(conn_items)
     if "relist_gap" in kinds:
         gaps, _ = _relist_gap_items(db)
         items.extend(gaps)
@@ -1681,6 +1842,9 @@ def attention_inbox(
     now: datetime | None = None,
     preloaded_facets: dict[str, tuple[Any, Any]] | None = None,
     preloaded_similar_convs: list[tuple[str, Any, Any, Any]] | None = None,
+    preloaded_conv_timestamps: dict[str, tuple[datetime | None, datetime | None]] | None = None,
+    preloaded_revisions: dict[str, str] | None = None,
+    preloaded_ml_rows: list[Any] | None = None,
     preloaded_statuses: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Needs Attention split into what shows, what is snoozed and what is resolved."""
@@ -1698,15 +1862,23 @@ def attention_inbox(
             SimilarItemReview.created_at,
         )
         .all()
+        if _DUPLICATE_KIND not in hidden_set
+        else None
     )
+    loaded_conv_by_id: dict[str, Any] | None = {} if _DUPLICATE_KIND not in hidden_set else None
     all_items = _collect_attention_items(
         db,
         now_utc=clock,
         dismissed_keys=set(snoozed_rows),
+        hidden_kinds=hidden_set,
         preloaded_facets=preloaded_facets,
         preloaded_similar_convs=preloaded_similar_convs,
+        preloaded_conv_timestamps=preloaded_conv_timestamps,
+        preloaded_revisions=preloaded_revisions,
+        preloaded_ml_rows=preloaded_ml_rows,
         preloaded_reviews=review_rows,
         preloaded_statuses=preloaded_statuses,
+        out_conv_by_id=loaded_conv_by_id,
     )
 
     active_items: list[dict[str, Any]] = []
@@ -1735,7 +1907,9 @@ def attention_inbox(
             active_items.append(item)
             by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
     if _DUPLICATE_KIND not in hidden_set:
-        resolved_items.extend(_resolved_duplicates(db, preloaded_reviews=review_rows))
+        resolved_items.extend(
+            _resolved_duplicates(db, preloaded_reviews=review_rows, conv_by_id=loaded_conv_by_id)
+        )
 
     return {
         "needs_attention": active_items,
@@ -1952,3 +2126,239 @@ def restore_attention_item(db: Session, *, item_key: str) -> bool:
         ).delete() > 0 or restored
     db.commit()
     return restored
+
+
+def dismiss_attention_items(
+    db: Session,
+    items: Sequence[tuple[str, str]],
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Batch-snooze Needs Attention items in a single upsert and commit."""
+    clock = _utc(now) or datetime.now(UTC)
+    dismissed_at = _naive_utc(clock)
+    expires_at = _naive_utc(clock + timedelta(days=DISMISS_TTL_DAYS))
+    user_id = getattr(db, "user_id", LOCAL_USER_ID)
+
+    rows_by_key: dict[str, dict[str, Any]] = {}
+    for item_key, kind in items:
+        cleaned_key = _clean_key(item_key)
+        rows_by_key[cleaned_key] = {
+            "user_id": user_id,
+            "item_key": cleaned_key,
+            "kind": ((kind or "").strip() or "general")[:40],
+            "dismissed_at": dismissed_at,
+            "expires_at": expires_at,
+            "fingerprint": None,
+        }
+    if not rows_by_key:
+        return []
+
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    statement = insert(AttentionDismissal).values(list(rows_by_key.values()))
+    db.execute(statement.on_conflict_do_update(
+        index_elements=[AttentionDismissal.user_id, AttentionDismissal.item_key],
+        set_={
+            "kind": statement.excluded.kind,
+            "dismissed_at": statement.excluded.dismissed_at,
+            "expires_at": statement.excluded.expires_at,
+            "fingerprint": statement.excluded.fingerprint,
+        },
+    ))
+    db.commit()
+    return [
+        {
+            "item_key": cleaned_key,
+            "dismissed_at": _iso(dismissed_at),
+            "expires_at": _iso(expires_at),
+            "reappears_in_days": DISMISS_TTL_DAYS,
+        }
+        for cleaned_key in rows_by_key
+    ]
+
+
+def resolve_attention_items(
+    db: Session,
+    items: Sequence[tuple[str, str, str]],
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Batch-resolve Needs Attention items in O(1) queries and a single commit.
+
+    Duplicate pairs whose conversations are missing or already merged are routed
+    to ``not_found`` without aborting sibling keys. Exact input ordering is
+    preserved for both ``resolved`` and ``not_found``.
+    """
+    from anteroom.models.similar_item import SimilarItemReview
+
+    if not items:
+        return [], []
+
+    clock = _utc(now) or datetime.now(UTC)
+    resolved_at = _naive_utc(clock)
+    user_id = getattr(db, "user_id", LOCAL_USER_ID)
+
+    ordered_entries: list[tuple[str, tuple[str, str] | None]] = []
+    seen_keys: set[str] = set()
+    non_dup_rows: dict[str, dict[str, Any]] = {}
+    dup_conv_ids: set[str] = set()
+    dup_pairs: list[tuple[str, str]] = []
+
+    for item_key, kind, fingerprint in items:
+        cleaned_key = _clean_key(item_key)
+        pair = _duplicate_pair(cleaned_key)
+        if pair is not None:
+            first, second = sorted(pair)
+            sorted_pair = (first, second)
+            dup_conv_ids.add(first)
+            dup_conv_ids.add(second)
+            dup_pairs.append(sorted_pair)
+            if cleaned_key not in seen_keys:
+                seen_keys.add(cleaned_key)
+                ordered_entries.append((cleaned_key, sorted_pair))
+        else:
+            cleaned_fingerprint = (fingerprint or "").strip()
+            if not cleaned_fingerprint or len(cleaned_fingerprint) > 64:
+                raise ValueError("Invalid attention item fingerprint.")
+            non_dup_rows[cleaned_key] = {
+                "user_id": user_id,
+                "item_key": cleaned_key,
+                "kind": ((kind or "").strip() or "general")[:40],
+                "dismissed_at": resolved_at,
+                "expires_at": None,
+                "fingerprint": cleaned_fingerprint,
+            }
+            if cleaned_key not in seen_keys:
+                seen_keys.add(cleaned_key)
+                ordered_entries.append((cleaned_key, None))
+
+    valid_dup_pairs: set[tuple[str, str]] = set()
+    if dup_pairs:
+        unique_dup_pairs = list(dict.fromkeys(dup_pairs))
+        existing_conv_ids = set(
+            db.scalars(select(Conversation.id).where(Conversation.id.in_(dup_conv_ids))).all()
+        )
+        existing_reviews = {
+            (row.first_id, row.second_id): row
+            for row in db.scalars(
+                select(SimilarItemReview).where(
+                    tuple_(SimilarItemReview.first_id, SimilarItemReview.second_id).in_(unique_dup_pairs)
+                )
+            ).all()
+        }
+        for first, second in unique_dup_pairs:
+            if first == second or first not in existing_conv_ids or second not in existing_conv_ids:
+                continue
+            existing = existing_reviews.get((first, second))
+            if existing is not None and existing.decision == "merged":
+                continue
+            valid_dup_pairs.add((first, second))
+            if existing is None:
+                db.add(SimilarItemReview(first_id=first, second_id=second, decision="dismissed", kept_id=None))
+            else:
+                existing.decision = "dismissed"
+                existing.kept_id = None
+
+        resolved_dup_keys = [
+            cleaned_key
+            for cleaned_key, sorted_pair in ordered_entries
+            if sorted_pair is not None and sorted_pair in valid_dup_pairs
+        ]
+        if resolved_dup_keys:
+            db.execute(delete(AttentionDismissal).where(AttentionDismissal.item_key.in_(resolved_dup_keys)))
+
+    if non_dup_rows:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        statement = insert(AttentionDismissal).values(list(non_dup_rows.values()))
+        db.execute(statement.on_conflict_do_update(
+            index_elements=[AttentionDismissal.user_id, AttentionDismissal.item_key],
+            set_={
+                "kind": statement.excluded.kind,
+                "dismissed_at": statement.excluded.dismissed_at,
+                "expires_at": statement.excluded.expires_at,
+                "fingerprint": statement.excluded.fingerprint,
+            },
+        ))
+
+    if non_dup_rows or valid_dup_pairs:
+        db.commit()
+
+    resolved: list[dict[str, Any]] = []
+    not_found: list[str] = []
+    resolved_iso = _iso(resolved_at)
+    for cleaned_key, sorted_pair in ordered_entries:
+        if sorted_pair is not None:
+            if sorted_pair in valid_dup_pairs:
+                resolved.append({"item_key": cleaned_key, "kind": _DUPLICATE_KIND, "resolved_at": resolved_iso})
+            else:
+                not_found.append(cleaned_key)
+        else:
+            resolved.append({
+                "item_key": cleaned_key,
+                "kind": non_dup_rows[cleaned_key]["kind"],
+                "resolved_at": resolved_iso,
+            })
+    return resolved, not_found
+
+
+def restore_attention_items(db: Session, item_keys: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Batch-restore snoozed or resolved Needs Attention items in 1-2 queries and at most 1 commit."""
+    from anteroom.models.similar_item import SimilarItemReview
+
+    if not item_keys:
+        return [], []
+
+    cleaned_list = [(raw or "").strip() for raw in item_keys]
+    unique_keys = list(dict.fromkeys(key for key in cleaned_list if key))
+    if not unique_keys:
+        return [], list(item_keys)
+
+    deleted_keys = set(
+        db.scalars(
+            delete(AttentionDismissal)
+            .where(AttentionDismissal.item_key.in_(unique_keys))
+            .returning(AttentionDismissal.item_key)
+        ).all()
+    )
+
+    dup_pairs = list(dict.fromkeys(
+        (min(pair[0], pair[1]), max(pair[0], pair[1]))
+        for key in unique_keys
+        if (pair := _duplicate_pair(key)) is not None
+    ))
+    deleted_pairs: set[tuple[str, str]] = set()
+    if dup_pairs:
+        deleted_pairs = {
+            (row[0], row[1])
+            for row in db.execute(
+                delete(SimilarItemReview)
+                .where(
+                    SimilarItemReview.decision == "dismissed",
+                    tuple_(SimilarItemReview.first_id, SimilarItemReview.second_id).in_(dup_pairs),
+                )
+                .returning(SimilarItemReview.first_id, SimilarItemReview.second_id)
+            ).all()
+        }
+
+    restored: list[str] = []
+    not_hidden: list[str] = []
+    for raw_key, cleaned_key in zip(item_keys, cleaned_list, strict=True):
+        if not cleaned_key:
+            not_hidden.append(raw_key)
+            continue
+        key_deleted = cleaned_key in deleted_keys
+        deleted_keys.discard(cleaned_key)
+        pair = _duplicate_pair(cleaned_key)
+        pair_deleted = False
+        if pair is not None:
+            sorted_pair = (min(pair[0], pair[1]), max(pair[0], pair[1]))
+            pair_deleted = sorted_pair in deleted_pairs
+            deleted_pairs.discard(sorted_pair)
+        if key_deleted or pair_deleted:
+            restored.append(cleaned_key)
+        else:
+            not_hidden.append(cleaned_key)
+
+    if restored:
+        db.commit()
+    return restored, not_hidden

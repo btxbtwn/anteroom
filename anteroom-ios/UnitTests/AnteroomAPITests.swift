@@ -64,7 +64,8 @@ final class AnteroomAPITests: XCTestCase {
 
     func testSaveSendsJSONBodyWithExpectedRevision() async throws {
         StubProtocol.answer(.init(status: 200, body: #"{"ok":true,"listing":{"title":"New"},"revision_id":"r2","etsy_eligible":true,"validation":{"valid":true,"errors":[],"warnings":[],"info":[],"can_send":true}}"#))
-        _ = try? await api.saveListing("a", ListingSave(listing: ["title": .string("New")], expectedRevisionID: "r1"))
+        let result = try await api.saveListing("a", ListingSave(listing: ["title": .string("New")], expectedRevisionID: "r1"))
+        XCTAssertEqual(result.revisionID, "r2")
         let sent = try XCTUnwrap(StubProtocol.requests.first)
         XCTAssertEqual(sent.httpMethod, "PUT")
         XCTAssertEqual(sent.url?.path, "/api/conversations/a/listing")
@@ -397,7 +398,7 @@ final class AnteroomAPITests: XCTestCase {
     }
 
     func testSignOutDuringTokenAcquisitionCancelsWrite() async throws {
-        let pause = ExportRetryPause()
+        let pause = ReadRetryPause()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubProtocol.self]
         let authorization = APIAuthorization(
@@ -423,8 +424,33 @@ final class AnteroomAPITests: XCTestCase {
         XCTAssertTrue(StubProtocol.requests.isEmpty, "The retired token must never reach the network")
     }
 
+    @MainActor
+    func testOlderInventoryRetryCannotOverwriteNewerReload() async {
+        let pause = ReadRetryPause()
+        var retry = TestClock().retry
+        retry.sleep = { _ in await pause.sleep() }
+        let model = InventoryModel(api: StubSignIn().api(readRetry: retry))
+        StubProtocol.answer([{ request in
+            guard request.url?.path == "/api/conversations" else { return .init(status: 404, body: "") }
+            let count = StubProtocol.requests.filter { $0.url?.path == "/api/conversations" }.count
+            if count == 1 { return .init(status: 503, body: "") }
+            let id = count == 2 ? "new" : "old"
+            return .init(status: 200, body: """
+            [{"id":"\(id)","title":"Shirt","status":"draft","created_at":"","updated_at":""}]
+            """)
+        }])
+        let older = Task { await model.reload() }
+        await pause.waitUntilSleeping()
+        await model.reload()
+        XCTAssertFalse(model.isLoading)
+        XCTAssertEqual(model.listings.map(\.id), ["new"])
+        await pause.resume()
+        await older.value
+        XCTAssertEqual(model.listings.map(\.id), ["new"])
+    }
+
     func testSignOutStopsSleepingExportAndAllowsNextSellerExport() async throws {
-        let pause = ExportRetryPause()
+        let pause = ReadRetryPause()
         var retry = TestClock().retry
         retry.sleep = { _ in await pause.sleep() }
         let client = signIn.api(readRetry: retry)
@@ -495,8 +521,8 @@ final class AnteroomAPITests: XCTestCase {
     }
 }
 
-/// Holds retry backoff across sign-out without wall-clock timing assumptions.
-private actor ExportRetryPause {
+/// Holds retry backoff across other operations without wall-clock timing assumptions.
+private actor ReadRetryPause {
     private var sleeping = false
     private var observer: CheckedContinuation<Void, Never>?
     private var sleeper: CheckedContinuation<Void, Never>?

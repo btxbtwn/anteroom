@@ -511,8 +511,8 @@ export function CategoryTreeSelect({
 }
 
 /** US categories can use the synced tree; other sites use live category search. */
-export function EbayCategorySelect({ id, value, onChange, disabled }: {
-  id: string; value: string; disabled?: boolean; onChange: (id: string, path: string) => void;
+export function EbayCategorySelect({ id, fieldKey = "direct_category_ids.ebay", value, onChange, disabled }: {
+  id: string; fieldKey?: string; value: string; disabled?: boolean; onChange: (id: string, path: string) => void;
 }) {
   const region = useQuery({ queryKey: ["seller-region"], queryFn: api.settings.sellerRegion });
   const site = region.data?.country;
@@ -526,12 +526,7 @@ export function EbayCategorySelect({ id, value, onChange, disabled }: {
   const leaves = React.useMemo(() => site === "US" ? catalogLeafChoices(tree.data) : [], [site, tree.data]);
   const treeReady = site !== undefined && (site !== "US" || !tree.isPending);
   const searchFallback = treeReady && (leaves.length === 0 || tree.data?.complete === false);
-  const [query, setQuery] = React.useState("");
-  const [search, setSearch] = React.useState("");
-  React.useEffect(() => {
-    const timer = setTimeout(() => setSearch(query.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [query]);
+  const { search, setQuery } = useCategorySearch();
   const result = useQuery({ queryKey: ["ebay-category-search", site, search],
     queryFn: () => api.ebay.read("categories", { q: search }),
     enabled: searchFallback && search.length >= 3 && search !== value, retry: false });
@@ -541,17 +536,21 @@ export function EbayCategorySelect({ id, value, onChange, disabled }: {
   const searchPanel = (
     <>
       {leaves.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Search if the category is not in the list yet.</p>}
-      <SearchableSelect id={leaves.length ? `${id}-search` : id} fieldKey="direct_category_ids.ebay" value={value} disabled={disabled}
+      <SearchableSelect id={leaves.length ? `${id}-search` : id} fieldKey={fieldKey} value={value} disabled={disabled}
         placeholder="Search categories"
         options={[...new Set([value, ...choices.map((row) => row.path)].filter(Boolean))]} onSearch={setQuery}
-        onChange={(label) => { const choice = choices.find((row) => row.path === label); if (choice) onChange(choice.id, choice.path); }} />
+        onChange={(label) => {
+          if (!label) { if (value) onChange("", ""); return; }
+          const choice = choices.find((row) => row.path === label);
+          if (choice) onChange(choice.id, choice.path);
+        }} />
       <p role="status" className="mt-1 text-xs text-muted-foreground">{result.isError ? "eBay category search failed. Check its connection and try again."
         : result.isFetching ? "Searching eBay categories…" : search.length >= 3 && search !== value
           ? `${choices.length} eBay categories found.` : "Type at least 3 characters to search eBay categories."}</p>
     </>
   );
   return <div>
-    {leaves.length > 0 && <CategoryTreeSelect key={value} id={id} fieldKey="direct_category_ids.ebay" value={value} disabled={disabled} choices={leaves}
+    {leaves.length > 0 && <CategoryTreeSelect key={value} id={id} fieldKey={fieldKey} value={value} disabled={disabled} choices={leaves}
       onChange={(choice) => onChange(choice.id, choice.label.split(" > ").join(" › "))} />}
     {searchFallback ? searchPanel : null}
   </div>;
@@ -602,12 +601,7 @@ export function categoryPathOptions(value: string, paths: readonly string[]): st
 export function TreeCategorySelect({ id, marketplace, name, value, onChange, disabled }: {
   id: string; marketplace: "general" | "ebay" | "etsy" | "poshmark" | "mercari" | "depop"; name: string; value: string; onChange: (id: string, path: string) => void; disabled?: boolean;
 }) {
-  const [query, setQuery] = React.useState("");
-  const [search, setSearch] = React.useState("");
-  React.useEffect(() => {
-    const timer = setTimeout(() => setSearch(query.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [query]);
+  const { search, setQuery } = useCategorySearch();
   const result = useQuery({ queryKey: ["catalog-category-search", marketplace, search],
     queryFn: () => api.catalog.searchCategories(search, marketplace), enabled: search.length >= 3 && search !== value, retry: false });
   const choices = (result.data?.results || []).filter((row) => row.kind === "category" && row.marketplace === marketplace);
@@ -838,4 +832,14 @@ export function DependentSelectPair({
       </> : null}
     </div>
   );
+}
+
+function useCategorySearch() {
+  const [query, setQuery] = React.useState("");
+  const [search, setSearch] = React.useState("");
+  React.useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+  return { search, setQuery };
 }

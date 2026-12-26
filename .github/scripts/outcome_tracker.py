@@ -533,16 +533,14 @@ def group_deploy_failures(
 ) -> list[tuple[WorkflowRunRecord, int]]:
     """Collapse repeated scheduled deploy failures on the same head_sha into one entry with a count."""
     grouped: dict[str, tuple[WorkflowRunRecord, int]] = {}
-    order: list[str] = []
     for run in deploy_failures:
         key = run.head_sha or str(run.run_id)
         if key not in grouped:
             grouped[key] = (run, 1)
-            order.append(key)
         else:
             latest, count = grouped[key]
             grouped[key] = (latest if latest.created_at >= run.created_at else run, count + 1)
-    return [grouped[key] for key in order]
+    return list(grouped.values())
 
 
 def render_markdown(report: OutcomeReport) -> str:

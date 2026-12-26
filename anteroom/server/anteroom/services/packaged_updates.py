@@ -435,15 +435,6 @@ def _download_once(
             progress_callback(DOWNLOAD_PROGRESS_CEILING)
 
 
-def _resolve_zip_digest(remote: dict, client: httpx.Client | None = None) -> str | None:
-    digest = remote.get("zip_sha256")
-    if digest:
-        return str(digest)
-    # Older releases only expose the digest on the GitHub API asset record.
-    release = fetch_release(client=client)
-    return _asset_digest(_asset_map(release).get(ZIP_NAME))
-
-
 def _version_key(version: object) -> tuple[int, ...] | None:
     try:
         return tuple(int(part) for part in str(version or "").strip().split("."))
@@ -649,7 +640,8 @@ def prepare_packaged_update(*, force: bool = False, progress_callback=None) -> d
 
     expected_digest = status.get("sha256")
     if not expected_digest:
-        expected_digest = _resolve_zip_digest({"zip_sha256": None})
+        # Older releases only expose the digest on the GitHub API asset record.
+        expected_digest = _asset_digest(_asset_map(fetch_release(client=None)).get(ZIP_NAME))
     staging, new_app = _stage_app(download_url, expected_digest, report, progress_callback)
     prepared = {
         "app_path": app_path,

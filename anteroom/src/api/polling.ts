@@ -1,4 +1,5 @@
 import type { QueryKey } from "@tanstack/react-query";
+import type { Job } from "./types";
 
 /** How often queries re-read while something is running: a send, a generation, a sign-in. */
 export const BUSY_POLL_MS = 2000;
@@ -15,6 +16,10 @@ const OPEN_JOB_STATUSES = new Set(["queued", "awaiting_extension", "dispatched"]
 
 export function isOpenJobStatus(status: string | null | undefined): boolean {
   return OPEN_JOB_STATUSES.has(String(status || ""));
+}
+
+export function isActiveProbe(job: Job, convId: string): boolean {
+  return job.conversation_id === convId && job.mode === "schema_probe" && isOpenJobStatus(job.status);
 }
 
 export function hasOpenJob(jobs: { status?: string | null }[] | undefined): boolean {
@@ -62,11 +67,6 @@ export function conversationJobsPollMs(
   chatBusy: boolean,
 ): number {
   return chatBusy ? pollMs(BUSY_POLL_MS) : jobsPollMs(jobs);
-}
-
-/** Fill logs only change while the send writing them is open. */
-export function fillLogPollMs(jobStatus: string | null | undefined): number {
-  return pollMs(isOpenJobStatus(jobStatus) ? BUSY_POLL_MS : IDLE_POLL_MS);
 }
 
 /** A listing's background work: generation, field fills, a send's readback. */

@@ -23,7 +23,6 @@ class SaleDelistFollowupTest(unittest.TestCase):
     _sales = _H._sales
     _states = _H._states
     _status = _H._status
-    _row = _H._row
 
     def setUp(self):
         _H.setUp(self)
@@ -34,7 +33,7 @@ class SaleDelistFollowupTest(unittest.TestCase):
 
     def _sold(self, *, marketplace="depop", listing_id="shop-classic-tee-136d", status="paid", source="marketplace",
               days_ago=0) -> str:
-        self.conv.notes = merge_notes(self.conv.notes, {"vendooStatus": "active", "vendooMarketplaces": list(self._urls())})
+        self.conv.notes = merge_notes(self.conv.notes, {"vendooStatus": "active", "vendooMarketplaces": list(delist_tests.URLS)})
         when = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days_ago)
         sale = MarketplaceSale(marketplace=marketplace, order_id="o1", line_id="o1-line", listing_id=listing_id, quantity=1,
                                conversation_id=self.conv.id, order_status=status, source=source, sold_at=when,
@@ -42,10 +41,6 @@ class SaleDelistFollowupTest(unittest.TestCase):
         self.db.add(sale)
         self.db.commit()
         return sale.id
-
-    @staticmethod
-    def _urls():
-        return delist_tests.URLS
 
     def _still(self):
         self.db.expire_all()
@@ -228,7 +223,7 @@ class SaleDelistFollowupTest(unittest.TestCase):
         sale_id = self._sold()
         followup._sweep(self.db, act=False)
         response = self.client.post(f"{self.base}/mercari/mark", json={
-            "state": "listed", "url": self._urls()["mercari"],
+            "state": "listed", "url": delist_tests.URLS["mercari"],
         })
         self.assertEqual(response.status_code, 200, response.text)
         [item] = self._still()

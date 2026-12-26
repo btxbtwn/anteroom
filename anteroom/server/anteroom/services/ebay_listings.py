@@ -809,8 +809,6 @@ def best_offer_terms(form: dict, price: str, listing: dict | None = None) -> dic
     fixed = ((form.get("specifics") or {}).get("pricingFormatDetails") or {}).get("fixedPrice") or {}
     if not best_offer_enabled(chosen) or fixed.get("allowBestOffer") is False and not chosen:
         return {"bestOfferEnabled": False}
-    if chosen and not best_offer_enabled(chosen):
-        return {"bestOfferEnabled": False}
     floors = offer_floors(price) or ("", "")
 
     def _amount(raw) -> Decimal | None:
@@ -1313,8 +1311,10 @@ def _cached_aspect_gaps(snapshot: dict, form: dict, context: Context | None = No
 
 async def _revise_by_item_id(client: EbayClient, listing_id: str, fields: dict, terms: dict | None = None,
                              video_ids: list[str] | None = None) -> dict:
-    """``video_ids`` None leaves the video alone; an empty list removes it."""
-    """A pasted eBay link has an item ID and no inventory offer. Revise that listing in place."""
+    """Revise a pasted eBay item ID in place without an inventory offer.
+
+    A video_ids value of None leaves the video alone. An empty list removes it.
+    """
     from xml.etree import ElementTree as ET
 
     from anteroom.services.ebay_actions import owned_listing
@@ -1751,15 +1751,18 @@ def _checked_video_ids(snapshot: dict, binding: dict) -> list[str]:
 
 
 async def _check_update(client: EbayClient, binding: dict, snapshot: dict) -> dict:
+    from anteroom.services.seller_overrides import price_for
+
     title = ebay_title(snapshot)
-    expected = dollars(money_cents(str(snapshot.get("price")))) if listing_format(snapshot)["format"] == FIXED_PRICE else ""
+    chosen = listing_format(snapshot)
+    expected = dollars(money_cents(str(price_for(snapshot, "ebay")))) if chosen["format"] == FIXED_PRICE else ""
     offer_id = str(binding.get("ebay_offer_id") or "")
     listing_id = str(binding.get("listing_id") or binding.get("ebay_listing_id") or "")
     if not offer_id:
         from anteroom.services.ebay_actions import owned_listing
 
         live = await owned_listing(client, listing_id)
-        if (live["title"] != title or str(live.get("price")) != expected
+        if (live["title"] != title or not _same_amount({"value": live.get("price")}, expected)
                 or (_video_choice(snapshot) is not False and sorted(live.get("videoIds") or []) != _checked_video_ids(snapshot, binding))):
             raise ValueError("eBay has not confirmed the update. Check the live listing before trying again.")
         return {"ok": True, "state": "published", "listing_url": _listing_url(listing_id)}
@@ -1769,11 +1772,10 @@ async def _check_update(client: EbayClient, binding: dict, snapshot: dict) -> di
     product = item.get("product")
     if not isinstance(product, dict):
         product = {}
-    chosen = listing_format(snapshot)
     if chosen["format"] == AUCTION:
         same_price = _same_amount((offer.get("pricingSummary") or {}).get("auctionStartPrice"), chosen["start"])
     else:
-        same_price = str((offer.get("pricingSummary") or {}).get("price", {}).get("value") or "") == expected
+        same_price = _same_amount((offer.get("pricingSummary") or {}).get("price"), expected)
     if product.get("title") != title or not same_price:
         raise ValueError("eBay has not confirmed the update. Check the live listing before trying again.")
     if _video_choice(snapshot) is not False and sorted(map(str, product.get("videoIds") or [])) != _checked_video_ids(snapshot, binding):

@@ -26,10 +26,11 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, overload
 
-from sqlalchemy import String, cast, select, update
+from sqlalchemy import String, cast, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from anteroom.services.marketplace_connections import NAMES as MARKETPLACE_DISPLAY_NAMES
 from anteroom.services import listing_persistence
 from anteroom.models.automation import (
     Automation,
@@ -196,7 +197,7 @@ def draft_prompt(prompt: str, *, timezone: str = "UTC", now: datetime | None = N
 def preview(db: Session, body: dict, *, now: datetime | None = None) -> dict:
     spec = compile_spec(body, now=now, allow_incomplete=True)
     moment = now or utcnow()
-    items = select_items(db, spec, moment, persist_price=False)
+    items = select_items(db, spec, moment)
     affected = [item for item in items if item["include"]]
     return {
         "ready": spec["ready"],
@@ -239,8 +240,6 @@ def proposal_from_block(db: Session, block: str, *, question: str = "", now: dat
 
 
 def _proposal_from_block(db: Session, block: str, *, now: datetime | None = None) -> dict:
-    import json
-
     try:
         data = json.loads(block)
     except ValueError:
@@ -384,7 +383,7 @@ def compile_spec(body: dict, *, now: datetime | None = None, allow_incomplete: b
     }
 
 
-def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str | None = None, persist_price: bool = False) -> list[dict]:
+def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str | None = None) -> list[dict]:
     """Every listing the filters can see, with whether this run would touch it and why not."""
     moment = as_utc(now)
     wanted = set(spec.get("marketplaces") or [])
@@ -435,7 +434,6 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     )
 
     items = []
-    new_baselines: list[ItemPriceBaseline] = []
     for conv in conversations:
         listing = listings.get(conv.id) or {}
         notes = parse_notes(conv.notes)
@@ -458,11 +456,6 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
             original = first_prices.get(conv.id)
             if original is None:
                 original = price
-            if persist_price and price is not None and original is not None:
-                baselines[conv.id] = original
-                new_baselines.append(
-                    ItemPriceBaseline(conversation_id=conv.id, original_price=original, created_at=_naive(utcnow()))
-                )
         planned = _plan_price(actions, original, price)
         item = {
             "conversation_id": conv.id,
@@ -481,7 +474,7 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
             "skip_reason": None,
         }
         reason = _skip_reason(
-            db, conv, listing, item, filters, wanted, needs_live, moment, automation_id, actions, planned,
+            conv, listing, item, filters, wanted, needs_live, moment, actions, planned,
             conv_id_filter=conv_id_filter,
             has_price_action=has_price_action,
             needs_listing=needs_listing,
@@ -490,9 +483,6 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
         item["skip_reason"] = reason
         item["include"] = reason is None
         items.append(item)
-    if new_baselines:
-        db.add_all(new_baselines)
-        db.commit()
     items.sort(key=lambda item: (not item["include"], item["title"].lower()))
     return items
 
@@ -668,55 +658,60 @@ def list_open_gaps(db: Session) -> list[dict]:
     return [_gap_view(row) for row in rows]
 
 
-def approval_snapshot(db: Session, conv_id: str, marketplaces: list[str], *, includes_prices: bool = True) -> tuple[str, dict]:
+def approval_snapshot(
+    db: Session,
+    conv_id: str,
+    marketplaces: list[str],
+    *,
+    includes_prices: bool = True,
+    conv: Conversation | None = None,
+    known: dict | None = None,
+    current_revision_id: str | None = None,
+    has_preloaded_revision: bool = False,
+    images: list[tuple] | None = None,
+    videos: list[tuple] | None = None,
+) -> tuple[str, dict]:
     from anteroom.models.conversation import Photo
     from anteroom.models.listing_video import ListingVideo
     from anteroom.services.marketplace_delist import listings
 
-    conv = ConversationRepo(db).get(conv_id)
+    if conv is None:
+        conv = ConversationRepo(db).get(conv_id)
     if conv is None:
         raise AutomationError("This item is no longer in Anteroom.", 404)
     from anteroom.services.marketplace_identity import listing_reference
 
-    known = listings(db, conv_id)
+    known_map = known if known is not None else listings(db, conv_id)
     targets = {}
     for name in marketplaces:
-        entry = known.get(name) or {}
+        entry = known_map.get(name) or {}
         reference = listing_reference(name, entry.get("url"))
         targets[name] = {key: entry.get(key) for key in ("listing_id", "state", "sold_here")}
         targets[name]["url"] = reference[1] if reference else None
-    images = db.query(Photo).filter(Photo.conversation_id == conv_id).order_by(Photo.display_order, Photo.id).all()
-    videos = db.query(ListingVideo).filter_by(conversation_id=conv_id).order_by(ListingVideo.id).all()
-    snapshot = [_current_revision(db, conv_id), conv.title, conv.notes, conv.status, conv.settled_at,
-                [(image.id, image.checksum, image.stored_filename, image.display_order) for image in images],
-                [(video.id, video.checksum, video.stored_filename) for video in videos], targets]
+    image_tuples = (
+        images
+        if images is not None
+        else [
+            (image.id, image.checksum, image.stored_filename, image.display_order)
+            for image in db.query(Photo).filter(Photo.conversation_id == conv_id).order_by(Photo.display_order, Photo.id).all()
+        ]
+    )
+    video_tuples = (
+        videos
+        if videos is not None
+        else [
+            (video.id, video.checksum, video.stored_filename)
+            for video in db.query(ListingVideo).filter_by(conversation_id=conv_id).order_by(ListingVideo.id).all()
+        ]
+    )
+    rev_id = current_revision_id if has_preloaded_revision else _current_revision(db, conv_id)
+    snapshot = [rev_id, conv.title, conv.notes, conv.status, conv.settled_at,
+                image_tuples, video_tuples, targets]
     if includes_prices:
         from anteroom.services.pricing_rules import active_rules
 
         snapshot.append(active_rules())
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest(), targets
-
-
-def live_listing_entries(db: Session, conv_id: str) -> dict:
-    """Each marketplace listing Anteroom knows for this item."""
-    from anteroom.services.marketplace_delist import listings
-
-    return listings(db, conv_id)
-
-
-def should_offer_update_approval(*, local_actions: bool, hold: bool, local_ok: bool, changed: bool) -> bool:
-    """Whether a scheduled run can propose an Update approval at all."""
-    return local_actions and not hold and local_ok and changed
-
-
-def is_live_update_target(entry: object) -> bool:
-    """A live, unsold marketplace entry an Update can be sent to."""
-    return (
-        isinstance(entry, dict)
-        and entry.get("state") == "live"
-        and bool(entry.get("listing_id"))
-        and not entry.get("sold_here")
-    )
 
 
 def update_approval_marketplaces(
@@ -729,13 +724,19 @@ def update_approval_marketplaces(
     changed: bool,
 ) -> list[str]:
     """Named live marketplaces an Update approval should cover, in seller order."""
-    if not should_offer_update_approval(local_actions=local_actions, hold=hold, local_ok=local_ok, changed=changed):
+    if not (local_actions and not hold and local_ok and changed):
         return []
     result: list[str] = []
     for name in marketplaces:
         if name in result:
             continue
-        if is_live_update_target(live.get(name)):
+        entry = live.get(name)
+        if (
+            isinstance(entry, dict)
+            and entry.get("state") == "live"
+            and entry.get("listing_id")
+            and not entry.get("sold_here")
+        ):
             result.append(name)
     return result
 
@@ -799,12 +800,7 @@ def list_pending_approvals(db: Session) -> list[dict]:
         .order_by(AutomationApproval.created_at.asc())
         .all()
     )
-    rules = None
-    if any(row.action == "update" for row in rows):
-        from anteroom.services.pricing_rules import active_rules
-
-        rules = active_rules()
-    return [_approval_view(row, db=db, rules=rules) for row in rows]
+    return _approval_views(db, rows)
 
 
 def get_approval(db: Session, approval_id: str) -> AutomationApproval:
@@ -834,37 +830,60 @@ def mark_approval(db: Session, row: AutomationApproval, status: str) -> dict:
     return _approval_view(row, db=db)
 
 
-def _record_dismissal(db: Session, row: AutomationApproval) -> None:
-    """Mark the pending approval outcome once in the run history, without any marketplace attempt."""
-    runs = db.query(AutomationRun).filter(
-        AutomationRun.automation_id == row.automation_id, cast(AutomationRun.summary, String).contains(row.id),
-    ).all()
+def _record_dismissals(db: Session, rows: list[AutomationApproval]) -> None:
+    """Mark pending approval outcomes in the run history in one batched query, without any marketplace attempt."""
+    if not rows:
+        return
+    automation_ids = {row.automation_id for row in rows}
+    runs = (
+        db.query(AutomationRun)
+        .filter(
+            AutomationRun.automation_id.in_(automation_ids),
+            or_(*(cast(AutomationRun.summary, String).contains(row.id) for row in rows)),
+        )
+        .all()
+    )
+    by_auto_and_conv: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        by_auto_and_conv.setdefault((row.automation_id, row.conversation_id), set()).add(row.id)
     for run in runs:
+        if not isinstance(run.summary, dict):
+            continue
         summary = copy.deepcopy(run.summary)
+        changed = False
         for item in summary.get("items") or []:
-            if item.get("conversation_id") != row.conversation_id:
+            conv_id = item.get("conversation_id")
+            if not conv_id:
                 continue
-            matching = [remote for remote in item.get("remote") or [] if remote.get("approval_id") == row.id]
+            dismissed_ids = by_auto_and_conv.get((run.automation_id, conv_id))
+            if not dismissed_ids:
+                continue
+            matching = [
+                remote for remote in item.get("remote") or []
+                if remote.get("approval_id") in dismissed_ids
+            ]
             if not matching:
                 continue
             item["state"] = "dismissed"
             for remote in matching:
                 if remote.get("type") == "approval":
                     remote["state"] = "dismissed"
-        run.summary = summary
+            changed = True
+        if changed:
+            run.summary = summary
 
 
 def dismiss_approval(db: Session, approval_id: str) -> dict:
     """Dismiss a pending proposal locally. Never calls a marketplace."""
     row = _dismiss_pending_approvals(db, [approval_id])[0]
-    return _approval_view(row, db=db)
+    return _approval_views(db, [row])[0]
 
 
 def bulk_dismiss_approvals(db: Session, approval_ids: list[str]) -> list[dict]:
     """Dismiss several pending proposals together; refuse all if any is no longer pending."""
     ids = list(dict.fromkeys(approval_ids))
     rows = _dismiss_pending_approvals(db, ids)
-    return [_approval_view(row, db=db) for row in rows]
+    return _approval_views(db, rows)
 
 
 def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[AutomationApproval]:
@@ -887,13 +906,16 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
         if len(existing) < len(approval_ids):
             raise AutomationError("That approval is gone.", 404)
         raise AutomationError("This approval was already decided.", 409)
-    db.expire_all()
-    rows = [
-        row for row_id in approval_ids
-        if (row := db.get(AutomationApproval, row_id)) is not None
-    ]
+    loaded = (
+        db.query(AutomationApproval)
+        .filter(AutomationApproval.id.in_(approval_ids))
+        .populate_existing()
+        .all()
+    )
+    rows_by_id = {row.id: row for row in loaded}
+    rows = [rows_by_id[row_id] for row_id in approval_ids if row_id in rows_by_id]
+    _record_dismissals(db, rows)
     for row in rows:
-        _record_dismissal(db, row)
         item_events.record_event(
             db,
             row.conversation_id,
@@ -901,7 +923,13 @@ def _dismiss_pending_approvals(db: Session, approval_ids: list[str]) -> list[Aut
             payload={"approval_id": row.id, "decision": "dismissed", "marketplaces": row.marketplaces},
         )
     db.commit()
-    return rows
+    refreshed = (
+        db.query(AutomationApproval)
+        .filter(AutomationApproval.id.in_(approval_ids))
+        .all()
+    )
+    refreshed_by_id = {row.id: row for row in refreshed}
+    return [refreshed_by_id[row_id] for row_id in approval_ids if row_id in refreshed_by_id]
 
 
 def record_approval_result(db: Session, row: AutomationApproval, result: dict) -> None:
@@ -953,7 +981,14 @@ def _brief_field(value: Any) -> str | None:
     return text if len(text) <= 160 else text[:159] + "…"
 
 
-def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_RULES) -> dict | None:
+def _approval_changes(
+    db: Session,
+    row: AutomationApproval,
+    rules: Any = _UNSET_RULES,
+    *,
+    records_by_conv: dict[str, dict[str, dict[str, Any]]] | None = None,
+    revisions_by_id: dict[str, ListingRevision] | None = None,
+) -> dict | None:
     """What the reviewed Update changes from each marketplace's last-sent revision.
 
     Comparing against the last-sent revision rather than the new revision's local
@@ -962,22 +997,43 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     """
     if row.action != "update" or not row.revision_id:
         return None
-    revision = ListingRepo(db).get_revision(row.revision_id)
+    revision = (
+        revisions_by_id.get(row.revision_id)
+        if revisions_by_id is not None
+        else ListingRepo(db).get_revision(row.revision_id)
+    )
     if revision is None or not isinstance(revision.listing_json, dict):
         return None
-    parent = ListingRepo(db).get_revision(revision.parent_revision_id) if revision.parent_revision_id else None
+    if revision.parent_revision_id:
+        parent = (
+            revisions_by_id.get(revision.parent_revision_id)
+            if revisions_by_id is not None
+            else ListingRepo(db).get_revision(revision.parent_revision_id)
+        )
+    else:
+        parent = None
     parent_json = parent.listing_json if parent is not None and isinstance(parent.listing_json, dict) else None
     after = revision.listing_json
 
-    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    if records_by_conv is not None:
+        records = records_by_conv.get(row.conversation_id) or {}
+    else:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
 
-    records = MarketplaceListingRepo(db).for_conversation(row.conversation_id)
+        records = MarketplaceListingRepo(db).for_conversation(row.conversation_id)
     baselines: dict[str, dict | None] = {}
     known_baselines: list[tuple[datetime, dict]] = []
     for name in row.marketplaces or []:
         record = records.get(name) or {}
         sent_id = record.get("revision_id")
-        sent = ListingRepo(db).get_revision(sent_id) if sent_id else None
+        if sent_id:
+            sent = (
+                revisions_by_id.get(sent_id)
+                if revisions_by_id is not None
+                else ListingRepo(db).get_revision(sent_id)
+            )
+        else:
+            sent = None
         body = sent.listing_json if sent is not None and isinstance(sent.listing_json, dict) else None
         if body is None:
             body = parent_json
@@ -994,14 +1050,14 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     before_price = _number(before.get("price"))
     after_price = _number(after.get("price"))
     price = {"before": before_price, "after": after_price} if before_price != after_price else None
-    market_labels = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
     def before_summary(entries: list[tuple[str, Any]]) -> str | None:
         first = entries[0][1]
         if all(value == first for _name, value in entries):
             return _brief_field(first)
         return "; ".join(
-            f"{market_labels.get(name, name)}: {_brief_field(value) if _brief_field(value) is not None else 'blank'}"
+            f"{MARKETPLACE_DISPLAY_NAMES.get(name, name)}: "
+            f"{_brief_field(value) if _brief_field(value) is not None else 'blank'}"
             for name, value in entries
         )
 
@@ -1047,7 +1103,62 @@ def _approval_changes(db: Session, row: AutomationApproval, rules: Any = _UNSET_
     return {"price": price, "fields": fields, "marketplaces": marketplaces}
 
 
-def _approval_view(row: AutomationApproval, *, db: Session | None = None, rules: Any = _UNSET_RULES) -> dict:
+def _approval_views(db: Session, rows: list[AutomationApproval]) -> list[dict]:
+    if not rows:
+        return []
+    update_rows = [row for row in rows if row.action == "update" and row.revision_id]
+    rules: Any = _UNSET_RULES
+    records_by_conv: dict[str, dict[str, dict[str, Any]]] | None = None
+    revisions_by_id: dict[str, ListingRevision] | None = None
+    if update_rows:
+        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+        from anteroom.services.pricing_rules import active_rules
+
+        rules = active_rules()
+        conv_ids = {row.conversation_id for row in update_rows}
+        records_by_conv = MarketplaceListingRepo(db).for_conversations(conv_ids)
+        rev_ids: set[str] = {row.revision_id for row in update_rows if row.revision_id}
+        for row in update_rows:
+            records = records_by_conv.get(row.conversation_id) or {}
+            for name in row.marketplaces or []:
+                sent_id = (records.get(name) or {}).get("revision_id")
+                if sent_id:
+                    rev_ids.add(sent_id)
+        revisions_by_id = {}
+        if rev_ids:
+            loaded = db.query(ListingRevision).filter(ListingRevision.id.in_(rev_ids)).all()
+            revisions_by_id.update({rev.id: rev for rev in loaded})
+        parent_ids = {
+            rev.parent_revision_id
+            for row in update_rows
+            if row.revision_id
+            and (rev := revisions_by_id.get(row.revision_id)) is not None
+            and rev.parent_revision_id
+            and rev.parent_revision_id not in revisions_by_id
+        }
+        if parent_ids:
+            loaded_parents = db.query(ListingRevision).filter(ListingRevision.id.in_(parent_ids)).all()
+            revisions_by_id.update({rev.id: rev for rev in loaded_parents})
+    return [
+        _approval_view(
+            row,
+            db=db,
+            rules=rules,
+            records_by_conv=records_by_conv,
+            revisions_by_id=revisions_by_id,
+        )
+        for row in rows
+    ]
+
+
+def _approval_view(
+    row: AutomationApproval,
+    *,
+    db: Session | None = None,
+    rules: Any = _UNSET_RULES,
+    records_by_conv: dict[str, dict[str, dict[str, Any]]] | None = None,
+    revisions_by_id: dict[str, ListingRevision] | None = None,
+) -> dict:
     return {
         "id": row.id,
         "automation_id": row.automation_id,
@@ -1061,7 +1172,13 @@ def _approval_view(row: AutomationApproval, *, db: Session | None = None, rules:
         "marketplaces": row.marketplaces or [],
         "status": row.status,
         "state": WAITING_APPROVAL if row.status == "pending" else row.status,
-        "changes": _approval_changes(db, row, rules) if db is not None else None,
+        "changes": _approval_changes(
+            db,
+            row,
+            rules,
+            records_by_conv=records_by_conv,
+            revisions_by_id=revisions_by_id,
+        ) if db is not None else None,
         "created_at": _iso(row.created_at),
         "decided_at": _iso(row.decided_at),
     }
@@ -1578,12 +1695,12 @@ def _plan_price(actions: list[dict], original: float | None, current: float | No
 
 
 def _skip_reason(
-    db, conv, listing, item, filters, wanted, needs_live, now, automation_id, actions, planned,
+    conv, listing, item, filters, wanted, needs_live, now, actions, planned,
     *,
     conv_id_filter: set[str] | None = None,
     has_price_action: bool | None = None,
     needs_listing: bool | None = None,
-    applied_by_conv: dict[str, datetime | None] | None = None,
+    applied_by_conv: dict[str, datetime | None] | None,
 ) -> str | None:
     if (conv.status or "") == "sold":
         return "Sold items are never changed."
@@ -1612,13 +1729,9 @@ def _skip_reason(
             return "It has no listed date."
         if item["age_days"] < min_days:
             return f"Listed {item['age_days']} days, under {filters['min_age_days']}."
-        if automation_id:
-            if applied_by_conv is not None:
-                applied_at = applied_by_conv.get(conv.id)
-                cooled = applied_at is not None and as_utc(applied_at) + timedelta(days=min_days) > as_utc(now)
-            else:
-                cooled = _cooled_down(db, automation_id, conv.id, min_days, now)
-            if cooled:
+        if applied_by_conv is not None:
+            applied_at = applied_by_conv.get(conv.id)
+            if applied_at is not None and as_utc(applied_at) + timedelta(days=min_days) > as_utc(now):
                 return f"Already handled in the last {filters['min_age_days']} days."
     if filters.get("max_age_days") is not None and item["age_days"] is not None and item["age_days"] > int(filters["max_age_days"]):
         return f"Listed {item['age_days']} days, over {filters['max_age_days']}."
@@ -1652,20 +1765,9 @@ def _sold_marketplaces(db: Session, conv_id: str) -> set[str]:
     return sold
 
 
-def _cooled_down(db: Session, automation_id: str, conv_id: str, days: int, now: datetime) -> bool:
-    row = (
-        db.query(AutomationApplication)
-        .filter(AutomationApplication.automation_id == automation_id, AutomationApplication.conversation_id == conv_id)
-        .one_or_none()
-    )
-    if row is None or row.applied_at is None:
-        return False
-    return as_utc(row.applied_at) + timedelta(days=days) > as_utc(now)
-
-
 def _haystack(conv: Conversation, listing: dict) -> str:
     parts = [conv.title or "", listing.get("title"), listing.get("brand"), listing.get("department"), listing.get("category_path"), listing.get("category")]
-    for key in ("ebay_specifics", "poshmark_specifics", "mercari_specifics", "depop_specifics", "etsy_specifics"):
+    for key in _SPECIFICS_KEYS:
         spec = listing.get(key)
         if isinstance(spec, dict):
             path = spec.get("categoryPath") or spec.get("category_path")

@@ -344,7 +344,6 @@ function buildFixtures(numItems = 1000) {
 async function installApiMocks(page, fixtures) {
   const { conversations, analytics, mercariBrands } = fixtures;
   const firstConv = conversations[0];
-  let pnlRequests = 0;
 
   await page.route("**/api/**", async (route) => {
     const req = route.request();
@@ -527,7 +526,6 @@ async function installApiMocks(page, fixtures) {
       });
     }
     if (pathname === "/api/business-expenses/profit-and-loss" || pathname === "/api/business-expenses/report") {
-      pnlRequests += 1;
       return json([
         { currency: "USD", incomplete_sales: 0, lines: [{ label: "Net Profit", amount_cents: 762000 }] },
       ]);
@@ -593,8 +591,6 @@ async function installApiMocks(page, fixtures) {
     }
     return json({});
   });
-
-  return { getPnlRequests: () => pnlRequests };
 }
 
 async function waitDoubleRaf(page) {
@@ -748,13 +744,6 @@ async function run() {
     // 1. AnalyticsPage -> Inventory analytics tab
     // -----------------------------------------------------------------------
     const analyticsNav = page.locator('nav[aria-label="Pages"] button[aria-label="Analytics"]');
-    if (!(await analyticsNav.isVisible().catch(() => false))) {
-      const dbg = await page.evaluate(() => ({
-        navHtml: [...document.querySelectorAll('nav[aria-label="Pages"]')].map((n) => n.outerHTML.slice(0, 500)),
-        buttons: [...document.querySelectorAll("button")].map((b) => ({ aria: b.getAttribute("aria-label"), text: b.textContent?.trim(), disabled: b.disabled })).slice(0, 25),
-      }));
-      console.error("DEBUG PAGE:", JSON.stringify(dbg, null, 2));
-    }
     await analyticsNav.waitFor({ state: "visible", timeout: 5000 });
     await analyticsNav.click();
     await page.getByRole("tab", { name: "Inventory analytics" }).waitFor({ state: "visible", timeout: 10000 });

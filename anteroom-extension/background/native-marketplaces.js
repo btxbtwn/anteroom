@@ -121,9 +121,7 @@ async function nativePhoto(jobId, photo, deadline = Date.now() + 30000) {
   if (!response.ok) throw marketplaceError('Could not load a listing photo.', { code: 'network' });
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length > 20 * 1024 * 1024) throw marketplaceMissing('', [{ field: 'photos', needs: 'photos under 20 MB each' }]);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  return { base64: btoa(binary), name: `${photo.id}.${photo.mime_type === 'image/png' ? 'png' : 'jpg'}`, mime_type: photo.mime_type || 'image/jpeg' };
+  return { bytes, name: `${photo.id}.${photo.mime_type === 'image/png' ? 'png' : 'jpg'}`, mime_type: photo.mime_type || 'image/jpeg' };
 }
 
 function nativeRefusal(error) {
@@ -290,29 +288,6 @@ async function scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettle
     ? Boolean(pending.settled)
     : Boolean(all[keepKey] && isSettled(all[keepKey]));
   return journalPrunePlan(entries, { maxSettled, ttlMs, keepKey, keepSettled, now });
-}
-
-async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled = isStorageJournalSettled }) {
-  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.remove !== 'function') return;
-  const now = Date.now();
-  const index = await readStorageJournalIndex(prefix);
-  if (index === null) {
-    const plan = await scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled }, now, null);
-    if (!plan) return;
-    if (plan.remove.length) {
-      try { await chrome.storage.local.remove(plan.remove); } catch { /* Best-effort cleanup; the next write retries. */ }
-    }
-    return;
-  }
-  const { remove, next } = journalPrunePlan(index, {
-    maxSettled, ttlMs, keepKey, keepSettled: false, now,
-  });
-  if (remove.length) {
-    try { await chrome.storage.local.remove(remove); } catch { /* Best-effort cleanup; the next write retries. */ }
-  }
-  try {
-    await chrome.storage.local.set({ [journalIndexKey(prefix)]: { v: 1, settled: next } });
-  } catch { /* Best-effort cleanup; the next write retries. */ }
 }
 
 async function writeStorageJournal(prefix, key, entry, { maxSettled, ttlMs, isSettled = isStorageJournalSettled }) {

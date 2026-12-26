@@ -99,8 +99,8 @@ private struct EbayDisputeActions: View {
             picked = nil
             Task { await prepare(item) }
         }
-        .sheet(item: Binding(get: { upload.map(IdentifiedAction.init) }, set: { if $0 == nil { upload = nil } })) { wrapped in
-            EbayActionSheet(api: api, action: wrapped.action) { result in
+        .sheet(item: $upload) { action in
+            EbayActionSheet(api: api, action: action) { result in
                 if let receipt = result.receiptId { fileID = receipt }
                 onResult(result)
             }
@@ -120,11 +120,6 @@ private struct EbayDisputeActions: View {
         }
         upload = EbayActions.uploadEvidence(dispute, image: jpeg, mime: "image/jpeg")
     }
-}
-
-private struct IdentifiedAction: Identifiable {
-    let action: EbayAction
-    var id: String { action.id }
 }
 
 /// A campaign's ad, status and report. The ad needs exactly one listing.

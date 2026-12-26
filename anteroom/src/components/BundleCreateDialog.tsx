@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { BundleCreateInput } from "../api/bundles";
+import { formatCents } from "./bundleCost";
 import { marketplaceName } from "./marketplaceNames";
 import { PriceDialog } from "./PriceDropParts";
 import { PageError, PageNote } from "./WorkspacePage";
@@ -19,11 +20,6 @@ function newRequestId(): string {
     for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   }
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function formatCents(cents: number | null): string {
-  if (cents == null) return "—";
-  return `$${(cents / 100).toFixed(2)}`;
 }
 
 export function BundleCreateDialog({

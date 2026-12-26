@@ -196,6 +196,8 @@ def _ts_value(schema: dict) -> str:
     if "enum" in schema:
         return " | ".join(json.dumps(value) for value in schema["enum"])
     kind = schema.get("type")
+    if kind == "null":
+        return "null"
     if kind == "string":
         return "string"
     if kind in ("integer", "number"):

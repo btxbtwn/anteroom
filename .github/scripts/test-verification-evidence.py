@@ -508,7 +508,6 @@ class VerificationEvidence(unittest.TestCase):
         script = ('import { BROWSER_REGRESSIONS, regressionKey } from "./.github/scripts/verify-browser-evidence.mjs";'
                   'console.log(JSON.stringify(BROWSER_REGRESSIONS.map(regressionKey).sort()))')
         import shutil
-        import subprocess
         node = shutil.which('node')
         if node is None:
             self.skipTest('node is not installed')
@@ -586,7 +585,6 @@ class VerificationEvidence(unittest.TestCase):
             evidence.build_source(drifted, TARGET, BASE, 'owner/repo', '42', '2')
 
     def test_committed_incident_manifest_matches_this_repository_history(self):
-        import subprocess
         def real(*args):
             return subprocess.run(['git', '-C', str(ROOT), *args], capture_output=True, text=True, timeout=30)
         manifest = json.loads((ROOT / evidence.INCIDENT_MANIFEST).read_text())
@@ -816,9 +814,8 @@ class VerificationEvidence(unittest.TestCase):
     def test_receipt_cli_only_reads_api_and_cannot_consume_approvals(self):
         text = Path(evidence.__file__).read_text()
         self.assertIn("['gh', 'api', f'repos/{repo}/{path}']", text)
-        for forbidden in ('--method', 'workflow_dispatch', 'deployments', 'gh pr merge'):
-            if forbidden != 'workflow_dispatch':
-                self.assertNotIn(forbidden, text)
+        for forbidden in ('--method', 'deployments', 'gh pr merge'):
+            self.assertNotIn(forbidden, text)
 
 
 class CollectorContract(unittest.TestCase):

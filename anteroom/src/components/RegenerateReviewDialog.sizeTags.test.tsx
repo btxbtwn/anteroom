@@ -62,10 +62,12 @@ function deferred<T>() {
 }
 
 async function openDialog({
+  failDetails = false,
   notesById = {},
   photoCount = 1,
   onRewrite = vi.fn(),
 }: {
+  failDetails?: boolean;
   notesById?: Record<string, string | null>;
   photoCount?: number;
   onRewrite?: () => void;
@@ -73,6 +75,7 @@ async function openDialog({
   vi.spyOn(api.conversations, "regenerateDetails").mockImplementation(async (id) => ({
     notes: notesById[id] ?? null,
   }));
+  if (failDetails) vi.mocked(api.conversations.regenerateDetails).mockRejectedValueOnce(new Error("offline"));
   vi.spyOn(api.conversations, "photos").mockImplementation(async (id) => makePhotos(id, photoCount));
   vi.spyOn(api.conversations, "get").mockImplementation(async (id) => ({
     id,
@@ -97,9 +100,22 @@ async function openDialog({
   ));
   const size = (title: string) => document.querySelector<HTMLInputElement>(`[aria-label="Size for ${title}"]`)!;
   const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name)!;
-  await settle(() => expect(size("Shorts")).toBeTruthy());
+  if (!failDetails) await settle(() => expect(size("Shorts")).toBeTruthy());
   return { root, size, button, update, onRewrite };
 }
+
+it("blocks rewriting when one listing's saved details could not be read", async () => {
+  const { root, button, size } = await openDialog({ failDetails: true });
+  try {
+    expect(document.body.textContent).toContain("Could not load Item Details");
+    expect(size("Shorts")).toBeNull();
+    expect(button("Rewrite 3").disabled).toBe(true);
+    await act(async () => button("Retry").click());
+    await settle(() => expect(size("Shorts")).toBeTruthy());
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 it("loads saved tag sizes, reads blank tags from saved photos and saves edits before rewriting", async () => {
   const read = vi.spyOn(api.sizeTags, "readSaved").mockImplementation(async (id) => tagReads[id]!);

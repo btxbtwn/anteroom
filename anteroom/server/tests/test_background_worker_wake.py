@@ -10,8 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import MetaData, Table, select, text, update
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
-from test_task_signals import ALICE, BOB, hosted, running_task, wait_until  # noqa: F401
+from test_task_signals import ALICE, BOB, hosted, wait_until  # noqa: F401
 from anteroom.database import Base, load_models, make_engine
 from anteroom.models.assistant import AssistantThread
 from anteroom.models.background_task import BackgroundTask

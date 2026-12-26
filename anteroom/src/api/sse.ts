@@ -46,7 +46,7 @@ export async function readSse(
     const { done, value } = await readWithin(reader);
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split("\n\n");
+    const blocks = buffer.split(/\r?\n\r?\n/);
     buffer = blocks.pop() || "";
     for (const block of blocks) dispatch(block, onEvent);
   }
@@ -54,7 +54,7 @@ export async function readSse(
 }
 
 function dispatch(text: string, onEvent: (event: string, data: string) => void): void {
-  for (const block of text.split("\n\n")) {
+  for (const block of text.split(/\r?\n\r?\n/)) {
     let event = "message";
     const data: string[] = [];
     for (const raw of block.split("\n")) {

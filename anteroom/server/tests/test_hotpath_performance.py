@@ -495,14 +495,12 @@ def test_home_summary_reuses_analytics_inputs_with_bounded_queries(migrated_engi
 
 def test_home_summary_preserves_same_sku_duplicate_alerts(migrated_engine):
     """On Postgres, note_fields(SUMMARY_NOTE_KEYS) must keep sku so home_summary matches attention_inbox."""
-    from sqlalchemy.orm import sessionmaker
-
     from anteroom.repositories.note_fields import SUMMARY_NOTE_KEYS
 
     assert "sku" in SUMMARY_NOTE_KEYS
     assert "mergedInto" in SUMMARY_NOTE_KEYS
 
-    Session = sessionmaker(bind=migrated_engine, autoflush=False, autocommit=False)
+    _, Session = _make_session(migrated_engine)
     now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
     naive = now.replace(tzinfo=None)
     with Session() as db:

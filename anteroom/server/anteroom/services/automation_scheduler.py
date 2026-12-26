@@ -109,9 +109,6 @@ async def tick(db: Session, *, now: datetime | None = None, executor=None) -> in
                 handled += 1
                 continue
             # A paused task still finishes a run that was already claimed. It does not start a new slot.
-            if automation.status == "paused" and run.origin == "schedule" and run.attempt_count <= 1 and run.status == "running":
-                # Claimed this tick, before a pause could land. Run it: the seller confirmed the slot.
-                pass
             run_id, automation_id = run.id, automation.id
             # End this read: the run's steps open their own short sessions and wait on the model without one.
             db.commit()
@@ -318,7 +315,7 @@ def _pending_items(db: Session, run_id: str, automation_id: str, now: datetime) 
         "actions": actions_for_run(automation),
         "marketplaces": automation.marketplaces or [],
     }
-    items = select_items(db, spec, now, automation_id=automation.id, persist_price=False)
+    items = select_items(db, spec, now, automation_id=automation.id)
     done = {item.get("conversation_id") for item in _summary(run)["items"] if item.get("acted")}
     return [item for item in items if item["include"] and item["conversation_id"] not in done]
 
@@ -371,9 +368,9 @@ def _settle_item(
     hold = bool(publish_actions) or (regenerate is not None and bool(markets))
     live_entries: dict = {}
     if local_actions and not hold and markets:
-        from anteroom.services.automations import live_listing_entries
+        from anteroom.services.marketplace_delist import listings
 
-        live_entries = live_listing_entries(db, item["conversation_id"])
+        live_entries = listings(db, item["conversation_id"])
     remote: list[dict] = []
     error = None
     state = None

@@ -37,7 +37,6 @@ RAGHOUSE_COLLECTION_URL = (
 )
 THRIFT_VINTAGE_BASE_URL = "https://thriftvintagefashion.com"
 THRIFT_VINTAGE_PRODUCTS_URL = "https://thriftvintagefashion.com/products.json?limit=250&page={page}"
-THRIFT_VINTAGE_PAGE_SIZE = 250
 SYNC_INTERVAL_SECONDS = 20 * 60
 STARTUP_DELAY_SECONDS = 45
 FETCH_TIMEOUT_SECONDS = 25.0
@@ -667,18 +666,19 @@ async def _fetch_raghouse_page(
 ) -> str:
     """Fetch one Raghouse in-stock collection page with bounded retry on HTTP 429."""
     url = RAGHOUSE_COLLECTION_URL.format(page=page)
-    for attempt in range(RAGHOUSE_RETRY_ATTEMPTS + 1):
-        response = await asyncio.wait_for(client.get(url), timeout=timeout)
-        if response.status_code == 429 and attempt < RAGHOUSE_RETRY_ATTEMPTS:
-            raw_retry = response.headers.get("Retry-After", "")
-            try:
-                delay = float(raw_retry)
-            except ValueError:
-                delay = 4.0 * (attempt + 1)
-            await asyncio.sleep(min(max(delay, 2.0), 15.0))
-            continue
-        response.raise_for_status()
-        return response.text
+    async with asyncio.timeout(timeout):
+        for attempt in range(RAGHOUSE_RETRY_ATTEMPTS + 1):
+            response = await client.get(url)
+            if response.status_code == 429 and attempt < RAGHOUSE_RETRY_ATTEMPTS:
+                raw_retry = response.headers.get("Retry-After", "")
+                try:
+                    delay = float(raw_retry)
+                except ValueError:
+                    delay = 4.0 * (attempt + 1)
+                await asyncio.sleep(min(max(delay, 2.0), 15.0))
+                continue
+            response.raise_for_status()
+            return response.text
     raise httpx.HTTPError(f"Raghouse page {page} exceeded retry budget")
 
 

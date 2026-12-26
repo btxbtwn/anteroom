@@ -37,9 +37,10 @@ struct SaleForm: Equatable {
         guard let count = Int(quantity.trimmingCharacters(in: .whitespaces)), count >= 1 else {
             return .failure(SaleProblem("Enter how many sold, 1 or more."))
         }
-        let day = calendar.dateComponents([.year, .month, .day], from: soldOn)
-        let todayParts = calendar.dateComponents([.year, .month, .day], from: today)
-        guard let sold = calendar.date(from: day), let now = calendar.date(from: todayParts), sold <= now else {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let day = gregorian.dateComponents([.year, .month, .day], from: soldOn)
+        guard gregorian.compare(soldOn, to: today, toGranularity: .day) != .orderedDescending else {
             return .failure(SaleProblem("Choose the day it sold, today or earlier."))
         }
         let soldOnText = String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0)
@@ -66,18 +67,6 @@ struct SellerSaleInput: Encodable, Equatable {
     let fees: String?
     let shippingCost: String?
     let requestID: String
-
-    init(marketplace: String, soldOn: String, quantity: Int, itemRevenue: String?, shippingCredit: String?,
-         fees: String?, shippingCost: String?, requestID: String) {
-        self.marketplace = marketplace
-        self.soldOn = soldOn
-        self.quantity = quantity
-        self.itemRevenue = itemRevenue
-        self.shippingCredit = shippingCredit
-        self.fees = fees
-        self.shippingCost = shippingCost
-        self.requestID = requestID
-    }
 
     enum CodingKeys: String, CodingKey {
         case marketplace, quantity, currency, fees

@@ -409,7 +409,6 @@ class SellerSessionMiddleware:
                     or (str(client_info[0]) if client_info else "")
                     or "unknown"
                 )
-                from functools import partial
                 from anteroom import database
 
                 loop = asyncio.get_running_loop()
@@ -528,7 +527,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         give_threads(asyncio.get_running_loop())
         from anteroom.services import shared_http
         from anteroom.services.error_alerts import install_alerts, uninstall_alerts
-        alerting = install_alerts() is not None
+        alerting = install_alerts(process_role=app.state.process_role) is not None
         from anteroom.services.error_log import install_assistant_timings
         install_assistant_timings()
         # ORM relationship names must resolve before a route constructs its
@@ -559,10 +558,10 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         app.state.error_report_limit = SellerRateLimit(
             burst=ERROR_REPORT_BURST, per_second=ERROR_REPORT_PER_SECOND,
         )
-        from anteroom.database import engine as database_engine
-        loop_checkouts = LoopCheckoutWarning(database_engine)
+        from anteroom.database import engine
+        loop_checkouts = LoopCheckoutWarning(engine)
         from anteroom.services import chrome_wait_connections
-        watching_chrome_waits = chrome_wait_connections.watch(database_engine)
+        watching_chrome_waits = chrome_wait_connections.watch(engine)
         from anteroom.services import process_handoff
         process_handoff.reset()
         from anteroom.services import worker_pressure
@@ -570,15 +569,15 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         # Memory, children and runner queues once a minute, for #2358.
         stop_pressure = worker_pressure.start_sampler(app.state.process_role)
         from anteroom.services import task_signals
-        if database_engine.dialect.name == 'postgresql':
+        if engine.dialect.name == 'postgresql':
             # Postgres announces queued tasks to the draft worker, and their progress to open streams.
-            task_signals.start(database_engine.url)
+            task_signals.start(engine.url)
         stop_database_watch = None
-        if alerting and app.state.process_role != 'worker' and database_engine.dialect.name == 'postgresql':
+        if alerting and app.state.process_role != 'worker' and engine.dialect.name == 'postgresql':
             # Fly routes on /api/health, which never reads the database: email the
             # operator when /api/ready keeps failing (where error emails are on).
             from anteroom.services import database_watch
-            stop_database_watch = database_watch.start(database_engine, built_revision)
+            stop_database_watch = database_watch.start(engine, built_revision)
         worker = None
         # Lease name -> what starts that set of schedulers (process_handoff.lead).
         starts: dict[str, Callable[[], Callable[[], None]]] = {}
@@ -632,7 +631,6 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
             return start
 
         if app.state.background_worker_enabled:
-            from anteroom.database import engine
             from anteroom.services import (
                 background_worker, hosted_automation_scheduler, hosted_job_watchdog,
                 hosted_offer_scheduler, hosted_promotion_scheduler, hosted_revision_retention, hosted_sale_checks,
@@ -691,10 +689,9 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
                 (hosted_promotion_scheduler.serve, 'anteroom-promotions'),
             ])
 
-        from anteroom.database import engine as handoff_engine
         # Hands the schedulers, Mac and Chrome to the next Machine when this one stops.
         _, handoff = start_background(
-            process_handoff.lead(handoff_engine, starts, stopping.set), 'anteroom-handoff',
+            process_handoff.lead(engine, starts, stopping.set), 'anteroom-handoff',
         )
         app.state.background_worker = worker
         app.state.handoff = handoff
@@ -704,7 +701,7 @@ def create_app(supabase_url: str | None = None, *, web_dir: Path | None = None, 
         finally:
             loop_checkouts.close()
             if watching_chrome_waits:
-                chrome_wait_connections.unwatch(database_engine)
+                chrome_wait_connections.unwatch(engine)
             process_handoff.begin_draining()
             stopping.set()
             from anteroom.services import extension_reconnect

@@ -20,17 +20,22 @@ from anteroom.services.seller_email_unsubscribe import unsubscribe_link
 from test_seller_sessions import USER_ID, client, jwks, session_token, signing_keys  # noqa: F401
 
 
-def test_email_settings_default_to_off_and_persist_per_category_modes(client, signing_keys, monkeypatch):  # noqa: F811
+def _email_settings_db(app, keys, monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     SellerEmailPreference.__table__.create(engine)
     path = "/api/settings/email-alerts"
-    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
+    headers = {"Authorization": f"Bearer {session_token(keys)}"}
 
     def database():
         with Session(engine) as db:
             yield db
 
-    monkeypatch.setitem(client.app.dependency_overrides, get_seller_db, database)
+    monkeypatch.setitem(app.dependency_overrides, get_seller_db, database)
+    return engine, path, headers
+
+
+def test_email_settings_default_to_off_and_persist_per_category_modes(client, signing_keys, monkeypatch):  # noqa: F811
+    engine, path, headers = _email_settings_db(client.app, signing_keys, monkeypatch)
     try:
         assert client.get(path).status_code == 401
         response = client.get(path, headers=headers)
@@ -102,16 +107,7 @@ def test_weekly_review_preview_respects_price_content_setting(client, signing_ke
 
 
 def test_weekly_review_day_is_preserved_when_an_older_client_omits_it(client, signing_keys, monkeypatch):  # noqa: F811
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    SellerEmailPreference.__table__.create(engine)
-    path = "/api/settings/email-alerts"
-    headers = {"Authorization": f"Bearer {session_token(signing_keys)}"}
-
-    def database():
-        with Session(engine) as db:
-            yield db
-
-    monkeypatch.setitem(client.app.dependency_overrides, get_seller_db, database)
+    engine, path, headers = _email_settings_db(client.app, signing_keys, monkeypatch)
     try:
         saved = {
             "enabled": True, "kinds": {"weekly_review": "weekly"}, "weekly_review_day": 3,

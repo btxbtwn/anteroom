@@ -73,6 +73,23 @@ def current_listing(conv_id: str, db: Session) -> tuple[dict, list]:
     return listing, revisions
 
 
+def _current_listing_revision(conv_id: str, db: Session) -> tuple[Any, Any, dict[str, Any]]:
+    """The current Listing row, its current ListingRevision, and a mutable copy of its listing_json."""
+    listing_repo = ListingRepo(db)
+    current_row = listing_repo.get_current(conv_id)
+    revision = (
+        listing_repo.get_revision(current_row.current_revision_id)
+        if current_row is not None and current_row.current_revision_id
+        else None
+    )
+    if revision is None or not isinstance(revision.listing_json, dict):
+        raise PriceDropError(NO_PRICE)
+    listing = copy.deepcopy(revision.listing_json)
+    if listing_price(listing) is None:
+        raise PriceDropError(NO_PRICE)
+    return current_row, revision, listing
+
+
 def apply_price_drop(
     conv_id: str,
     price: float,
@@ -87,18 +104,15 @@ def apply_price_drop(
         sanitize_listing_sizes,
     )
     from anteroom.models.conversation import Conversation
-    from anteroom.models.background_task import BackgroundTask
 
     # Serialize with draft submission before reading the reviewed revision.
     if db.scalar(select(Conversation.id).where(Conversation.id == conv_id).with_for_update()) is None:
         raise PriceDropError(NOT_FOUND, 404)
-    if db.scalar(select(BackgroundTask.id).where(
-            BackgroundTask.conversation_id == conv_id,
-            BackgroundTask.status.in_(("queued", "running"))).limit(1)):
+    if listing_busy(conv_id, db):
         raise PriceDropError(BUSY, 409)
 
-    listing, revisions = current_listing(conv_id, db)
-    if not expected_revision_id or revisions[0].id != expected_revision_id:
+    current_row, revision, listing = _current_listing_revision(conv_id, db)
+    if not expected_revision_id or revision.id != expected_revision_id:
         raise PriceDropError(CHANGED, 409)
     current = listing_price(listing)
     target = whole_dollars(price)
@@ -109,8 +123,6 @@ def apply_price_drop(
             raise PriceDropError(UNCHANGED)
     source = PRICE_RESTART_SOURCE if (allow_increase and current is not None and target > current) else PRICE_DROP_SOURCE
 
-    listing_repo = ListingRepo(db)
-    current_row = listing_repo.get_current(conv_id)
     updated = apply_price_to_listing(listing, target)
     sanitize_listing_sizes(updated)
     propagate_general_size(updated)
@@ -122,12 +134,14 @@ def apply_price_drop(
     validation = validate_listing(updated, len(photos), require_photos=True,
                                   photo_roles=roles_for_conversation(db, conv_id, photos))
     try:
-        revision = listing_persistence.save_revision(listing_repo.db,
+        saved_revision = listing_persistence.save_revision(
+            db,
             conv_id=conv_id,
             listing_json=updated,
             source=source,
             parent_revision_id=expected_revision_id,
             expected_revision_id=expected_revision_id,
+            commit=False,
         )
     except RevisionConflict as exc:
         db.rollback()
@@ -138,7 +152,7 @@ def apply_price_drop(
 
     db.commit()
     return {
-        "revision_id": revision.id,
+        "revision_id": saved_revision.id,
         "price": target,
         "previous_price": current,
         "validation": validation,
@@ -254,38 +268,191 @@ def batch_preview(conv_ids: list[str], db: Session) -> list[dict[str, Any]]:
     return rows
 
 
+def _batch_apply_reads(
+    db: Session,
+    sorted_ids: list[str],
+) -> tuple[set[str], set[str], dict[str, Any], dict[str, Any]]:
+    """Lock target conversations in sorted order and preload busy flags, Listings, and current revisions."""
+    from anteroom.models.background_task import BackgroundTask
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
+    from anteroom.models.listing import Listing, ListingRevision
+
+    existing: set[str] = set()
+    busy: set[str] = set()
+    listings: dict[str, Any] = {}
+    revisions: dict[str, Any] = {}
+    for start in range(0, len(sorted_ids), _ID_BATCH):
+        batch = sorted_ids[start : start + _ID_BATCH]
+        # Lock in ascending conversation_id order to prevent AB-BA deadlocks across concurrent batches.
+        locked = list(
+            db.scalars(
+                select(Conversation.id)
+                .where(Conversation.id.in_(batch))
+                .order_by(Conversation.id)
+                .with_for_update()
+            )
+        )
+        if not locked:
+            continue
+        existing.update(locked)
+        busy.update(
+            conv_id
+            for conv_id in db.scalars(
+                select(BackgroundTask.conversation_id).where(
+                    BackgroundTask.conversation_id.in_(locked),
+                    BackgroundTask.status.in_(("queued", "running")),
+                )
+            )
+            if conv_id
+        )
+        busy.update(
+            conv_id
+            for conv_id in db.scalars(
+                select(Job.conversation_id).where(
+                    Job.conversation_id.in_(locked),
+                    Job.status.in_(ACTIVE_JOB_STATUSES),
+                )
+            )
+            if conv_id
+        )
+        for listing_row, rev_row in db.execute(
+            select(Listing, ListingRevision)
+            .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .where(Listing.conversation_id.in_(locked))
+        ):
+            listings[listing_row.conversation_id] = listing_row
+            if rev_row is not None:
+                revisions[listing_row.conversation_id] = rev_row
+    return existing, busy, listings, revisions
+
+
+def _batch_item_photos(db: Session, conv_ids: list[str]) -> dict[str, list[Any]]:
+    """Item-only photos for each conversation, in display_order, in batched queries."""
+    from anteroom.models.conversation import Photo
+
+    photos_by_conv: dict[str, list[Any]] = {}
+    for start in range(0, len(conv_ids), _ID_BATCH):
+        batch = conv_ids[start : start + _ID_BATCH]
+        for photo in db.scalars(
+            select(Photo)
+            .where(Photo.conversation_id.in_(batch), Photo.marketplace.is_(None))
+            .order_by(Photo.conversation_id, Photo.display_order)
+        ):
+            photos_by_conv.setdefault(photo.conversation_id, []).append(photo)
+    return photos_by_conv
+
+
 def batch_apply(drops: list[dict[str, Any]], db: Session) -> dict[str, list[dict[str, Any]]]:
     """Save each confirmed drop; report the ones that could not be saved instead of stopping.
 
     Each drop is ``{"conversation_id", "price", "expected_revision_id"}``.
     """
-    applied: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    from anteroom.services import activity
+    from anteroom.services.listing_generate import (
+        propagate_general_size,
+        sanitize_listing_sizes,
+    )
+    from anteroom.services.photo_roles import roles_for_conversations
+    from anteroom.services.streaming import active_generation
+
+    unique_drops: list[dict[str, Any]] = []
     seen: set[str] = set()
     for drop in drops:
         conv_id = drop["conversation_id"]
         if conv_id in seen:
             continue
         seen.add(conv_id)
-        if listing_busy(conv_id, db):
+        unique_drops.append(drop)
+    if not unique_drops:
+        return {"applied": [], "skipped": []}
+
+    order = {drop["conversation_id"]: idx for idx, drop in enumerate(unique_drops)}
+    existing, busy, listings, revisions = _batch_apply_reads(db, sorted(seen))
+
+    candidates: list[tuple[dict[str, Any], Any, dict[str, Any], float, int]] = []
+    skipped: list[dict[str, Any]] = []
+    for drop in unique_drops:
+        conv_id = drop["conversation_id"]
+        if conv_id in busy or active_generation(conv_id) or activity.running(conv_id):
             skipped.append({"conversation_id": conv_id, "reason": BUSY})
             continue
-        try:
-            result = apply_price_drop(
-                conv_id,
-                drop["price"],
-                db,
-                expected_revision_id=drop["expected_revision_id"],
-            )
-        except PriceDropError as exc:
-            db.rollback()
-            skipped.append({"conversation_id": conv_id, "reason": str(exc)})
+        if conv_id not in existing:
+            skipped.append({"conversation_id": conv_id, "reason": NOT_FOUND})
             continue
-        applied.append({
-            "conversation_id": conv_id,
-            "revision_id": result["revision_id"],
-            "price": result["price"],
-            "previous_price": result["previous_price"],
-            "valid": result["validation"].valid,
-        })
+        rev = revisions.get(conv_id)
+        if rev is None or not isinstance(rev.listing_json, dict):
+            skipped.append({"conversation_id": conv_id, "reason": NO_PRICE})
+            continue
+        listing = copy.deepcopy(rev.listing_json)
+        current = listing_price(listing)
+        if current is None:
+            skipped.append({"conversation_id": conv_id, "reason": NO_PRICE})
+            continue
+        expected_revision_id = drop["expected_revision_id"]
+        if not expected_revision_id or rev.id != expected_revision_id:
+            skipped.append({"conversation_id": conv_id, "reason": CHANGED})
+            continue
+        target = whole_dollars(drop["price"])
+        if target >= current:
+            skipped.append({"conversation_id": conv_id, "reason": NOT_LOWER})
+            continue
+        candidates.append((drop, listings.get(conv_id), listing, current, target))
+
+    applied: list[dict[str, Any]] = []
+    savepoint_skipped = False
+    if candidates:
+        candidate_ids = [drop["conversation_id"] for drop, *_ in candidates]
+        photos_by_conv = _batch_item_photos(db, candidate_ids)
+        roles_by_conv = roles_for_conversations(db, candidate_ids, photos_by_conv)
+        for drop, current_row, listing, current, target in candidates:
+            conv_id = drop["conversation_id"]
+            expected_revision_id = drop["expected_revision_id"]
+            updated = apply_price_to_listing(listing, target)
+            sanitize_listing_sizes(updated)
+            propagate_general_size(updated)
+            normalize_listing_dropdowns(updated)
+            photos = photos_by_conv.get(conv_id, [])
+            validation = validate_listing(
+                updated,
+                len(photos),
+                require_photos=True,
+                photo_roles=roles_by_conv.get(conv_id, []),
+            )
+            try:
+                with db.begin_nested():
+                    saved_revision = listing_persistence.save_revision(
+                        db,
+                        conv_id=conv_id,
+                        listing_json=updated,
+                        source=PRICE_DROP_SOURCE,
+                        parent_revision_id=expected_revision_id,
+                        expected_revision_id=expected_revision_id,
+                        commit=False,
+                    )
+                    if current_row is not None:
+                        current_row.validation_status = "valid" if validation.valid else "error"
+                        current_row.validation_errors = validation.errors + validation.warnings
+            except RevisionConflict:
+                skipped.append({"conversation_id": conv_id, "reason": CHANGED})
+                savepoint_skipped = True
+                continue
+            except PriceDropError as exc:
+                skipped.append({"conversation_id": conv_id, "reason": str(exc)})
+                savepoint_skipped = True
+                continue
+            applied.append({
+                "conversation_id": conv_id,
+                "revision_id": saved_revision.id,
+                "price": target,
+                "previous_price": current,
+                "valid": validation.valid,
+            })
+
+    if applied:
+        db.commit()
+    else:
+        db.rollback()
+    if savepoint_skipped:
+        skipped.sort(key=lambda row: order[row["conversation_id"]])
     return {"applied": applied, "skipped": skipped}

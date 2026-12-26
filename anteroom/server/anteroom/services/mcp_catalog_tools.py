@@ -669,14 +669,9 @@ def _form_result(
 
 
 def pending_form_reads(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    reads = []
-    for response in body if isinstance(body, list) else [body]:
-        result = response.get("result") if isinstance(response, dict) else None
-        if isinstance(result, dict):
-            for item in result.get("content", []):
-                if isinstance(item, dict) and _FORM_PLACEHOLDER in item:
-                    reads.append((result, item[_FORM_PLACEHOLDER]))
-    return reads
+    from anteroom.services.mcp_http import pending_results
+
+    return pending_results(body, _FORM_PLACEHOLDER)
 
 
 class _FormUnavailable(Exception):

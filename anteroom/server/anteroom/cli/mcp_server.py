@@ -15,7 +15,7 @@ from typing import Any
 
 from anteroom.cli.catalog import load_catalog
 from anteroom.cli.client import AnteroomClient
-from anteroom.cli.config import resolve_target
+from anteroom.cli.config import read_version, resolve_target
 from anteroom.cli.constants import DEFAULT_STREAM_SECONDS, DEFAULT_TIMEOUT
 from anteroom.cli.errors import ApiError, ConfirmRequired, ConnectFailed, UsageError
 from anteroom.cli.execute import arguments_to_namespace, run_command, run_raw
@@ -81,7 +81,7 @@ def _dispatch(method: str | None, params: dict[str, Any], *, transport) -> Any:
         return {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "anteroom", "version": _version()},
+            "serverInfo": {"name": "anteroom", "version": read_version()},
         }
     if method == "ping":
         return {}
@@ -190,14 +190,17 @@ def _input_schema(command: dict[str, Any]) -> dict[str, Any]:
 def _parameter_schema(parameter: dict[str, Any]) -> dict[str, Any]:
     kind = parameter.get("type") or "string"
     schema: dict[str, Any]
+    if parameter["in"] == "file":
+        schema = {"type": "array" if kind == "array" else "string", "description": "Path to a file on this machine"}
+        if kind == "array":
+            schema["items"] = {"type": "string"}
+        return schema
     if kind == "array":
         schema = {"type": "array", "items": {"type": parameter.get("items") or "string"}}
-    elif kind in {"integer", "number", "boolean"}:
+    elif kind in {"integer", "number", "boolean", "object"}:
         schema = {"type": kind}
-    elif kind in {"object", "json"}:
-        schema = {"type": "object" if kind == "object" else {}}
-        if kind == "json":
-            schema = {"description": "JSON value"}
+    elif kind == "json":
+        schema = {}
     else:
         schema = {"type": "string"}
     if parameter.get("enum"):
@@ -206,10 +209,6 @@ def _parameter_schema(parameter: dict[str, Any]) -> dict[str, Any]:
         schema["description"] = f"{parameter['in']}: {parameter['description']}"
     else:
         schema["description"] = parameter["in"]
-    if parameter["in"] == "file":
-        schema = {"type": "string" if parameter.get("type") != "array" else "array", "description": "Path to a file on this machine"}
-        if parameter.get("type") == "array":
-            schema["items"] = {"type": "string"}
     return schema
 
 
@@ -220,10 +219,7 @@ def _call_tool(name: str, arguments: dict[str, Any], *, transport) -> dict[str, 
     target = resolve_target(environment=None, base_url=None)
     client = AnteroomClient(target.base_url, target.token, timeout=DEFAULT_TIMEOUT, transport=transport)
     if name == "anteroom_auth_whoami":
-        try:
-            result = client.call("GET", "/api/health")
-        except (ApiError, ConnectFailed) as exc:
-            raise exc
+        result = client.call("GET", "/api/health")
         payload = envelope(ok=True, status=result["status"], data=result["data"], environment=target.alias, base_url=target.base_url, token=bool(target.token))
         return _text(json.dumps(payload, indent=2))
     if name == "anteroom_api_request":
@@ -292,11 +288,3 @@ def _tool_error(msg_id: Any, message: str) -> dict[str, Any]:
 def _write(outgoing, payload: dict[str, Any]) -> None:
     outgoing.write(json.dumps(payload, default=str) + "\n")
     outgoing.flush()
-
-
-def _version() -> str:
-    path = __import__("pathlib").Path(__file__).resolve().parents[3] / "VERSION"
-    try:
-        return path.read_text(encoding="utf-8").strip() or "0.0.0"
-    except OSError:
-        return "0.0.0"

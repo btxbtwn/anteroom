@@ -167,11 +167,12 @@ export function useSidebarFilters(): SidebarFilterState {
   return useSyncExternalStore(subscribe, getSidebarFilters, getSidebarFilters);
 }
 
-
-onInventoryViewScopeChange(() => {
+function reloadSidebarFilters(): void {
   state = { filters: loadFilters() ?? DEFAULT_LISTING_FILTERS, followed: null };
   listeners.forEach((listener) => listener());
-});
+}
+
+onInventoryViewScopeChange(reloadSidebarFilters);
 
 export function resetSidebarFiltersForTest(): void {
   const key = inventoryViewStorageKey(FILTERS_STORAGE_KEY);
@@ -184,7 +185,4 @@ export function resetSidebarFiltersForTest(): void {
   listeners.forEach((listener) => listener());
 }
 
-export function reloadSidebarFiltersForTest(): void {
-  state = { filters: loadFilters() ?? DEFAULT_LISTING_FILTERS, followed: null };
-  listeners.forEach((listener) => listener());
-}
+export { reloadSidebarFilters as reloadSidebarFiltersForTest };

@@ -123,7 +123,6 @@ class AnteroomClient:
             if response.status_code >= 400:
                 raise ApiError(response.status_code, _detail_message(payload) or response.reason_phrase, payload)
             return {"status": response.status_code, "ok": True, "data": payload, "error": None}
-        raise ConnectFailed(f"Could not read a stream from {self.base_url}")
 
 
 def join_url(base: str, path: str) -> str:

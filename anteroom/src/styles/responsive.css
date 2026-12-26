@@ -297,9 +297,7 @@
     background: var(--color-chrome-glass);
     box-shadow: inset 0 0 0 1px var(--color-chrome-glass-border);
   }
-  input.input,
-  select.input,
-  textarea.input {
+  input.input {
     font-size: var(--text-base);
   }
 
@@ -347,11 +345,6 @@
     .sidebar {
       transition: none;
     }
-  }
-
-  /* The sidebar is an overlay on mobile: there is nothing to collapse it into. */
-  .sidebar-collapse {
-    display: none;
   }
 
   /* The chats panel is a sheet from the right on mobile. */
@@ -450,8 +443,7 @@
   }
 
   .chat-panel,
-  .chat-scroll,
-  .msg {
+  .chat-scroll {
     min-width: 0;
     max-width: 100%;
   }

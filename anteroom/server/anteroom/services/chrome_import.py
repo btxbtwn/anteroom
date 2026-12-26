@@ -14,6 +14,8 @@ import math
 import re
 from types import SimpleNamespace
 
+from rapidfuzz import fuzz as _rapidfuzz
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from anteroom.database import in_worker_session
@@ -46,10 +48,6 @@ class ChromeImportError(RuntimeError):
         self.status_code = status_code
 
 
-def _name(marketplace: str) -> str:
-    return _NAMES[marketplace]
-
-
 def _check(marketplace: str) -> None:
     if marketplace not in MARKETPLACES:
         raise ChromeImportError(404, "Import through Chrome supports Poshmark, Mercari and Depop.")
@@ -62,7 +60,7 @@ def listing_id_from(marketplace: str, value: str) -> str:
     reference = listing_reference(marketplace, text)
     candidate = reference[0] if reference else (text.lower() if marketplace == "poshmark" else text)
     if not _LISTING_ID[marketplace].fullmatch(candidate):
-        raise ChromeImportError(422, f"Paste a {_name(marketplace)} listing link or ID.")
+        raise ChromeImportError(422, f"Paste a {_NAMES[marketplace]} listing link or ID.")
     return candidate
 
 
@@ -90,15 +88,15 @@ async def _ask(marketplace: str, message_type: str, payload: dict) -> dict:
     except (cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError) as exc:
         raise ChromeImportError(503, str(exc)) from exc
     except (browser_bridge.BrowserBridgeError, ChromeReadError) as exc:
-        raise ChromeImportError(503, f"{exc} Then sign in to {_name(marketplace)} in Chrome.") from exc
+        raise ChromeImportError(503, f"{exc} Then sign in to {_NAMES[marketplace]} in Chrome.") from exc
     if not isinstance(reply, dict):
         source = "Cloud" if use_cloud else "Chrome"
-        raise ChromeImportError(502, f"{source} did not return {_name(marketplace)}'s listings.")
+        raise ChromeImportError(502, f"{source} did not return {_NAMES[marketplace]}'s listings.")
     if reply.get("ok") is not True:
         code = reply.get("error_code")
         status = 409 if code in {"busy", "rejected"} else 403 if code == "signed_out" else 429 if code == "rate_limited" else 502
         source = "Cloud" if use_cloud else "Chrome"
-        raise ChromeImportError(status, str(reply.get("error") or f"{source} could not read {_name(marketplace)}."))
+        raise ChromeImportError(status, str(reply.get("error") or f"{source} could not read {_NAMES[marketplace]}."))
     return reply
 
 
@@ -125,8 +123,12 @@ def _text(value, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
+_TITLE_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_THRESHOLD_PCT = MATCH_THRESHOLD * 100.0
+
+
 def title_tokens(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", text.lower()))
+    return set(_TITLE_TOKEN_RE.findall(text.lower()))
 
 
 def title_similarity(a: str, b: str) -> float:
@@ -138,30 +140,118 @@ def title_similarity(a: str, b: str) -> float:
     return max(SequenceMatcher(None, " ".join(sorted(left)), " ".join(sorted(right))).ratio(), overlap)
 
 
+class _MatchCandidates(list[tuple[str, str, set[str]]]):
+    """Drop-in ``list`` of ``(conv_id, title, tokens)`` with precomputed search index."""
+
+    def __init__(self, rows: list[tuple[str, str, set[str]]]) -> None:
+        super().__init__(rows)
+        self.sorted_texts: list[str] = []
+        self.sorted_lens: list[int] = []
+        self.token_lens: list[int] = []
+        self.token_index: dict[str, list[int]] = {}
+        for idx, (_conv_id, _title, tokens) in enumerate(rows):
+            text = " ".join(sorted(tokens))
+            self.sorted_texts.append(text)
+            self.sorted_lens.append(len(text))
+            self.token_lens.append(len(tokens))
+            for tok in tokens:
+                self.token_index.setdefault(tok, []).append(idx)
+
+
 def match_candidates(db: Session) -> list[tuple[str, str, set[str]]]:
     rows = db.query(Conversation.id, Conversation.title).filter(Conversation.title.isnot(None)).all()
-    return [(conv_id, title, title_tokens(title)) for conv_id, title in rows if title and title.strip()]
+    items = [(conv_id, title, title_tokens(title)) for conv_id, title in rows if title and title.strip()]
+    return _MatchCandidates(items)
 
 
 def local_price(db: Session, conv_id: str) -> float | None:
-    from anteroom.models.listing import ListingRevision
-    from anteroom.repositories.queries import ListingRepo
+    from anteroom.models.listing import Listing, ListingRevision
 
-    current = ListingRepo(db).get_current(conv_id)
-    revision = db.get(ListingRevision, current.current_revision_id) if current and current.current_revision_id else None
-    return _price((revision.listing_json or {}).get("price")) if revision else None
+    row = db.execute(
+        select(ListingRevision.inventory_fields, ListingRevision.listing_json)
+        .join(Listing, Listing.current_revision_id == ListingRevision.id)
+        .where(Listing.conversation_id == conv_id)
+    ).first()
+    if row is None:
+        return None
+    fields, raw_json = row
+    if isinstance(fields, dict) and "price" in fields:
+        return _price(fields.get("price"))
+    return _price((raw_json or {}).get("price")) if isinstance(raw_json, dict) else None
 
 
 def close_titles(title: str, items: list[tuple[str, str, set[str]]]) -> list[tuple[float, str, str]]:
     """The items whose titles read like this one, closest first, whether or not they can be suggested."""
     words = title_tokens(title)
-    # Only items that share a word are compared closely.
-    scored = sorted(((title_similarity(title, local), conv_id, local) for conv_id, local, tokens in items if tokens & words), reverse=True)
-    return [entry for entry in scored if entry[0] >= MATCH_THRESHOLD]
+    if not words or not items:
+        return []
+    query_sorted = " ".join(sorted(words))
+    q_len = len(query_sorted)
+    w_len = len(words)
+
+    if isinstance(items, _MatchCandidates):
+        seen: set[int] = set()
+        token_index = items.token_index
+        for tok in words:
+            bucket = token_index.get(tok)
+            if bucket:
+                seen.update(bucket)
+        if not seen:
+            return []
+        sorted_texts = items.sorted_texts
+        sorted_lens = items.sorted_lens
+        token_lens = items.token_lens
+        scored: list[tuple[float, str, str]] = []
+        for idx in seen:
+            conv_id, local, tokens = items[idx]
+            t_len = token_lens[idx]
+            if not t_len:
+                continue
+            overlap = 2.0 * len(words & tokens) / (w_len + t_len)
+            cand_sorted = sorted_texts[idx]
+            if overlap < MATCH_THRESHOLD:
+                c_len = sorted_lens[idx]
+                if 2.0 * min(q_len, c_len) / (q_len + c_len) < MATCH_THRESHOLD:
+                    continue
+                if _rapidfuzz.ratio(query_sorted, cand_sorted) < _THRESHOLD_PCT:
+                    continue
+            score = max(SequenceMatcher(None, query_sorted, cand_sorted).ratio(), overlap)
+            if score >= MATCH_THRESHOLD:
+                scored.append((score, conv_id, local))
+        scored.sort(reverse=True)
+        return scored
+
+    # Plain list passed by callers/tests: still use exact length + rapidfuzz upper bounds.
+    scored_plain: list[tuple[float, str, str]] = []
+    for conv_id, local, tokens in items:
+        if not tokens or not (tokens & words):
+            continue
+        overlap = 2.0 * len(words & tokens) / (w_len + len(tokens))
+        cand_sorted = " ".join(sorted(tokens))
+        if overlap < MATCH_THRESHOLD:
+            c_len = len(cand_sorted)
+            if 2.0 * min(q_len, c_len) / (q_len + c_len) < MATCH_THRESHOLD:
+                continue
+            if _rapidfuzz.ratio(query_sorted, cand_sorted) < _THRESHOLD_PCT:
+                continue
+        score = max(SequenceMatcher(None, query_sorted, cand_sorted).ratio(), overlap)
+        if score >= MATCH_THRESHOLD:
+            scored_plain.append((score, conv_id, local))
+    scored_plain.sort(reverse=True)
+    return scored_plain
 
 
-def suggested_match(db: Session, marketplace: str, listing_id: str, title: str, price: float | None,
-                    items: list[tuple[str, str, set[str]]]) -> dict | None:
+def suggested_match(
+    db: Session,
+    marketplace: str,
+    listing_id: str,
+    title: str,
+    price: float | None,
+    items: list[tuple[str, str, set[str]]],
+    *,
+    rejected: set[str] | None = None,
+    precomputed_close: list[tuple[float, str, str]] | None = None,
+) -> dict | None:
     """The local item that looks most like this listing and has no listing on that marketplace yet.
 
     Only a suggestion: the seller decides whether to link it or import a new item.
@@ -170,10 +260,13 @@ def suggested_match(db: Session, marketplace: str, listing_id: str, title: str, 
     from anteroom.services import import_reviews
     from anteroom.services.marketplace_delist import listings
 
-    rejected = import_reviews.rejected_items(db, marketplace, listing_id)
+    hits = close_titles(title, items) if precomputed_close is None else precomputed_close
+    if not hits:
+        return None
+    rejected_set = import_reviews.rejected_items(db, marketplace, listing_id) if rejected is None else rejected
     # Items already on this marketplace are passed over, so they never hide one that is not.
-    for score, conv_id, local in close_titles(title, items):
-        if conv_id in rejected or marketplace in listings(db, conv_id):
+    for score, conv_id, local in hits:
+        if conv_id in rejected_set or marketplace in listings(db, conv_id):
             continue
         item_price = local_price(db, conv_id)
         return {"conversation_id": conv_id, "title": local, "score": round(score, 2), "price": item_price,
@@ -186,31 +279,42 @@ async def active_listings(marketplace: str, cursor: str | None) -> dict:
     reply = await _ask(marketplace, "marketplace.import.page", {"cursor": cursor})
     raw = reply.get("rows")
     if not isinstance(raw, list):
-        raise ChromeImportError(502, f"Chrome did not return {_name(marketplace)}'s listings.")
+        raise ChromeImportError(502, f"Chrome did not return {_NAMES[marketplace]}'s listings.")
     return await in_worker_session(_page, marketplace, reply, raw)
 
 
 def _page(db: Session, marketplace: str, reply: dict, raw: list) -> dict:
+    from anteroom.services import import_reviews
+
     items = match_candidates(db)
+    valid_entries: list[dict] = [
+        entry for entry in raw[:MAX_ROWS]
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and _LISTING_ID[marketplace].fullmatch(entry["id"])
+    ]
+    listing_ids = [entry["id"] for entry in valid_entries]
+    owners_by_id = inventory_import.owners_for_listings(db, marketplace, listing_ids)
+    rejected_by_id = import_reviews.rejected_items_for_listings(db, marketplace, listing_ids)
     rows = []
-    for entry in raw[:MAX_ROWS]:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not _LISTING_ID[marketplace].fullmatch(entry["id"]):
-            continue
+    for entry in valid_entries:
         listing_id = entry["id"]
         title = _text(entry.get("title"), 255) or listing_id
         price = _price(entry.get("price"))
-        reason, existing, match = None, None, None
-        try:
-            existing = inventory_import.owner(db, marketplace, listing_id)
-        except inventory_import.ImportConflict as exc:
-            reason = str(exc)
+        reason, existing_id, match = None, None, None
+        owner_ids = owners_by_id.get(listing_id) or []
+        if len(owner_ids) > 1:
+            reason = "This listing matches more than one Anteroom item. Resolve the duplicate inventory first."
+        elif len(owner_ids) == 1:
+            existing_id = owner_ids[0]
         if price is None and not reason:
             reason = "This import supports listings priced in USD."
-        if not existing and not reason:
-            match = suggested_match(db, marketplace, listing_id, title, price, items)
+        if not existing_id and not reason:
+            match = suggested_match(
+                db, marketplace, listing_id, title, price, items,
+                rejected=rejected_by_id.get(listing_id, set()),
+            )
         rows.append({"id": listing_id, "title": title, "url": public_listing_url(marketplace, listing_id),
                      "price": f"{price:.2f}" if price is not None else None, "quantity": _quantity(entry.get("quantity")),
-                     "reason": reason, "conversation_id": existing.id if existing else None, "match": match})
+                     "reason": reason, "conversation_id": existing_id, "match": match})
     next_cursor = reply.get("next_cursor")
     next_cursor = next_cursor if isinstance(next_cursor, str) and 0 < len(next_cursor) <= 300 else None
     return {"rows": rows, "total": None, "has_more": next_cursor is not None, "next_cursor": next_cursor,
@@ -244,7 +348,7 @@ def snapshot(marketplace: str, listing: dict) -> tuple[dict, list[str]]:
         # Anteroom's titles are at most 80 characters; the full title stays in the description.
         title = title[:80].rsplit(" ", 1)[0].rstrip(" ,-") or title[:80]
     if not title:
-        raise ChromeImportError(409, f"{_name(marketplace)} did not return a title for this listing.")
+        raise ChromeImportError(409, f"{_NAMES[marketplace]} did not return a title for this listing.")
     if price is None or listing.get("currency") != "USD":
         raise ChromeImportError(409, "This import supports listings priced in USD.")
     quantity = _quantity(listing.get("quantity"))
@@ -446,7 +550,7 @@ async def _read(marketplace: str, listing_id: str) -> dict:
     reply = await _ask(marketplace, "marketplace.import.listing", {"listing_id": listing_id})
     listing = reply.get("listing")
     if not isinstance(listing, dict) or listing.get("id") != listing_id:
-        raise ChromeImportError(409, f"{_name(marketplace)} returned a different listing. Nothing was imported.")
+        raise ChromeImportError(409, f"{_NAMES[marketplace]} returned a different listing. Nothing was imported.")
     return listing
 
 
@@ -475,9 +579,9 @@ async def import_listing(marketplace: str, listing: str, *, unless_matched: bool
     if account is not None:
         signed_in = _account(read.get("account"))
         if signed_in is None:
-            raise ChromeImportError(409, f"Update Anteroom Bridge in Chrome to 0.2.79 or later to import all your {_name(marketplace)} listings at once.")
+            raise ChromeImportError(409, f"Update Anteroom Bridge in Chrome to 0.2.79 or later to import all your {_NAMES[marketplace]} listings at once.")
         if signed_in != account:
-            raise ChromeImportError(409, f"Chrome is signed in to a different {_name(marketplace)} account now. Nothing was imported.")
+            raise ChromeImportError(409, f"Chrome is signed in to a different {_NAMES[marketplace]} account now. Nothing was imported.")
     data, photos = snapshot(marketplace, read)
     try:
         result = await inventory_import.save_owned_listing(marketplace, listing_id, data, photos, lambda: None,

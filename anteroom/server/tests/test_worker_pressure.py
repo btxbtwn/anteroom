@@ -90,9 +90,6 @@ def test_finished_runner_logs_kind_wait_outcome_and_peak_without_seller(caplog, 
     monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "poshmark")
     monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
 
-    async def creds(*_args):
-        return ({"cookies": [], "user_agent": "UA"}, "", 1)
-
     async def runner(marketplace, seller_id, job_id, run_payload, timeout):
         state = worker_pressure.runner_state()
         assert state["running"] == {"marketplace.delete": 1}
@@ -144,3 +141,134 @@ def test_child_peak_rss_reads_vmhwm(tmp_path):
 def test_samples_closely_while_the_process_starts():
     assert worker_pressure.next_wait(0) == worker_pressure.next_wait(119) == 5
     assert worker_pressure.next_wait(120) == 60
+
+
+def test_process_slot_gate_caps_concurrency_across_event_loops():
+    import threading
+    import time
+
+    gate = cloud_marketplace._ProcessSlotGate(1)
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+    entered_first = threading.Event()
+    release_first = threading.Event()
+
+    async def worker(is_first: bool) -> None:
+        nonlocal active, peak
+        async with gate:
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            if is_first:
+                entered_first.set()
+                await asyncio.to_thread(release_first.wait, 5)
+            else:
+                await asyncio.sleep(0.02)
+            with lock:
+                active -= 1
+
+    t1 = threading.Thread(target=lambda: asyncio.run(worker(True)))
+    t2 = threading.Thread(target=lambda: asyncio.run(worker(False)))
+    t1.start()
+    assert entered_first.wait(timeout=5)
+    t2.start()
+    time.sleep(0.05)
+    assert peak == 1
+    release_first.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert peak == 1 and active == 0
+
+
+@pytest.mark.parametrize("when", ["queued", "in_transit", "delivered"])
+def test_cancelled_runner_hands_off_exactly_one_slot(when):
+    async def run():
+        gate = cloud_marketplace._ProcessSlotGate(1)
+        await gate.acquire()
+        first = asyncio.create_task(gate.acquire())
+        second = asyncio.create_task(gate.acquire())
+        await asyncio.sleep(0)  # Both waiters have queued.
+        if when == "queued":
+            first.cancel()
+        gate.release()
+        if when == "delivered":
+            await asyncio.sleep(0)  # Future resolved, task has not resumed yet.
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert await asyncio.wait_for(second, timeout=1)
+        third = asyncio.create_task(gate.acquire())
+        await asyncio.sleep(0)
+        assert not third.done()
+        gate.release()
+        assert await asyncio.wait_for(third, timeout=1)
+        gate.release()
+
+    asyncio.run(run())
+
+
+def test_approved_photos_load_only_after_runner_slot_acquired(monkeypatch):
+    monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "poshmark")
+    monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
+    load_calls: list[int] = []
+    gate = cloud_marketplace._ProcessSlotGate(1)
+
+    async def worker_session(fn, *args):
+        return ({"cookies": [], "user_agent": "UA"}, "", 1) if fn is cloud_marketplace.cloud_sessions.read_credentials_fresh else {}
+
+    def fake_load(approved):
+        load_calls.append(len(approved))
+        return [{"id": "p1", "base64": "YWJj", "mime_type": "image/jpeg"}]
+
+    async def runner(*_args):
+        return {"result": {"ok": True}}
+
+    monkeypatch.setattr(cloud_marketplace, "in_worker_session", worker_session)
+    monkeypatch.setattr(cloud_marketplace, "_load_approved_photos", fake_load)
+    monkeypatch.setattr(cloud_marketplace, "_run_subprocess", runner)
+    monkeypatch.setattr(cloud_marketplace, "_runner_slots", lambda: gate)
+
+    async def run():
+        await gate.acquire()
+        task = asyncio.create_task(
+            cloud_marketplace.execute_local(
+                "poshmark",
+                {"type": "marketplace.execute", "job_id": "job-photo", "payload": {}},
+                approved_photos=[{"id": "p1", "storage_key": "k1"}],
+            )
+        )
+        await asyncio.sleep(0.05)
+        # While queued waiting for the slot, no photos are read or base64-encoded.
+        assert load_calls == []
+        assert worker_pressure.runner_state()["waiting_payload_mb"] == 0
+        gate.release()
+        result = await task
+        assert result == {"ok": True}
+        assert load_calls == [1]
+
+    with use(for_seller(SELLER)):
+        asyncio.run(run())
+
+
+def test_check_cloud_sellers_bounds_concurrent_sellers(monkeypatch):
+    from anteroom.services import cloud_sessions, hosted_sale_checks
+
+    monkeypatch.setattr(hosted_sale_checks, "MAX_CONCURRENT_CLOUD_SELLERS", 2)
+    monkeypatch.setattr(cloud_sessions, "SUPPORTED_CLOUD_MARKETPLACES", ("poshmark",))
+    monkeypatch.setattr(cloud_sessions, "active_owners", lambda _engine, _mp: [f"seller-{i}" for i in range(6)])
+
+    active = 0
+    peak = 0
+
+    async def fake_check(seller: str, markets: tuple[str, ...]) -> None:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.03)
+        active -= 1
+
+    monkeypatch.setattr(hosted_sale_checks, "check_cloud_seller", fake_check)
+    asyncio.run(hosted_sale_checks.check_cloud_sellers(object()))
+    assert peak == 2
+

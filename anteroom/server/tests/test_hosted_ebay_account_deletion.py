@@ -3,9 +3,8 @@ import asyncio
 import json
 
 from test_ebay_account_deletion import TABLES, seed
-from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
+from test_hosted_drafts import BOB, cloud  # noqa: F401
 from test_hosted_marketplaces import _fake_vault
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from sqlalchemy import func, select
 

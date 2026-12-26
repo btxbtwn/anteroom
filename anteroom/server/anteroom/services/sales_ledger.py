@@ -206,7 +206,7 @@ def get_sale(db: Session, sale_id: str) -> dict:
 
 
 def save_financials(db: Session, sale_id: str, body: FinancialSave, *, tz_name: str = "UTC") -> dict:
-    tz = _zone(tz_name)
+    tz = resolve_zone(tz_name)
     if body.sold_on is not None and not date(1970, 1, 1) <= body.sold_on <= datetime.now(tz).date():
         raise LedgerError("Choose a sale date from 1970 through today.")
     with start_gate():
@@ -260,7 +260,7 @@ def save_financials(db: Session, sale_id: str, body: FinancialSave, *, tz_name: 
     return get_sale(db, sale_id)
 
 
-def _zone(tz_name: str | None) -> ZoneInfo:
+def resolve_zone(tz_name: str | None) -> ZoneInfo:
     raw = (tz_name or "").strip() or "UTC"
     try:
         return ZoneInfo(raw)
@@ -285,7 +285,7 @@ def sale_records(db: Session, start: date, end: date, marketplace: str | None = 
                  preloaded_records: list[dict] | None = None):
     from anteroom.services.sales_records import records
 
-    tz = _zone(tz_name)
+    tz = resolve_zone(tz_name)
     if start > end or start < date(1970, 1, 1) or end > datetime.now(tz).date():
         raise LedgerError("Choose a valid date range from 1970 through today.")
     if marketplace is not None and marketplace not in SALE_MARKETPLACES:

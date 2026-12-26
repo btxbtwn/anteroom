@@ -167,8 +167,8 @@ def test_mcp_content_type_and_session_id_validation():
 
 def test_mcp_every_tool_has_a_human_readable_title():
     """Claude and ChatGPT show the title when asking to run a tool; Anthropic's directory requires one."""
-    tools = _rpc(TestClient(app), "tools/list").json()["result"]["tools"]
-    assert tools
+    tools = mcp_http.tool_definitions()
+    assert any(tool["name"] == "set_auto_relist_rule" for tool in tools)
     for tool in tools:
         title = tool.get("title")
         assert isinstance(title, str) and title.strip(), tool["name"]
@@ -1926,6 +1926,50 @@ def test_mcp_listing_photos_apply_exif_orientation(monkeypatch):
     assert _image_sides(content[0]) == (200, 400)
 
 
+def test_mcp_listing_photos_load_concurrently_and_preserve_order(monkeypatch):
+    import threading
+    import time
+
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+    widths = {"k1": 200, "k2": 300, "k3": 400, "k4": 500}
+
+    def fake_read(key, *, timeout):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.12)
+            if key == "k3":
+                raise RuntimeError("storage error")
+            return _jpeg(widths[key], 100)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(mcp_http, "read_photo", fake_read)
+
+    content = [
+        mcp_http._photo_placeholder("p1", "k1", 600),
+        mcp_http._photo_placeholder("p2", "k2", 600),
+        mcp_http._photo_placeholder("p3", "k3", 600),
+        mcp_http._photo_placeholder("p4", "k4", 600),
+    ]
+    pending = [(content, i) for i in range(len(content))]
+    started = time.monotonic()
+    mcp_http.load_pending_photos(pending, deadline=started + 5.0)
+    elapsed = time.monotonic() - started
+
+    assert peak >= 2, f"expected concurrent photo fetches, got peak={peak}"
+    assert elapsed < 0.45, f"expected parallel fetch < 0.45s, took {elapsed:.2f}s"
+    assert _image_sides(content[0]) == (200, 100)
+    assert _image_sides(content[1]) == (300, 100)
+    assert content[2] == {"type": "text", "text": "Photo p3 could not be loaded."}
+    assert _image_sides(content[3]) == (500, 100)
+
+
 def test_hosted_mcp_listing_photos_are_seller_scoped(cloud, signing_keys, monkeypatch):  # noqa: F811
     import httpx
 
@@ -2497,7 +2541,7 @@ def test_mcp_in_flight_concurrency_cap_is_per_seller_and_releases(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, signing_keys, monkeypatch):  # noqa: F811
+def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, monkeypatch):  # noqa: F811
     """Failed auth attempts on /api/mcp and /api/mcp/photo-uploads share state across hosted replicas on Postgres."""
     from anteroom.hosted import create_app
     from anteroom.services import mcp_tokens

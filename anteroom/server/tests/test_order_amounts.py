@@ -206,3 +206,242 @@ def test_checked_orders_wait_before_being_read_again(monkeypatch):
     assert order_amounts._due("etsy", "1") is False
     clock[0] += order_amounts.RECHECK_S
     assert order_amounts._due("etsy", "1") is True
+
+
+def _counted_session_factory(db):
+    """Wrap db's engine/sessionmaker to count session checkouts, active sessions, SELECTs, and commits."""
+    from contextlib import contextmanager
+
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session, sessionmaker
+
+    engine = db.get_bind()
+    maker = sessionmaker(bind=engine)
+    stats = {"sessions": 0, "active": 0, "selects": 0, "commits": 0}
+
+    def before_exec(_conn, _cursor, statement, _parameters, _context, _executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            stats["selects"] += 1
+
+    def after_commit(_session):
+        stats["commits"] += 1
+
+    event.listen(engine, "before_cursor_execute", before_exec)
+    event.listen(Session, "after_commit", after_commit)
+
+    @contextmanager
+    def factory():
+        stats["sessions"] += 1
+        stats["active"] += 1
+        session = maker()
+        try:
+            yield session
+        finally:
+            session.close()
+            stats["active"] -= 1
+
+    def cleanup():
+        event.remove(engine, "before_cursor_execute", before_exec)
+        event.remove(Session, "after_commit", after_commit)
+
+    return factory, stats, cleanup
+
+
+def _seed_etsy_page(db, count: int, *, filled: bool):
+    orders = []
+    for i in range(count):
+        order_id = f"batch-{i:02d}"
+        line_id = f"line-{i:02d}"
+        sale = MarketplaceSale(
+            marketplace="etsy",
+            order_id=order_id,
+            line_id=line_id,
+            listing_id=f"555{i:02d}",
+            quantity=1,
+            order_status="paid",
+            source="marketplace",
+            sold_at=datetime(2026, 10, 1, 12, 0, 0),
+        )
+        if filled:
+            sale.financials = {
+                "currency": "USD",
+                "item_revenue": "25",
+                "shipping_credit": "5.99",
+                "refunds": "3",
+                "fees": None,
+                "shipping_cost": None,
+                "item_cost": None,
+                "order_basis": order_basis(sale),
+                "updated_at": "2026-10-01T12:00:00+00:00",
+                "source": "marketplace",
+            }
+        db.add(sale)
+        row = money_receipt(receipt_id=1000 + i)
+        row["transactions"][0]["transaction_id"] = line_id
+        orders.append((order_id, row))
+    db.commit()
+    return orders
+
+
+def test_record_empty_orders_uses_zero_sessions(recovery):  # noqa: F811
+    factory, stats, cleanup = _counted_session_factory(recovery.db)
+    try:
+        assert asyncio.run(order_amounts.record(factory, "etsy", [], datetime(2026, 10, 2))) == 0
+    finally:
+        cleanup()
+    assert stats == {"sessions": 0, "active": 0, "selects": 0, "commits": 0}
+
+
+def test_record_batches_25_orders_when_none_need_amounts(recovery):  # noqa: F811
+    orders = _seed_etsy_page(recovery.db, 25, filled=True)
+    factory, stats, cleanup = _counted_session_factory(recovery.db)
+    try:
+        changed = asyncio.run(order_amounts.record(factory, "etsy", orders, datetime(2026, 10, 2)))
+    finally:
+        cleanup()
+    assert changed == 0
+    assert stats == {"sessions": 1, "active": 0, "selects": 1, "commits": 0}
+
+
+def test_record_batches_25_orders_when_all_need_amounts(recovery):  # noqa: F811
+    orders = _seed_etsy_page(recovery.db, 25, filled=False)
+    factory, stats, cleanup = _counted_session_factory(recovery.db)
+    try:
+        changed = asyncio.run(order_amounts.record(factory, "etsy", orders, datetime(2026, 10, 2)))
+    finally:
+        cleanup()
+    assert changed == 25
+    assert stats == {"sessions": 2, "active": 0, "selects": 2, "commits": 1}
+    recovery.db.expire_all()
+    sales = recovery.db.query(MarketplaceSale).order_by(MarketplaceSale.order_id).all()
+    assert len(sales) == 25
+    for sale in sales:
+        money = sale.financials
+        assert (money["item_revenue"], money["shipping_credit"], money["refunds"]) == ("25", "5.99", "3")
+        assert money["fees"] is None and money["shipping_cost"] is None
+        assert money["source"] == "marketplace" and money["order_basis"] == order_basis(sale)
+        assert sale.financial_revision == 1
+
+
+def test_record_releases_db_session_before_awaiting_ebay_labels(recovery, monkeypatch):  # noqa: F811
+    sale = MarketplaceSale(
+        marketplace="ebay",
+        order_id=ORDER,
+        line_id="123456789012-1234567",
+        listing_id="123456789012",
+        quantity=1,
+        order_status="paid",
+        source="marketplace",
+        sold_at=datetime(2026, 10, 1, 12, 0, 0),
+    )
+    recovery.db.add(sale)
+    recovery.db.commit()
+    detail = {
+        "orderId": ORDER,
+        "pricingSummary": {"priceSubtotal": usd("40.00"), "deliveryCost": usd("5.00")},
+        "totalMarketplaceFee": usd("4.50"),
+        "paymentSummary": {"refunds": []},
+        "lineItems": [{"legacyItemId": "123456789012", "lineItemCost": usd("40.00")}],
+    }
+    factory, stats, cleanup = _counted_session_factory(recovery.db)
+    observed_active = []
+
+    async def fake_labels(_client, _order_id):
+        observed_active.append(stats["active"])
+        return Decimal("4.25")
+
+    monkeypatch.setattr(order_amounts, "_ebay_labels", fake_labels)
+    try:
+        changed = asyncio.run(order_amounts.record(factory, "ebay", [(ORDER, detail)], datetime(2026, 10, 2), client=object()))
+    finally:
+        cleanup()
+    assert changed == 1
+    assert observed_active == [0]
+    assert stats == {"sessions": 2, "active": 0, "selects": 2, "commits": 1}
+    recovery.db.expire_all()
+    assert recovery.db.query(MarketplaceSale).one().financials["shipping_cost"] == "4.25"
+
+
+def test_record_isolates_per_order_errors_in_parse_and_store_phases(recovery, monkeypatch):  # noqa: F811
+    orders = _seed_etsy_page(recovery.db, 3, filled=False)
+    # Phase 2 failure on order 0, Phase 3 failure on order 1, order 2 succeeds.
+    real_etsy_money = order_amounts.etsy_money
+
+    def flaky_etsy_money(source, lines):
+        if source.get("receipt_id") == 1000:
+            raise RuntimeError("boom parse")
+        return real_etsy_money(source, lines)
+
+    real_line_amounts = order_amounts.line_amounts
+
+    def flaky_line_amounts(order):
+        if order.order_id == "batch-01":
+            raise RuntimeError("boom store")
+        return real_line_amounts(order)
+
+    monkeypatch.setattr(order_amounts, "etsy_money", flaky_etsy_money)
+    monkeypatch.setattr(order_amounts, "line_amounts", flaky_line_amounts)
+    factory, stats, cleanup = _counted_session_factory(recovery.db)
+    try:
+        changed = asyncio.run(order_amounts.record(factory, "etsy", orders, datetime(2026, 10, 2)))
+    finally:
+        cleanup()
+    assert changed == 1
+    assert stats == {"sessions": 2, "active": 0, "selects": 2, "commits": 1}
+    recovery.db.expire_all()
+    by_id = {row.order_id: row for row in recovery.db.query(MarketplaceSale).all()}
+    assert by_id["batch-00"].financials is None and by_id["batch-00"].financial_revision == 0
+    assert by_id["batch-01"].financials is None and by_id["batch-01"].financial_revision == 0
+    assert by_id["batch-02"].financials["item_revenue"] == "25" and by_id["batch-02"].financial_revision == 1
+
+
+def test_record_preserves_due_short_circuit_and_rate_limiting_for_unreadable_and_duplicate_orders(recovery):  # noqa: F811
+    orders = _seed_etsy_page(recovery.db, 3, filled=False)
+    # Mark batch-02 already filled so needs_amounts is False -> _due must NOT be called for it.
+    filled_sale = recovery.db.query(MarketplaceSale).filter_by(order_id="batch-02").one()
+    filled_sale.financials = {
+        "currency": "USD",
+        "item_revenue": "25",
+        "shipping_credit": "5.99",
+        "refunds": "3",
+        "fees": None,
+        "shipping_cost": None,
+        "item_cost": None,
+        "order_basis": order_basis(filled_sale),
+        "updated_at": "2026-10-01T12:00:00+00:00",
+        "source": "marketplace",
+    }
+    recovery.db.commit()
+
+    # batch-00 appears unreadable first, then readable: _due must rate-limit the second entry.
+    # batch-01 appears twice readable: only the first should be processed.
+    # batch-02 is already filled: _due must be short-circuited so it stays unchecked.
+    batch_input = [
+        ("batch-00", None),
+        ("batch-00", orders[0][1]),
+        ("batch-01", orders[1][1]),
+        ("batch-01", orders[1][1]),
+        ("batch-02", orders[2][1]),
+    ]
+    factory, stats, cleanup = _counted_session_factory(recovery.db)
+    try:
+        changed = asyncio.run(order_amounts.record(factory, "etsy", batch_input, datetime(2026, 10, 2)))
+    finally:
+        cleanup()
+    assert changed == 1
+    assert stats == {"sessions": 2, "active": 0, "selects": 2, "commits": 1}
+    recovery.db.expire_all()
+    by_id = {row.order_id: row for row in recovery.db.query(MarketplaceSale).all()}
+    assert by_id["batch-00"].financials is None
+    assert by_id["batch-01"].financials["item_revenue"] == "25" and by_id["batch-01"].financial_revision == 1
+    # batch-00 was rate-limited; batch-02 was short-circuited and NOT added to _checked.
+    assert any(order_id == "batch-00" for _, _, order_id in order_amounts._checked)
+    assert not any(order_id == "batch-02" for _, _, order_id in order_amounts._checked)
+    # Clearing batch-02 financials later within RECHECK_S should fill it immediately.
+    by_id["batch-02"].financials = None
+    recovery.db.commit()
+    factory2, _, cleanup2 = _counted_session_factory(recovery.db)
+    try:
+        assert asyncio.run(order_amounts.record(factory2, "etsy", [("batch-02", orders[2][1])], datetime(2026, 10, 2))) == 1
+    finally:
+        cleanup2()

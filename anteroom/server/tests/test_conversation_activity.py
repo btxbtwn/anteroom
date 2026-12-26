@@ -70,7 +70,7 @@ class ConversationActivityRouteTest(unittest.TestCase):
         app.dependency_overrides[get_db] = override_get_db
         self.sessions = patch("anteroom.database.SessionLocal", sessionmaker(bind=engine))
         self.sessions.start()
-        self.client = TestClient(app)
+        self.client = TestClient(app, base_url="http://127.0.0.1:4318")
 
     def tearDown(self):
         self.sessions.stop()
@@ -245,10 +245,6 @@ class ConversationActivityRouteTest(unittest.TestCase):
         self.assertFalse(self.activity()["busy"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FieldLockLifecycleTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         activity.reset()
@@ -285,3 +281,10 @@ class FieldLockLifecycleTest(unittest.IsolatedAsyncioTestCase):
         candidate.pop('seller_fields')
         self.assertIn('ebay_specifics.Size', activity.scoped_listing(current, candidate, ('ebay_specifics.Size',))['seller_fields'])
         self.assertEqual(activity.field_value({'ebay_specifics': {'sizeType': 'Regular'}}, 'ebay_specifics.Size Type'), 'Regular')
+
+
+if __name__ == "__main__":
+    from anteroom.database import load_models
+
+    load_models()
+    unittest.main()

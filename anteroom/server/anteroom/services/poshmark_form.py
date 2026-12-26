@@ -84,7 +84,7 @@ def _kids_gender(listing: dict) -> str:
     return ""
 
 
-def _size_pools(listing: dict, groups: list, key) -> list[list]:
+def _size_pools(listing: dict, groups: list) -> list[list]:
     """The size groups List looks in, in order: the named group or fit, else the
     standard group then Plus and Big & Tall, and a kids' category's gender then Baby."""
     details = listing.get("poshmark_specifics") or {}
@@ -93,10 +93,11 @@ def _size_pools(listing: dict, groups: list, key) -> list[list]:
         return [[group for group in groups if group["id"] == group_id]]
     from anteroom.services.bottoms_sizes import bottoms_fit, is_bottoms
 
-    fit = key(details.get("sizeType") or bottoms_fit(listing) or listing.get("sizeType") or "standard")
+    fit = _key(details.get("sizeType") or bottoms_fit(listing) or listing.get("sizeType") or "standard")
     if fit == "regular":
         fit = "standard"
-    labelled = lambda *labels: [group for group in groups if key(group["label"]) in labels]  # noqa: E731
+    def labelled(*labels: str) -> list[dict]:
+        return [group for group in groups if _key(group["label"]) in labels]
     if fit != "standard":
         sized = labelled(fit)
         return [sized] if sized or not is_bottoms(listing) else [labelled("standard")]
@@ -136,13 +137,11 @@ def general_condition(listing: dict) -> str:
 
 def initial_inventory(listing: dict, groups: list) -> list:
     details = listing.get("poshmark_specifics") or {}
-    def key(value):
-        return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
     system = str(details.get("sizeSystem") or "us").lower()
     native_id = details.get("nativeSizeId")
     wanted = marketplace_text(listing, "poshmark", "size")
     matches = []
-    pools = _size_pools(listing, groups, key)
+    pools = _size_pools(listing, groups)
     for pool in pools:
         for group in pool:
             sizes = (group.get("systems") or {}).get(system, group.get("sizes") or [])

@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import os
 import plistlib
+import shlex
 import shutil
 import signal
 import socket
@@ -51,8 +52,6 @@ CHANNELS = {
 CHANNEL_NAME = os.environ.get("ANTEROOM_CHANNEL", "production")
 CHANNEL = CHANNELS.get(CHANNEL_NAME, CHANNELS["production"])
 APP_NAME = CHANNEL["app_name"]
-BUNDLE_ID = CHANNEL["bundle_id"]
-APP_EXECUTABLE = CHANNEL["executable"]
 WINDOW_WIDTH = 1440
 WINDOW_HEIGHT = 900
 MIN_WINDOW_SIZE = (1024, 700)
@@ -284,26 +283,27 @@ def notify(message: str) -> None:
     print(message, flush=True)
     if not shutil.which("osascript"):
         return
-    subprocess.run(
-        [
-            "osascript",
-            "-e",
-            f"display notification {shlex_quote(message)} with title {shlex_quote(APP_NAME)}",
-        ],
-        check=False,
-    )
+    script = """
+on run argv
+    display notification (item 1 of argv) with title (item 2 of argv)
+end run
+"""
+    subprocess.run(["osascript", "-e", script, message, APP_NAME], check=False)
 
 
 def confirm_update_dialog(message: str, *, confirm_label: str = "Update") -> bool:
     """Native confirm for menu-bar updates when the web UI may be unusable."""
     if not shutil.which("osascript"):
         return True
-    script = (
-        f'display dialog {shlex_quote(message)} with title {shlex_quote(APP_NAME)} '
-        f'buttons {{"Cancel", {shlex_quote(confirm_label)}}} default button {shlex_quote(confirm_label)} '
-        f'cancel button "Cancel"'
+    script = """
+on run argv
+    set confirmLabel to item 3 of argv
+    display dialog (item 1 of argv) with title (item 2 of argv) buttons {"Cancel", confirmLabel} default button 2 cancel button 1
+end run
+"""
+    result = subprocess.run(
+        ["osascript", "-e", script, message, APP_NAME, confirm_label], capture_output=True, text=True,
     )
-    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
     return result.returncode == 0 and confirm_label in (result.stdout or "")
 
 
@@ -876,11 +876,11 @@ def launcher_script(studio_dir: Path, channel_name: str) -> str:
     channel = CHANNELS[channel_name]
     return f"""#!/bin/bash
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:$PATH"
-export ANTEROOM_CHANNEL={shlex_quote(channel_name)}
-export ANTEROOM_PORT={shlex_quote(channel["port"])}
-export ANTEROOM_UPDATE_REF={shlex_quote(channel["ref"])}
-export ANTEROOM_UPDATE_URL={shlex_quote(remote_url())}
-STUDIO_DIR={shlex_quote(str(studio_dir))}
+export ANTEROOM_CHANNEL={shlex.quote(channel_name)}
+export ANTEROOM_PORT={shlex.quote(channel["port"])}
+export ANTEROOM_UPDATE_REF={shlex.quote(channel["ref"])}
+export ANTEROOM_UPDATE_URL={shlex.quote(remote_url())}
+STUDIO_DIR={shlex.quote(str(studio_dir))}
 cd "$STUDIO_DIR" || exit 1
 export PYTHONPATH="$STUDIO_DIR/server"
 LOG="$HOME/Library/Application Support/{channel["app_name"]}/logs/{channel["log"]}"
@@ -911,10 +911,6 @@ PYTHON="$(pick_python)" || {{
 }}
 "$PYTHON" -m anteroom.desktop
 """
-
-
-def shlex_quote(value: str) -> str:
-    return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
 def app_icon_path() -> Path | None:

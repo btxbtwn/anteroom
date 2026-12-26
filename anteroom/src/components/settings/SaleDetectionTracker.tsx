@@ -49,7 +49,7 @@ function orderStatusLabel(status: string): string {
 
 export function SaleDetectionTracker() {
   const queryClient = useQueryClient();
-  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState<Set<string>>(() => new Set());
   const [notice, setNotice] = useState("");
   const tracker = useQuery({
     queryKey: TRACKER_KEY,
@@ -60,7 +60,7 @@ export function SaleDetectionTracker() {
   const retry = useMutation({
     mutationFn: (eventId: string) => api.marketplaceSales.retryTrackerEvent(eventId),
     onMutate: (eventId) => {
-      setRetryingId(eventId);
+      setRetrying(ids => new Set(ids).add(eventId));
       setNotice("");
     },
     onSuccess: (res) => {
@@ -71,7 +71,11 @@ export function SaleDetectionTracker() {
       );
       void queryClient.invalidateQueries({ queryKey: TRACKER_KEY });
     },
-    onSettled: () => setRetryingId(null),
+    onSettled: (_result, _error, eventId) => setRetrying(ids => {
+      const next = new Set(ids);
+      next.delete(eventId);
+      return next;
+    }),
   });
 
   const data = tracker.data;
@@ -166,10 +170,10 @@ export function SaleDetectionTracker() {
                           <Button
                             size="xs"
                             variant="outline"
-                            disabled={retryingId === outcome.eventId}
+                            disabled={retrying.has(outcome.eventId)}
                             onClick={() => retry.mutate(outcome.eventId!)}
                           >
-                            {retryingId === outcome.eventId ? <Spinner size="sm" /> : null}
+                            {retrying.has(outcome.eventId) ? <Spinner size="sm" /> : null}
                             Retry
                           </Button>
                         ) : null}

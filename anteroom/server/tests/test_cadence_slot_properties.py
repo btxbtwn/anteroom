@@ -67,6 +67,34 @@ def _moment_st(draw):
     )
 
 
+def _assert_slots(slots, *, count, moment, tz_name, local_date, weekdays, start_next_day, daily_limit, occupied, cap):
+    assert len(slots) == count
+    tz = ZoneInfo(tz_name)
+    today_local = local_date(moment, tz)
+
+    # Every allocated slot must be strictly in the future, naive UTC, and monotonic.
+    for slot in slots:
+        assert slot.tzinfo is None
+        assert slot > moment
+    assert slots == sorted(slots)
+
+    # Local weekday and daily cap invariants (respecting daily_limit <= 100 and occupied).
+    per_local_day: Counter[date] = Counter()
+    for slot in slots:
+        local_day = slot.replace(tzinfo=UTC).astimezone(tz).date()
+        assert local_day.weekday() in weekdays
+        if start_next_day:
+            assert local_day > today_local
+        else:
+            assert local_day >= today_local
+        per_local_day[local_day] += 1
+
+    for local_day, used in per_local_day.items():
+        extra = occupied if local_day == today_local else 0
+        assert used + extra <= daily_limit
+        assert used <= cap
+
+
 @_SETTINGS
 @given(
     tz_name=st.sampled_from(_TIMEZONES),
@@ -98,31 +126,11 @@ def test_draft_cadence_slot_allocation_invariants(
         occupied_by_day={},
         published_today=published_today,
     )
-    assert len(slots) == count
-    tz = ZoneInfo(tz_name)
-    today_local = draft_scheduling._local_date(moment, tz)
-
-    # Every allocated slot must be strictly in the future, naive UTC, and monotonic.
-    for slot in slots:
-        assert slot.tzinfo is None
-        assert slot > moment
-    assert slots == sorted(slots)
-
-    # Local weekday and daily cap invariants (respecting daily_limit <= 100 and published_today).
-    per_local_day: Counter[date] = Counter()
-    for slot in slots:
-        local_day = slot.replace(tzinfo=UTC).astimezone(tz).date()
-        assert local_day.weekday() in weekdays
-        if start_next_day:
-            assert local_day > today_local
-        else:
-            assert local_day >= today_local
-        per_local_day[local_day] += 1
-
-    for local_day, used in per_local_day.items():
-        extra = published_today if local_day == today_local else 0
-        assert used + extra <= daily_limit
-        assert used <= draft_scheduling.MAX_BULK_SCHEDULE
+    _assert_slots(
+        slots, count=count, moment=moment, tz_name=tz_name, local_date=draft_scheduling._local_date,
+        weekdays=weekdays, start_next_day=start_next_day, daily_limit=daily_limit,
+        occupied=published_today, cap=draft_scheduling.MAX_BULK_SCHEDULE,
+    )
 
 
 @_SETTINGS
@@ -157,29 +165,11 @@ def test_auto_relist_cadence_slot_allocation_invariants(
         occupied_by_day={},
         done_today=done_today,
     )
-    assert len(slots) == count
-    tz = ZoneInfo(tz_name)
-    today_local = auto_relist._local_date(moment, tz)
-
-    for slot in slots:
-        assert slot.tzinfo is None
-        assert slot > moment
-    assert slots == sorted(slots)
-
-    per_local_day: Counter[date] = Counter()
-    for slot in slots:
-        local_day = slot.replace(tzinfo=UTC).astimezone(tz).date()
-        assert local_day.weekday() in weekdays
-        if start_next_day:
-            assert local_day > today_local
-        else:
-            assert local_day >= today_local
-        per_local_day[local_day] += 1
-
-    for local_day, used in per_local_day.items():
-        extra = done_today if local_day == today_local else 0
-        assert used + extra <= daily_limit
-        assert used <= auto_relist.MAX_DAILY_CAP
+    _assert_slots(
+        slots, count=count, moment=moment, tz_name=tz_name, local_date=auto_relist._local_date,
+        weekdays=weekdays, start_next_day=start_next_day, daily_limit=daily_limit,
+        occupied=done_today, cap=auto_relist.MAX_DAILY_CAP,
+    )
 
 
 @_SETTINGS

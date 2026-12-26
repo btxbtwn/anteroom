@@ -422,7 +422,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(len(logs), 2)
 
     def test_scheduled_relist_deletes_and_relists_without_checking_buyer_offers(self):
-        from unittest.mock import AsyncMock
         from anteroom.services.automation_scheduler import _run_auto_relist
 
         conv, _, _ = self._create_draft("Scheduler relist")
@@ -453,7 +452,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(self.db.query(MarketplaceRelistLog).filter_by(status="completed").count(), 1)
 
     def test_relist_stops_only_the_marketplace_that_requires_a_browser_check(self):
-        from unittest.mock import AsyncMock
 
         now = _now()
         ids = {}
@@ -683,7 +681,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
 
     def test_relist_stops_deleting_after_a_replacement_job_fails(self):
         from types import SimpleNamespace
-        from unittest.mock import AsyncMock
 
         from anteroom.models.job import Job
         from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
@@ -735,9 +732,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
 
     def _relist_after_opt_out(self, *, disable_during_delete_start: bool):
         from contextlib import asynccontextmanager
-        from unittest.mock import AsyncMock
 
-        from anteroom.services import marketplace_delist
 
         conv, _, _ = self._create_draft("Opt out")
         conv.status = "listed"
@@ -815,7 +810,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(fresh.scheduled_publish_at, new_time)
 
     def test_wait_timeout_cancels_and_reconciles_pending_relist(self):
-        from unittest.mock import AsyncMock
 
         from anteroom.models.job import Job
         from anteroom.services import automation_actions
@@ -1132,7 +1126,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(res[0]["new_listing_id"], "5f0000000000000000000882")
 
     def test_h1_sold_item_is_unscheduled_and_never_published(self):
-        from unittest.mock import AsyncMock
         from anteroom.models.marketplace_sale import MarketplaceSale
         from anteroom.services import automation_actions
 
@@ -1520,7 +1513,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertFalse(draft_scheduling.has_due_or_abandoned_publishes(self.db, now))
 
     def test_m2_photo_and_pricing_rule_changes_unschedule_and_l3_native_schema_advances_revision(self):
-        from unittest.mock import AsyncMock
         from anteroom.services import native_contract, pricing_rules
 
         now = _now()
@@ -1608,7 +1600,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.db.commit()
         # Chrome is not connected on this Mac and Poshmark has no cloud session.
         with (
-            patch.object(auto_relist, "_eligible_candidates", wraps=auto_relist._eligible_candidates) as scan,
+            patch.object(auto_relist, "eligible_candidates", wraps=auto_relist.eligible_candidates) as scan,
             patch("anteroom.services.marketplace_delist.delist") as delete,
         ):
             self.assertEqual(asyncio.run(_run_auto_relist(t0)), 0)
@@ -1665,7 +1657,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual([entry["conversation_id"] for entry in due], [conv.id])
 
     def test_m3_m4_m5_l2_auto_relist_hardening(self):
-        from unittest.mock import AsyncMock
         from anteroom.services.automation_scheduler import _run_auto_relist
 
         now = _now()
@@ -1784,7 +1775,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         posh_rule = MarketplaceRelistRule(
             id=new_id(), marketplace="poshmark", enabled=True, min_age_days=30, daily_cap=5,
         )
-        found = auto_relist._eligible_candidates(
+        found = auto_relist.eligible_candidates(
             self.db, posh_rule, now + timedelta(days=2), conv_id=c_imp.id,
         )
         self.assertEqual([item["conversation_id"] for item in found], [c_imp.id])
@@ -1797,7 +1788,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             with self.subTest(state=state):
                 tracking.state = state
                 self.db.commit()
-                found = auto_relist._eligible_candidates(
+                found = auto_relist.eligible_candidates(
                     self.db, posh_rule, now + timedelta(days=2), conv_id=c_imp.id,
                 )
                 self.assertEqual([item["listing_id"] for item in found], expected_ids)
@@ -1812,7 +1803,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
             listed_at=now - timedelta(days=45), listed_price=55.0,
         ))
         self.db.commit()
-        found_url = auto_relist._eligible_candidates(
+        found_url = auto_relist.eligible_candidates(
             self.db, posh_rule, now + timedelta(days=2), conv_id=c_url.id,
         )
         self.assertEqual([item["conversation_id"] for item in found_url], [c_url.id])
@@ -1959,7 +1950,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         from anteroom.services.seller_overrides import price_for
 
         self._pricing_rules_on()
-        conv, rev, before = self._stale_poshmark_draft(general=20.0, listed_price=25.0, drop=None)
+        _, _, before = self._stale_poshmark_draft(general=20.0, listed_price=25.0, drop=None)
         self.assertEqual(before["poshmark"], 25)
 
         outcomes, listed = self._relist()
@@ -1975,7 +1966,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         from anteroom.services.seller_overrides import locked_paths, price_for
 
         self._pricing_rules_on()
-        conv, rev, before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
+        conv, _, before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
         self.assertEqual(before["poshmark"], 38)
         self._live_on_ebay(conv.id)
 
@@ -1999,7 +1990,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
 
         from anteroom.services.seller_overrides import locked_paths
 
-        conv, rev, before = self._stale_poshmark_draft(general=38.0, listed_price=38.0, drop=5)
+        conv, _, before = self._stale_poshmark_draft(general=38.0, listed_price=38.0, drop=5)
         self.assertEqual(before, {"poshmark": 38, "ebay": 38, "mercari": 38})
         self._live_on_ebay(conv.id)
 
@@ -2030,7 +2021,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         from anteroom.services.seller_overrides import price_for
 
         self._pricing_rules_on()
-        conv, rev, before = self._stale_poshmark_draft(general=30.0, listed_price=None, drop=5)
+        self._stale_poshmark_draft(general=30.0, listed_price=None, drop=5)
 
         outcomes, listed = self._relist()
 
@@ -2044,7 +2035,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         from anteroom.services.seller_overrides import price_for
 
         self._pricing_rules_on()
-        conv, rev, before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
+        conv, _, before = self._stale_poshmark_draft(general=30.0, listed_price=38.0, drop=5)
 
         outcomes, listed = self._relist(delist_ok=False)
 
@@ -2425,7 +2416,6 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(self.db.query(Listing).filter_by(conversation_id=conv.id).one().scheduled_status, "scheduled")
 
     def test_the_scheduler_gives_each_relist_pass_a_time_budget(self):
-        from unittest.mock import AsyncMock
 
         from anteroom.services import automation_scheduler
 
@@ -2832,7 +2822,7 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
     def test_failed_scheduled_publish_clears_once_listed_manually_and_updates_partial_errors(self):
         from anteroom.services import native_marketplaces
 
-        conv, _listing, rev = self._create_draft(
+        conv, _listing, _ = self._create_draft(
             "Manual Recovery Tee",
             depop_specifics={
                 "source": ["Preloved"],
@@ -3258,6 +3248,169 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.db.refresh(listing)
         self.assertNotEqual(listing.scheduled_status, "scheduled")
         self.assertIsNone(listing.scheduled_publish_at)
+
+    def test_preview_status_sql_count_is_constant_for_5_vs_20_within_cap_candidates(self):
+        from sqlalchemy import event
+
+        from anteroom.models.catalog import CategoryFieldSchema, CategoryTreeNode
+        from anteroom.services import category_fields
+
+        def _seed_and_count(market: str, count: int) -> tuple[int, int, int]:
+            # Reset relevant tables between runs on the same engine.
+            self.db.query(MarketplaceListing).delete()
+            self.db.query(MarketplaceRelistRule).delete()
+            self.db.query(CategoryFieldSchema).delete()
+            self.db.query(CategoryTreeNode).delete()
+            self.db.commit()
+
+            auto_relist.save_rule(self.db, market, {
+                "enabled": True,
+                "min_age_days": 1 if market == "ebay" else 30,
+                "daily_cap": 50,
+                "price_adjust_mode": "percent",
+                "price_adjust_value": 10,
+                "price_floor": 10.0,
+                **({"ebay_recreate_before_gtc_minutes": 120} if market == "ebay" else {}),
+            }, confirm=True)
+
+            listed_at = (
+                _now() - timedelta(days=29, hours=23)
+                if market == "ebay"
+                else _now() - timedelta(days=45)
+            )
+            for i in range(count):
+                cat_id = f"{11554 + i}" if market == "ebay" else f"pm-cat-{i}"
+                cat_path = f"Clothing > Cat {i}" if market == "ebay" else f"Women > Cat {i}"
+                self.db.add(CategoryTreeNode(
+                    marketplace=market, category_id=cat_id, parent_id="",
+                    label=f"Cat {i}", path=cat_path, is_leaf=True, has_children=False,
+                ))
+                self.db.add(CategoryFieldSchema(
+                    marketplace=market, category_id=cat_id, fields=[], fetched_at=datetime.now(UTC),
+                ))
+                if market == "ebay":
+                    self.db.add(CategoryFieldSchema(
+                        marketplace="ebay_aspects_v3", category_id=cat_id, fields=[], fetched_at=datetime.now(UTC),
+                    ))
+                conv, _listing, _rev = self._create_draft(
+                    f"Batch Preview {market} {i}",
+                    price=50.0,
+                    category_path=f"Clothing, Shoes & Accessories > Women > Cat {i}",
+                    direct_category_ids={"ebay": cat_id} if market == "ebay" else {},
+                    marketplace_categories={market: cat_path},
+                    marketplace_category_ids={market: cat_id},
+                )
+                lid = f"5f000000000000000000{i:04d}" if market == "poshmark" else f"123456{i:06d}"
+                url = (
+                    f"https://poshmark.com/listing/{lid}"
+                    if market == "poshmark"
+                    else f"https://www.ebay.com/itm/{lid}"
+                )
+                self.db.add(MarketplaceListing(
+                    id=new_id(), conversation_id=conv.id, marketplace=market, state="published",
+                    listing_id=lid, listing_url=url, listed_at=listed_at, listed_price=50.0,
+                ))
+            self.db.commit()
+            category_fields.clear_memory_cache()
+            self.db.expire_all()
+
+            stmts: list[str] = []
+
+            def _on_exec(_conn, _cursor, statement, _parameters, _context, _executemany):
+                stmts.append(statement.strip())
+
+            engine = self.db.get_bind()
+            event.listen(engine, "before_cursor_execute", _on_exec)
+            try:
+                result = auto_relist.preview_status(self.db, marketplace=market, limit=25)
+            finally:
+                event.remove(engine, "before_cursor_execute", _on_exec)
+
+            savepoints = sum(1 for s in stmts if s.upper().startswith(("SAVEPOINT", "RELEASE SAVEPOINT")))
+            return len(stmts), savepoints, len(result["rules"][0]["candidates"])
+
+        for market in ("poshmark", "ebay"):
+            with self.subTest(market=market):
+                sql_5, sp_5, cand_5 = _seed_and_count(market, 5)
+                sql_20, sp_20, cand_20 = _seed_and_count(market, 20)
+                self.assertEqual(cand_5, 5)
+                self.assertEqual(cand_20, 20)
+                self.assertLessEqual(sql_20, sql_5)
+                self.assertEqual(sp_20, sp_5)
+                self.assertLessEqual(sp_20, 4)
+
+    def test_prepare_many_matches_single_item_prepare_and_gaps_parity(self):
+        from anteroom.models.catalog import CategoryFieldSchema, CategoryTreeNode
+        from anteroom.services import category_fields, direct_preflight
+
+        self.db.add_all([
+            CategoryTreeNode(
+                marketplace="ebay", category_id="11554", parent_id="",
+                label="Jeans", path="Clothing > Jeans", is_leaf=True, has_children=False,
+            ),
+            CategoryTreeNode(
+                marketplace="ebay", category_id="11450", parent_id="",
+                label="Clothing", path="Clothing", is_leaf=False, has_children=True,
+            ),
+            CategoryFieldSchema(
+                marketplace="ebay_aspects_v3",
+                category_id="11554",
+                fields=[{
+                    "id": "Department",
+                    "name": "Department",
+                    "required": True,
+                    "usage": "REQUIRED",
+                    "mode": "free_text",
+                    "multi": False,
+                    "max_values": 1,
+                    "max_length": 65,
+                    "values": [],
+                }],
+                fetched_at=datetime.now(UTC),
+            ),
+        ])
+        self.db.commit()
+
+        conv_pm, _l1, rev_pm = self._create_draft(
+            "Poshmark Parity",
+            price=40.0,
+            poshmark_specifics={"availability": "for_sale", "price": 42},
+        )
+        conv_eb_leaf, _l2, rev_eb_leaf = self._create_draft(
+            "eBay Leaf Parity",
+            price=55.0,
+            direct_category_ids={"ebay": "11554"},
+            ebay_specifics={"brand": "Patagonia"},
+        )
+        conv_eb_parent, _l3, rev_eb_parent = self._create_draft(
+            "eBay NonLeaf Parity",
+            price=60.0,
+            direct_category_ids={"ebay": "11450"},
+        )
+        category_fields.clear_memory_cache()
+
+        for market, pairs in (
+            ("poshmark", [(conv_pm, dict(rev_pm.listing_json))]),
+            ("ebay", [(conv_eb_leaf, dict(rev_eb_leaf.listing_json)), (conv_eb_parent, dict(rev_eb_parent.listing_json))]),
+        ):
+            with self.subTest(market=market):
+                batched_snapshots, batched_ctx = direct_preflight.prepare_many(self.db, pairs, market)
+                for conv, payload in pairs:
+                    single = direct_preflight.prepare(self.db, conv, payload, market)
+                    single_gaps = direct_preflight.gaps(single, market, direct_preflight.Context(db=self.db))
+                    batched = batched_snapshots[conv.id]
+                    batched_gaps = direct_preflight.gaps(batched, market, batched_ctx)
+                    self.assertEqual(batched, single)
+                    self.assertEqual(batched_gaps, single_gaps)
+
+    def test_preflight_context_schema_rows_reuses_session_db(self):
+        from anteroom.services import direct_preflight
+
+        ctx = direct_preflight.Context(db=self.db)
+        with patch("anteroom.services.category_fields.load_rows", return_value=[]) as mocked_load:
+            rows = ctx.schema_rows("ebay_aspects_v3", "11554")
+        self.assertEqual(rows, [])
+        mocked_load.assert_called_once_with("ebay_aspects_v3", "11554", db=self.db)
 
 
 if __name__ == "__main__":

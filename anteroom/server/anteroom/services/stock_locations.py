@@ -16,9 +16,6 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation
 from anteroom.models.stock_location import StockLocation
 
-REQUIRED_FIELD = "stock_location"
-
-
 MOVED = "The item's stock location changed after scheduling; review where it ships from and reschedule before publishing."
 
 

@@ -15,7 +15,7 @@ struct ListingsSettingsView: View {
     @State private var formulas: ListingFormulas?
     @State private var titleFormula = ""
     @State private var descriptionFormula = ""
-    @State private var saving: String?
+    @State private var saving: Set<String> = []
     @State private var errors: [String: String] = [:]
 
     var body: some View {
@@ -67,14 +67,14 @@ struct ListingsSettingsView: View {
                             }
                         }
                     }
-                    .disabled(saving == "marketplaces")
+                    .disabled(saving.contains("marketplaces"))
                 }
                 HStack {
                     Button("All") { saveMarketplaces(Set(marketplaces.available.map(\.id))) }
-                        .disabled(saving == "marketplaces" || marketplaces.available.allSatisfy { chosen.contains($0.id) })
+                        .disabled(saving.contains("marketplaces") || marketplaces.available.allSatisfy { chosen.contains($0.id) })
                     Spacer()
                     Button("None") { saveMarketplaces([]) }
-                        .disabled(saving == "marketplaces" || chosen.isEmpty)
+                        .disabled(saving.contains("marketplaces") || chosen.isEmpty)
                 }
                 .buttonStyle(.borderless)
             } else {
@@ -95,7 +95,7 @@ struct ListingsSettingsView: View {
                 Stepper(value: Binding(get: { staleDays }, set: { saveStaleDays($0) }), in: 15...120, step: 15) {
                     LabeledContent("Stale after", value: "\(staleDays) days")
                 }
-                .disabled(saving == "stale")
+                .disabled(saving.contains("stale"))
             } else {
                 loadingRow("stale", "Loading")
             }
@@ -121,8 +121,8 @@ struct ListingsSettingsView: View {
                         }
                     }
                 }
-                Button(saving == "dimensions" ? "Saving…" : "Save dimensions") { saveDimensions() }
-                    .disabled(parsedDimensions == nil || parsedDimensions == dimensions || saving == "dimensions")
+                Button(saving.contains("dimensions") ? "Saving…" : "Save dimensions") { saveDimensions() }
+                    .disabled(parsedDimensions == nil || parsedDimensions == dimensions || saving.contains("dimensions"))
                 if parsedDimensions == nil {
                     Text("Use whole inches from 1 to 120.").font(.footnote).foregroundStyle(WorkspaceStyle.destructive)
                 }
@@ -135,8 +135,8 @@ struct ListingsSettingsView: View {
                     TextField("ZIP", text: $zipDraft).keyboardType(.numberPad).multilineTextAlignment(.trailing)
                         .accessibilityLabel("Ships from ZIP")
                 }
-                Button(saving == "zip" ? "Saving…" : "Save ZIP") { saveZip() }
-                    .disabled(!zipValid || zipDraft == zip || saving == "zip")
+                Button(saving.contains("zip") ? "Saving…" : "Save ZIP") { saveZip() }
+                    .disabled(!zipValid || zipDraft == zip || saving.contains("zip"))
                 if !zipValid { Text("A ZIP code is five digits.").font(.footnote).foregroundStyle(WorkspaceStyle.destructive) }
             } else {
                 loadingRow("zip", "Loading ZIP")
@@ -165,7 +165,7 @@ struct ListingsSettingsView: View {
                         Spacer()
                         Button("Restore") { restore(field) }
                             .buttonStyle(.borderless)
-                            .disabled(saving == field.id)
+                            .disabled(saving.contains("hidden"))
                     }
                 }
             } else {
@@ -190,7 +190,7 @@ struct ListingsSettingsView: View {
                         set: { enabled in toggleTitleFormula(enabled) }
                     )
                 )
-                .disabled(saving == "formulas")
+                .disabled(saving.contains("formulas"))
                 if formulas.titleEnabled {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Title").font(.caption).foregroundStyle(.secondary)
@@ -198,8 +198,8 @@ struct ListingsSettingsView: View {
                             .font(.system(.footnote, design: .monospaced))
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
                     }
-                    Button(saving == "formulas" ? "Saving…" : "Save title formula") { saveTitleFormula() }
-                        .disabled(!titleFormulaDirty || saving == "formulas")
+                    Button(saving.contains("formulas") ? "Saving…" : "Save title formula") { saveTitleFormula() }
+                        .disabled(!titleFormulaDirty || saving.contains("formulas"))
                 }
                 Toggle(
                     "Custom description formula",
@@ -208,7 +208,7 @@ struct ListingsSettingsView: View {
                         set: { enabled in toggleDescriptionFormula(enabled) }
                     )
                 )
-                .disabled(saving == "formulas")
+                .disabled(saving.contains("formulas"))
                 if formulas.descriptionEnabled {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Description").font(.caption).foregroundStyle(.secondary)
@@ -217,8 +217,8 @@ struct ListingsSettingsView: View {
                             .font(.system(.footnote, design: .monospaced))
                             .autocorrectionDisabled().textInputAutocapitalization(.never)
                     }
-                    Button(saving == "formulas" ? "Saving…" : "Save description formula") { saveDescriptionFormula() }
-                        .disabled(!descriptionFormulaDirty || saving == "formulas")
+                    Button(saving.contains("formulas") ? "Saving…" : "Save description formula") { saveDescriptionFormula() }
+                        .disabled(!descriptionFormulaDirty || saving.contains("formulas"))
                 }
             } else {
                 loadingRow("formulas", "Loading formulas")
@@ -310,9 +310,9 @@ struct ListingsSettingsView: View {
     }
 
     private func run(_ key: String, _ change: @escaping () async throws -> Void) {
-        saving = key
+        guard saving.insert(key).inserted else { return }
         Task {
-            defer { saving = nil }
+            defer { saving.remove(key) }
             do {
                 try await change()
                 errors[key] = nil
@@ -348,7 +348,7 @@ struct ListingsSettingsView: View {
     }
 
     private func restore(_ field: HiddenField) {
-        run(field.id) { hidden = try await api.restoreHiddenField(field) }
+        run("hidden") { hidden = try await api.restoreHiddenField(field) }
     }
 
     private func toggleTitleFormula(_ enabled: Bool) {

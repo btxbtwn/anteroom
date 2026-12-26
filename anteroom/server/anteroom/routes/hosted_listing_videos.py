@@ -94,7 +94,11 @@ async def upload(conv_id: str, request: Request, file: UploadFile = File(...)):
             except Exception:
                 # Reconcile even a lost upload/commit acknowledgement.
                 if not await in_seller_session(request, _saved, key):
-                    await asyncio.to_thread(hosted_videos.delete, key)
+                    try:
+                        await asyncio.to_thread(hosted_videos.delete, key)
+                    except HTTPException:
+                        # An unreachable object must not hide the original failure.
+                        pass
                 raise
 
         return await finish_media_handoff(persist())

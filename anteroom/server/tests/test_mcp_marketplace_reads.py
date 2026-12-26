@@ -264,7 +264,7 @@ def _reload_errors(conv_id, market):
     return [gap for gap in native_contract.gaps(listing, market) if _RELOAD_HINT in gap["message"]]
 
 
-def test_reload_marketplace_form_saves_the_form_so_the_draft_can_list(monkeypatch, _reload_draft_cleanup):
+def _mercari_draft(monkeypatch, *, with_package=True):
     from anteroom.services import mercari_api
 
     async def quotes(_category, _ounces, _dimensions):
@@ -272,10 +272,14 @@ def test_reload_marketplace_form_saves_the_form_so_the_draft_can_list(monkeypatc
 
     monkeypatch.setattr(mercari_api, "shipping_quotes", quotes)
     client = TestClient(app)
-    draft = _new_draft(client, {
-        "direct_category_ids": {"mercari": "275"},
-        "mercari_specifics": {"package": {"pounds": 1, "ounces": 0, "fitsShoebox": "yes"}},
-    })
+    fields = {"direct_category_ids": {"mercari": "275"}}
+    if with_package:
+        fields["mercari_specifics"] = {"package": {"pounds": 1, "ounces": 0, "fitsShoebox": "yes"}}
+    return client, _new_draft(client, fields)
+
+
+def test_reload_marketplace_form_saves_the_form_so_the_draft_can_list(monkeypatch, _reload_draft_cleanup):
+    client, draft = _mercari_draft(monkeypatch)
     first, error = _call_tool(client, "reload_marketplace_form", {
         "conversation_id": draft["conversation_id"], "marketplace": "mercari", "expected_revision_id": draft["revision_id"],
     })
@@ -297,14 +301,7 @@ def test_reload_marketplace_form_saves_the_form_so_the_draft_can_list(monkeypatc
 
 
 def test_reload_marketplace_form_refuses_a_listing_that_changed(monkeypatch, _reload_draft_cleanup):
-    from anteroom.services import mercari_api
-
-    async def quotes(_category, _ounces, _dimensions):
-        return [{"id": 2553, "fee": 999, "weightRange": {"min": 1, "max": 48}, "etaForSeller": "1 - 7 days"}]
-
-    monkeypatch.setattr(mercari_api, "shipping_quotes", quotes)
-    client = TestClient(app)
-    draft = _new_draft(client, {"direct_category_ids": {"mercari": "275"}})
+    client, draft = _mercari_draft(monkeypatch, with_package=False)
     edited, error = _call_tool(client, "edit_listing", {"conversation_id": draft["conversation_id"], "fields": {"price": 40}})
     assert not error, edited
     stale, error = _call_tool(client, "reload_marketplace_form", {
@@ -345,17 +342,9 @@ def test_reload_marketplace_form_save_past_the_request_deadline_is_not_committed
 
     from test_mcp_http import _rpc
 
-    from anteroom.services import mercari_api, native_editor
+    from anteroom.services import native_editor
 
-    async def quotes(_category, _ounces, _dimensions):
-        return [{"id": 2553, "fee": 999, "weightRange": {"min": 1, "max": 48}, "etaForSeller": "1 - 7 days"}]
-
-    monkeypatch.setattr(mercari_api, "shipping_quotes", quotes)
-    client = TestClient(app)
-    draft = _new_draft(client, {
-        "direct_category_ids": {"mercari": "275"},
-        "mercari_specifics": {"package": {"pounds": 1, "ounces": 0, "fitsShoebox": "yes"}},
-    })
+    client, draft = _mercari_draft(monkeypatch)
     save = native_editor.save_refreshed_form
     finished = threading.Event()
 

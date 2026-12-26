@@ -14,11 +14,11 @@ import {
   type MarkdownDraft,
   type MarkdownOutcome,
 } from "../bulkPriceDrop";
-import { BULK_MARKETPLACE_LIMIT, type LiveUpdateHandoff } from "../bulkMarketplace";
+import type { LiveUpdateHandoff } from "../bulkMarketplace";
 import { cn } from "../lib/utils";
 import { LazyImage } from "./PhotoThumbs";
 import { money, PriceDialog, PriceRow, PriceRows, PriceStatus } from "./PriceDropParts";
-import { PageNote } from "./WorkspacePage";
+import { LiveUpdateActions, LiveUpdateLimit } from "./BulkEditDialog";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -96,16 +96,7 @@ export function BulkPriceDropDialog({
       busy={apply.isPending}
       onClose={onClose}
       footer={outcomes ? (
-        liveHandoff && onUpdateLive ? (
-          <>
-            <Button variant="outline" onClick={onClose}>Done</Button>
-            <Button onClick={() => onUpdateLive(liveHandoff.ids)}>
-              {liveHandoff.truncated ? `Update first ${liveHandoff.ids.length} live listings…` : "Update live marketplaces…"}
-            </Button>
-          </>
-        ) : (
-          <Button onClick={onClose}>Done</Button>
-        )
+        <LiveUpdateActions liveHandoff={liveHandoff} onClose={onClose} onUpdateLive={onUpdateLive} />
       ) : (
         <>
           <Button variant="outline" disabled={apply.isPending} onClick={onClose}>
@@ -119,11 +110,7 @@ export function BulkPriceDropDialog({
     >
       {outcomes ? (
         <div className="space-y-3">
-          {liveHandoff?.truncated ? (
-            <PageNote>
-              Bulk update handles {BULK_MARKETPLACE_LIMIT} listings at a time. The remaining {liveHandoff.totalLive - liveHandoff.ids.length} live listings stay under the Unsent edits filter.
-            </PageNote>
-          ) : null}
+          <LiveUpdateLimit liveHandoff={liveHandoff} />
           <PriceRows>
             {outcomes.map((outcome) => (
               <PriceRow key={outcome.id} title={outcome.title} error={outcome.reason !== null}>

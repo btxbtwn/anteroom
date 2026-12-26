@@ -140,11 +140,7 @@ describe("MarketplaceSheetEditor", () => {
     vi.spyOn(api.nativeMarketplaces, "form").mockResolvedValue(DEPOP_FORM);
     const saveSpy = vi.spyOn(api.listings, "update").mockImplementation(async (_id, listing) => mockSaveResult(listing));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const anchor = document.createElement("button");
-    const container = document.createElement("div");
-    document.body.append(anchor, container);
-    const root = createRoot(container);
+    const { client, root, anchor } = mountSheetRoot(true);
     const onClose = vi.fn();
     const priceCol = MARKETPLACE_SHEET_COLUMNS.depop.find((c) => c.key === "price")!;
 
@@ -199,11 +195,7 @@ describe("MarketplaceSheetEditor", () => {
     });
     const saveSpy = vi.spyOn(api.listings, "update").mockImplementation(async (_id, listing) => mockSaveResult(listing));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const anchor = document.createElement("button");
-    const container = document.createElement("div");
-    document.body.append(anchor, container);
-    const root = createRoot(container);
+    const { client, root, anchor } = mountSheetRoot(true);
     const priceCol = MARKETPLACE_SHEET_COLUMNS.depop.find((c) => c.key === "price")!;
 
     try {
@@ -248,11 +240,7 @@ describe("MarketplaceSheetEditor", () => {
     vi.spyOn(api.conversations, "activity").mockResolvedValue(IDLE_ACTIVITY);
     const formSpy = vi.spyOn(api.nativeMarketplaces, "form").mockRejectedValue(new Error("Form failed"));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const anchor = document.createElement("button");
-    const container = document.createElement("div");
-    document.body.append(anchor, container);
-    const root = createRoot(container);
+    const { client, root, anchor } = mountSheetRoot(true);
     const conditionCol = MARKETPLACE_SHEET_COLUMNS.depop.find((c) => c.key === "depop_specifics.condition")!;
 
     try {
@@ -310,11 +298,7 @@ describe("MarketplaceSheetEditor", () => {
     vi.spyOn(api.nativeMarketplaces, "form").mockResolvedValue(DEPOP_FORM);
     const saveSpy = vi.spyOn(api.listings, "update");
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const anchor = document.createElement("button");
-    const container = document.createElement("div");
-    document.body.append(anchor, container);
-    const root = createRoot(container);
+    const { client, root, anchor } = mountSheetRoot(true);
     const priceCol = MARKETPLACE_SHEET_COLUMNS.depop.find((c) => c.key === "price")!;
 
     try {
@@ -381,13 +365,9 @@ describe("MarketplaceSheetEditor", () => {
           ...DEPOP_FORM.fields[1], key: "category", path: "direct_category_ids.ebay",
         }],
       });
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { client, root, anchor } = mountSheetRoot(true);
       client.setQueryData(["seller-region"], { country: "US", currency: "USD" });
       client.setQueryData(["catalog-categories", "ebay"], { complete: false, nodes: [] });
-      const anchor = document.createElement("button");
-      const container = document.createElement("div");
-      document.body.append(anchor, container);
-      const root = createRoot(container);
       const category = MARKETPLACE_SHEET_COLUMNS.ebay.find((column) => column.kind === "category")!;
       try {
         await act(() => root.render(
@@ -427,10 +407,7 @@ describe("MarketplaceSheetEditor", () => {
     vi.spyOn(api.nativeMarketplaces, "form").mockResolvedValue(DEPOP_FORM);
     const listSpy = vi.spyOn(api.nativeMarketplaces, "list").mockResolvedValue({ state: "working" } as never);
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { client, root } = mountSheetRoot();
 
     try {
       // Unready row must not expose a List button on phone (Important 10).
@@ -508,7 +485,6 @@ describe("MarketplaceSheetEditor", () => {
       await act(() => renderSession(null));
       await act(() => renderSession(LISTING_ROW));
       await flushMicrotasks();
-      const findButton = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
       expect(findButton("List on Depop")).toBeUndefined();
       const reopenedList = findButton("List");
       expect(reopenedList).toBeDefined();
@@ -528,16 +504,13 @@ describe("MarketplaceSheetEditor", () => {
 
   it("blocks desktop List confirmation when the ready sheet row advances with the same price", async () => {
     const listSpy = vi.spyOn(api.nativeMarketplaces, "list").mockResolvedValue({ state: "working" } as never);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { client, root } = mountSheetRoot();
     client.setQueryData(["listing", LISTING_ROW.id], SAMPLE_DOC);
     const block = ["listing-sheet", "depop", [readinessKey(LISTING_ROW)]];
     const setRow = (revision_id: string) => client.setQueryData(block, {
       listings: { [LISTING_ROW.id]: { ...READY_SHEET_ROW, revision_id } },
     });
     setRow("rev-1");
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
     try {
       await act(() => root.render(
         <QueryClientProvider client={client}>
@@ -549,16 +522,15 @@ describe("MarketplaceSheetEditor", () => {
         </QueryClientProvider>,
       ));
       await flushMicrotasks();
-      const button = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
-      const firstStep = button("List");
+      const firstStep = findButton("List");
       expect(firstStep).toBeDefined();
       await act(() => firstStep!.click());
-      expect(button("List on Depop")?.disabled).toBe(false);
+      expect(findButton("List on Depop")?.disabled).toBe(false);
 
       await act(() => { setRow("rev-2"); });
       await flushMicrotasks();
 
-      const confirm = button("List on Depop");
+      const confirm = findButton("List on Depop");
       expect(confirm?.disabled).toBe(true);
       await act(() => confirm!.click());
       expect(listSpy).not.toHaveBeenCalled();
@@ -635,10 +607,7 @@ describe("MarketplaceSheetEditor", () => {
       }),
     );
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { client, root } = mountSheetRoot();
 
     try {
       await act(() => root.render(
@@ -730,10 +699,7 @@ describe("MarketplaceSheetEditor", () => {
     vi.spyOn(api.nativeMarketplaces, "form").mockResolvedValue(DEPOP_FORM);
     vi.spyOn(api.listings, "update").mockRejectedValue(new Error("Save failed"));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { client, root } = mountSheetRoot();
 
     try {
       await act(() => root.render(
@@ -888,10 +854,7 @@ describe("MarketplaceSheetEditor", () => {
       .mockResolvedValueOnce(DEPOP_FORM)
       .mockImplementationOnce(() => new Promise(() => {}));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { client, root } = mountSheetRoot();
 
     try {
       await act(() => root.render(
@@ -927,3 +890,53 @@ describe("MarketplaceSheetEditor", () => {
     }
   });
 });
+
+it.each(["desktop", "phone"])("remounts the %s field when switching between cached listings", async mode => {
+  vi.spyOn(api.listings, "get").mockImplementation(async id => ({ ...SAMPLE_DOC, conversation_id: id }));
+  vi.spyOn(api.conversations, "activity").mockResolvedValue(IDLE_ACTIVITY);
+  vi.spyOn(api.nativeMarketplaces, "form").mockResolvedValue(DEPOP_FORM);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const anchor = document.createElement("button");
+  const host = document.createElement("div");
+  document.body.append(anchor, host);
+  const root = createRoot(host);
+  const column = MARKETPLACE_SHEET_COLUMNS.depop.find(c => c.key === "price")!;
+  const show = async (id: string) => {
+    const listing = { ...LISTING_ROW, id };
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <WorkspaceRuntimeProvider value={LOCAL_RUNTIME}>
+        {mode === "desktop"
+          ? <DesktopCellPopover active={{ listing, column, anchor }} marketplace="depop" sheetRow={READY_SHEET_ROW} onClose={vi.fn()} onOpenListing={vi.fn()} />
+          : <MarketplaceQuickEditSheet listing={listing} marketplace="depop" sheetRow={READY_SHEET_ROW} nextDraftId={null} onClose={vi.fn()} onSelectListing={vi.fn()} onOpenListing={vi.fn()} />}
+      </WorkspaceRuntimeProvider>
+    </QueryClientProvider>));
+    await flushMicrotasks();
+    const input = document.querySelector('input[data-listing-field="depop_specifics.price"]');
+    expect(input).toBeTruthy();
+    return input;
+  };
+  try {
+    await show("first");
+    const second = await show("second");
+    expect(await show("first")).not.toBe(second);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    anchor.remove();
+    client.clear();
+    vi.restoreAllMocks();
+  }
+});
+
+function mountSheetRoot(withAnchor = false) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const anchor = document.createElement("button");
+  const container = document.createElement("div");
+  if (withAnchor) document.body.append(anchor);
+  document.body.append(container);
+  return { client, root: createRoot(container), anchor };
+}
+
+function findButton(text: string) {
+  return [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+}

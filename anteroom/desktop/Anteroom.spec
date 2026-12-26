@@ -19,10 +19,6 @@ CHANGELOG_FILE = REPO / "CHANGELOG.md"
 SKIP_PARTS = {
     # Developer notes and form-sweep tools in anteroom-extension/; Chrome never loads them.
     "AGENTS.md",
-    ".git",
-    ".gitignore",
-    ".playwright-mcp",
-    ".pytest_cache",
     "README.md",
     "__pycache__",
     "node_modules",
@@ -35,8 +31,6 @@ SKIP_PARTS = {
 
 def tree(src: Path, dest_root: str) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
-    if not src.exists():
-        return entries
     for path in src.rglob("*"):
         if not path.is_file():
             continue

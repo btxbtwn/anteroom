@@ -42,7 +42,7 @@ from anteroom.repositories.marketplace_listings import ActiveListingConflictErro
 from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
 from anteroom.services import browser_bridge, direct_preflight, etsy_listings, listing_readiness, marketplace_media
 from anteroom.services.api_job_lock import (
-    claim_api_job, job_cancel_requested, job_is_live, release_api_job, request_job_cancel, start_gate,
+    claim_api_job, job_cancel_requested, job_is_live, live_job_ids, release_api_job, request_job_cancel, start_gate,
 )
 from anteroom.services.chrome_listing import poshmark_fractional_price_error
 from anteroom.services.ebay_listing_promotion import PromotionMode
@@ -235,8 +235,10 @@ def _busy_message(job, marketplace: str) -> str:
 
 def running_marketplace(db: Session, conv_id: str) -> str | None:
     """The marketplace a direct action is running on for this item, if any."""
-    for marketplace, record in MarketplaceListingRepo(db).for_conversation(conv_id).items():
-        if _running(db, record):
+    records = MarketplaceListingRepo(db).for_conversation(conv_id)
+    running = live_job_ids(db, (record["job_id"] for record in records.values() if record.get("job_id")))
+    for marketplace, record in records.items():
+        if record.get("job_id") in running:
             return NAMES.get(marketplace, marketplace)
     return None
 
@@ -253,8 +255,9 @@ def status(conv_id: str, db: Session, *, conv=None, records: dict | None = None)
     if records is None:
         records = MarketplaceListingRepo(db).for_conversation(conv_id)
     repo = JobRepo(db)
+    running = live_job_ids(db, (record["job_id"] for record in records.values() if record.get("job_id")))
     for marketplace, record in records.items():
-        record["running"] = _running(db, record)
+        record["running"] = bool(record.get("job_id")) and record["job_id"] in running
         if record.get("state") in UNSETTLED_STATES and not record["running"]:
             from anteroom.services import cloud_sessions
             from anteroom.services.extension_connection import current_extension
@@ -848,7 +851,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
         from anteroom.services import draft_scheduling
 
         scheduled_confirmed = draft_scheduling.scheduled_confirmed_at()
-        record, job_id, steps = await in_worker_session(
+        record, job_id, steps, prior_record = await in_worker_session(
             _open_job, conv_id, marketplace, body, kind, snapshot, photos, deleted_here,
             relist_rule_id, requested_by, enforced_plan_listing, automation or scheduled_confirmed is not None,
             candidate_id,
@@ -864,7 +867,7 @@ async def _start(conv_id: str, marketplace: str, body: ListRequest, kind: str,
             approved_photos.release(snapshot)
 
             def _cleanup_unlaunched(db: Session) -> None:
-                _restore_unstarted_record(db, conv_id, marketplace, job_id, None)
+                _restore_unstarted_record(db, conv_id, marketplace, job_id, prior_record)
                 JobRepo(db).update_status(
                     job_id, "failed", error="Could not launch the marketplace worker.",
                 )
@@ -937,13 +940,13 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
               photos: list, deleted_here: bool, relist_rule_id: str | None = None,
               requested_by: str | None = None, record_plan_listing: bool = False,
               automation: bool = False,
-              candidate_id: str | None = None) -> tuple[dict, str, list[str]]:
+              candidate_id: str | None = None) -> tuple[dict, str, list[str], dict]:
     from anteroom.services import approved_photos
     from anteroom.services.pricing_rules import SNAPSHOT_RULES
 
     name = NAMES[marketplace]
     job = None
-    prior_record: dict | None = None
+    prior_record: dict = {}
     try:
         with start_gate(db):
             if relist_rule_id is not None:
@@ -1086,7 +1089,7 @@ def _open_job(db: Session, conv_id: str, marketplace: str, body: ListRequest, ki
             except Exception:  # noqa: BLE001 - preserve the original startup error
                 log.warning("Could not fail aborted marketplace job %s during startup cleanup", job.id, exc_info=True)
         raise
-    return record, job.id, steps
+    return record, job.id, steps, prior_record
 
 
 def _restore_unstarted_record(
@@ -1094,32 +1097,25 @@ def _restore_unstarted_record(
     conv_id: str,
     marketplace: str,
     job_id: str,
-    prior_record: dict | None,
+    prior_record: dict,
 ) -> None:
     """Reset a MarketplaceListing committed into BUSY_STATES when no external write was ever dispatched."""
     current = _record(db, conv_id, marketplace, job_id=job_id)
     if current.get("job_id") != job_id or current.get("state") not in BUSY_STATES:
         return
-    if prior_record is not None:
-        restored_state = prior_record.get("state")
-        if not restored_state or restored_state in BUSY_STATES:
-            restored_state = _resting_state(marketplace, prior_record)
-        values = {
-            **_CLEARED_ERROR,
-            "state": restored_state,
-            "action": prior_record.get("action"),
-            "job_id": prior_record.get("job_id"),
-            "operation_id": prior_record.get("operation_id"),
-            "executor": prior_record.get("executor"),
-            "revision_id": prior_record.get("revision_id"),
-            "previous_revision_id": prior_record.get("previous_revision_id"),
-        }
-    else:
-        values = {
-            **_CLEARED_ERROR,
-            "state": _resting_state(marketplace, current),
-            "revision_id": current.get("previous_revision_id"),
-        }
+    restored_state = prior_record.get("state")
+    if not restored_state or restored_state in BUSY_STATES:
+        restored_state = _resting_state(marketplace, prior_record)
+    values = {
+        **_CLEARED_ERROR,
+        "state": restored_state,
+        "action": prior_record.get("action"),
+        "job_id": prior_record.get("job_id"),
+        "operation_id": prior_record.get("operation_id"),
+        "executor": prior_record.get("executor"),
+        "revision_id": prior_record.get("revision_id"),
+        "previous_revision_id": prior_record.get("previous_revision_id"),
+    }
     _store(
         db,
         conv_id,
@@ -1129,10 +1125,6 @@ def _restore_unstarted_record(
         job_id=job_id,
         resolve_active=False,
     )
-
-
-def _context(db: Session, conv_id: str, marketplace: str, body: ListRequest | None = None) -> direct_preflight.Context:
-    return direct_preflight.Context(db=db)
 
 
 def preflight_for_marketplace(
@@ -2319,7 +2311,3 @@ def listing_package(snapshot: dict) -> dict | None:
         return None
     return {"item_weight": round(ounces, 2), "item_length": sides[0], "item_width": sides[1], "item_height": sides[2],
             "item_weight_unit": "oz", "item_dimensions_unit": "in"}
-
-
-
-POSHMARK_CONDITIONS = ["New With Tags (NWT)", "Like New", "Good", "Fair"]

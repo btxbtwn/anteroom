@@ -18,9 +18,9 @@ class KnownOptionInferenceTest(unittest.TestCase):
     def test_infer_known_option_picks_floral(self):
         options = dropdown_field_options("ebay", "Pattern", "pattern")
         hit = infer_known_option(
-            "Pink floral peasant blouse",
+            "Pink flower print peasant blouse",
             options,
-            cues={"Floral": (r"\\bfloral\\b",)},
+            cues={"Floral": (r"\bflower\b",)},
             fallback="Solid",
         )
         self.assertEqual(hit, "Floral")

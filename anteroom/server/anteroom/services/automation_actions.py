@@ -71,7 +71,7 @@ async def _delist(conv_id: str, marketplaces: list[str]) -> dict:
         if exc.status_code == 409 and "another automation" in str(exc).lower():
             raise AutomationBusy() from exc
         return {"ok": False, "error": str(exc)}
-    if not await _wait_until_idle():
+    if not await _wait_while(_active_job):
         return {"ok": False, "error": "The delist was still running when this automation stopped waiting."}
     failed = {name: (result.get(name) or {}).get("error") or "The marketplace did not confirm deletion."
               for name in marketplaces if (result.get(name) or {}).get("state") != "deleted"}
@@ -174,21 +174,14 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
     if await _db_work(_is_sold, conv_id):
         return {"ok": False, "error": "This item is already sold and cannot be published."}
     live, fresh = await _db_work(_partition, conv_id, marketplaces)
-    detail: list[dict] = []
-    failed: list[str] = []
-    errors: dict[str, str] = {}
-    hard_error = None
-    chrome_deferred = False
     if live:
         return {"ok": False, "error": "Already listed on " + ", ".join(live) + ". Choose and approve Relist explicitly."}
-    if fresh:
-        listed = await _list_remaining(conv_id, fresh, revision_id, confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
-        detail.extend(listed.get("detail") or [])
-        failed.extend(listed.get("down") or [])
-        errors.update(listed.get("errors") or {})
-        chrome_deferred = bool(listed.get("chrome_deferred"))
-        if not listed.get("ok") and not listed.get("down"):
-            hard_error = hard_error or listed.get("error") or "Publish failed."
+    if not fresh:
+        return {"ok": False, "error": "This item has already sold on every selected marketplace."}
+    listed = await _list_remaining(conv_id, fresh, revision_id, confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
+    detail = listed.get("detail") or []
+    failed = listed.get("down") or []
+    errors = listed.get("errors") or {}
     if failed:
         result_out = {
             "ok": False,
@@ -197,11 +190,11 @@ async def publish_revision(conv_id: str, marketplaces: list[str], revision_id: s
             "detail": detail,
             "errors": errors,
         }
-        if chrome_deferred:
+        if listed.get("chrome_deferred"):
             result_out["chrome_deferred"] = True
         return result_out
-    if hard_error:
-        return {"ok": False, "error": hard_error, "detail": detail}
+    if not listed.get("ok"):
+        return {"ok": False, "error": listed.get("error") or "Publish failed.", "detail": detail}
     return {"ok": True, "detail": detail}
 
 
@@ -236,7 +229,6 @@ async def _list_remaining(conv_id: str, marketplaces: list[str], revision_id: st
     still = []
     # Every marketplace starts at once; each waits only for its own turn.
     outcomes = await asyncio.gather(*(
-        _list_one(conv_id, name, revision_id) if confirmed_ebay_ad_rate is None else
         _native_one(conv_id, name, revision_id, "list", confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
         for name in pending
     ))
@@ -263,10 +255,6 @@ async def _list_remaining(conv_id: str, marketplaces: list[str], revision_id: st
             out["chrome_deferred"] = True
         return out
     return {"ok": True, "detail": detail}
-
-
-async def _list_one(conv_id: str, name: str, revision_id: str) -> dict:
-    return await _native_one(conv_id, name, revision_id, "list")
 
 
 def _job_outcome(db: Session, job_id: str) -> tuple[str | None, str | None] | None:
@@ -450,7 +438,6 @@ async def update_revision(conv_id: str, marketplaces: list[str], revision_id: st
     detail: list[dict] = []
     errors: dict[str, str] = {}
     outcomes = await asyncio.gather(*(
-        _native_one(conv_id, name, revision_id, "update") if confirmed_ebay_ad_rate is None else
         _native_one(conv_id, name, revision_id, "update", confirmed_ebay_ad_rate=confirmed_ebay_ad_rate)
         for name in marketplaces
     ))
@@ -622,10 +609,6 @@ async def _wait_until_free(marketplace: str, *, deadline: float | None = None) -
 
 async def _wait_for_job(job_id: str) -> bool:
     return await _wait_while(_job_running, job_id)
-
-
-async def _wait_until_idle() -> bool:
-    return await _wait_while(_active_job)
 
 
 def _brief(result: dict) -> dict:

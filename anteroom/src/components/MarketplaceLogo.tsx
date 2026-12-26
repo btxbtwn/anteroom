@@ -5,13 +5,6 @@ import { OFFICIAL_LOGOS, hasOfficialLogo, type OfficialLogo } from "./marketplac
 
 export { hasOfficialLogo as hasMarketplaceLogo };
 
-export function marketplaceLogoColor(id: string): string {
-  const logo = OFFICIAL_LOGOS[id];
-  if (!logo) return "#5C6578";
-  const solid = logo.paths.map((p) => p.fill).find((f) => f && !f.startsWith("url("));
-  return solid || "#5C6578";
-}
-
 function GradientDefs({
   logo,
   prefix,

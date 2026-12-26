@@ -122,7 +122,7 @@ def remove_draft(db, identity) -> tuple[set[str], int]:
     for model in (Listing, ListingRevision, Photo, Message, ListingCorrection, SaleSnapshot):
         db.execute(delete(model).where(model.conversation_id == identity))
     if was_relist_scheduled:
-        auto_relist._lock_relist_cadence(db)
+        auto_relist.lock_relist_cadence(db)
     db.execute(delete(Conversation).where(Conversation.id == identity))
     if was_scheduled or was_relist_scheduled:
         db.flush()

@@ -795,19 +795,7 @@ class GateTests(HillclimbFlowCase):
 
         # Baseline hold metric coverage must be complete before climbing.
         hold_flow = self.root / "partial-hold-flow"
-        self.run_ok(
-            "split",
-            "--flow",
-            str(hold_flow),
-            "--cases",
-            str(self.cases_path),
-            "--goal",
-            "pass",
-            "--hold",
-            "cost_usd",
-            "--test-fraction",
-            "0.3",
-        )
+        self.split("--hold", "cost_usd", "--test-fraction", "0.3", flow=hold_flow)
         partial_baseline = []
         for index, row in enumerate(self.baseline_rows(extra={"cost_usd": 1.0})):
             if index % 2 == 1:
@@ -935,6 +923,7 @@ class GateTests(HillclimbFlowCase):
 
     def test_round_with_changed_successful_repetitions_is_rejected(self) -> None:
         state = self.split("--test-fraction", "0.3", "--reps", "2")
+        self.assertEqual(len(state["train_ids"]) + len(state["test_ids"]), len(self.cases))
         rows = []
         for case in self.cases:
             for rep in (0, 1):
@@ -955,12 +944,7 @@ class GateTests(HillclimbFlowCase):
 
         # Drop the zero-scoring repetition as a timeout; the remaining rep 1
         # would otherwise manufacture a 1.0 mean from half the evidence.
-        candidate_rows = [
-            row
-            for row in rows
-            if row["rep"] == 1
-        ]
-        candidate_rows = [dict(row, grade={"pass": 1.0}) for row in candidate_rows]
+        candidate_rows = [row for row in rows if row["rep"] == 1]
         self.ingest("v1", candidate_rows)
         conflicts = [
             {"prompt_id": case["id"], "rep": 0, "error_class": "timeout"}
@@ -979,7 +963,6 @@ class GateTests(HillclimbFlowCase):
         )
         saved = json.loads((self.flow / "_state.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["best"]["round"], 0)
-        self.assertEqual(len(state["train_ids"]) + len(state["test_ids"]), 60)
 
     def test_lower_is_better_goal_and_directional_mode(self) -> None:
         cost_flow = self.root / "cost-flow"
@@ -1010,17 +993,7 @@ class GateTests(HillclimbFlowCase):
         self.assertEqual(pricier["decision"], "revert_regression")
 
         directional_flow = self.root / "directional"
-        self.run_ok(
-            "split",
-            "--flow",
-            str(directional_flow),
-            "--cases",
-            str(self.cases_path),
-            "--goal",
-            "pass",
-            "--test-fraction",
-            "0",
-        )
+        self.split("--test-fraction", "0", flow=directional_flow)
         self.ingest("baseline", self.baseline_rows(), flow=directional_flow)
         baseline = self.evaluate("baseline", flow=directional_flow)
         self.assertIsNone(baseline["best"]["test_score"])
@@ -1092,11 +1065,7 @@ class GateTests(HillclimbFlowCase):
         self.assertEqual(
             baseline["splits"]["train"]["n_expected"], len(error_state["train_ids"])
         )
-        self.ingest(
-            "v1",
-            [row for row in error_rows if row["prompt_id"] not in {error_id}],
-            flow=error_flow,
-        )
+        self.ingest("v1", error_rows, flow=error_flow)
         (error_flow / "v1" / "errors.jsonl").write_text(
             json.dumps(
                 {"prompt_id": error_id, "rep": 0, "error_class": "timeout"}
@@ -1182,32 +1151,8 @@ class AuditTests(HillclimbFlowCase):
 
         # Noise floor (0.236 on 18 test cases) exceeds a 0.05 min_delta.
         small_delta_flow = self.root / "small-delta"
-        self.run_ok(
-            "split",
-            "--flow",
-            str(small_delta_flow),
-            "--cases",
-            str(self.cases_path),
-            "--goal",
-            "pass",
-            "--test-fraction",
-            "0.3",
-            "--min-delta",
-            "0.05",
-        )
-        rows = self.baseline_rows()
-        path = self.write_rows("baseline", rows, flow=small_delta_flow)
-        self.run_ok(
-            "ingest",
-            "--flow",
-            str(small_delta_flow),
-            "--variant",
-            "baseline",
-            "--input",
-            str(path),
-            "--format",
-            "jsonl",
-        )
+        self.split("--test-fraction", "0.3", "--min-delta", "0.05", flow=small_delta_flow)
+        self.ingest("baseline", self.baseline_rows(), flow=small_delta_flow)
         code, out, _ = self.run_cli("audit", "--flow", str(small_delta_flow))
         result = json.loads(out)
         self.assertEqual(code, 1)
@@ -1253,36 +1198,12 @@ class AuditTests(HillclimbFlowCase):
 
     def test_train_test_mismatch_and_small_noise_problem(self) -> None:
         mismatch_flow = self.root / "mismatch"
-        self.run_ok(
-            "split",
-            "--flow",
-            str(mismatch_flow),
-            "--cases",
-            str(self.cases_path),
-            "--goal",
-            "pass",
-            "--test-fraction",
-            "0.3",
-            "--min-delta",
-            "0.3",
-        )
-        state = json.loads((mismatch_flow / "_state.json").read_text(encoding="utf-8"))
+        state = self.split("--test-fraction", "0.3", "--min-delta", "0.3", flow=mismatch_flow)
         test_ids = set(state["test_ids"])
         rows = self.baseline_rows(
             passed=lambda _i, case: case["id"] not in test_ids
         )
-        path = self.write_rows("baseline", rows, flow=mismatch_flow)
-        self.run_ok(
-            "ingest",
-            "--flow",
-            str(mismatch_flow),
-            "--variant",
-            "baseline",
-            "--input",
-            str(path),
-            "--format",
-            "jsonl",
-        )
+        self.ingest("baseline", rows, flow=mismatch_flow)
         code, out, _ = self.run_cli("audit", "--flow", str(mismatch_flow))
         result = json.loads(out)
         self.assertEqual(code, 1)
@@ -1328,18 +1249,7 @@ class AuditTests(HillclimbFlowCase):
                     "grade": {"pass": 1.0 if is_pass else 0.0},
                 }
             )
-        tiny_rows_path = self.write_rows("baseline", tiny_rows, flow=tiny)
-        self.run_ok(
-            "ingest",
-            "--flow",
-            str(tiny),
-            "--variant",
-            "baseline",
-            "--input",
-            str(tiny_rows_path),
-            "--format",
-            "jsonl",
-        )
+        self.ingest("baseline", tiny_rows, flow=tiny)
         code, out, _ = self.run_cli("audit", "--flow", str(tiny))
         result = json.loads(out)
         self.assertEqual(code, 1)
@@ -1452,32 +1362,8 @@ class AuditTests(HillclimbFlowCase):
         )
 
         hold_flow = self.root / "hold-flow"
-        self.run_ok(
-            "split",
-            "--flow",
-            str(hold_flow),
-            "--cases",
-            str(self.cases_path),
-            "--goal",
-            "pass",
-            "--hold",
-            "cost_usd",
-            "--test-fraction",
-            "0.3",
-        )
-        rows = self.baseline_rows()
-        path = self.write_rows("baseline", rows, flow=hold_flow)
-        self.run_ok(
-            "ingest",
-            "--flow",
-            str(hold_flow),
-            "--variant",
-            "baseline",
-            "--input",
-            str(path),
-            "--format",
-            "jsonl",
-        )
+        self.split("--hold", "cost_usd", "--test-fraction", "0.3", flow=hold_flow)
+        self.ingest("baseline", self.baseline_rows(), flow=hold_flow)
         code, out, _ = self.run_cli(
             "evaluate", "--flow", str(hold_flow), "--variant", "baseline"
         )

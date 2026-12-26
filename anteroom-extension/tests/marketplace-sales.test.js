@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { loadWorker } = require('./worker-context');
+const { loadWorker, reply } = require('./worker-context');
 
 // Response shapes follow what each marketplace returned for live and sold
 // listings on 2026-10-25. Values are made up.
@@ -15,11 +15,8 @@ function worker(routes) {
   c.fetch = async url => {
     calls.push(String(url));
     const route = Object.entries(routes).find(([part]) => String(url).includes(part));
-    if (!route) return { ok: false, status: 404 };
-    const [status, body] = route[1];
-    const isJson = typeof body !== 'string';
-    return { ok: status === 200, status, json: async () => body, text: async () => isJson ? JSON.stringify(body) : body,
-      headers: new Headers({ 'content-type': isJson ? 'application/json' : 'text/html' }) };
+    const [status, body] = route?.[1] || [404];
+    return reply(status, body, typeof body === 'string' ? { 'content-type': 'text/html' } : {});
   };
   return { c, calls };
 }
@@ -122,10 +119,18 @@ test('an access block during a Depop sales check stops after one request', async
 });
 
 test('a removed listing is not a sale, and a check that cannot read the shop fails', async () => {
-  worker({
-    '/api/listings/105101406': [200, { success: true, listing: { id: '105101406', status: 1, user: { id: '99' } } }],
-    '/api/search/listings': [200, { success: true, listings: [{ id: '105101406' }], hasMore: false }],
-  });
+  const live = 'a'.repeat(24), gone = 'b'.repeat(24);
+  const routes = {
+    [`/vm-rest/posts/${live}`]: [200, { data: { creator_id: 'c'.repeat(24) } }],
+    [`/vm-rest/posts/${gone}`]: [404, {}],
+    '/posts/filtered': [200, { data: [{ id: live }] }],
+  };
+  const { c, calls } = worker(routes);
+  assert.deepEqual(await read(c, 'poshmark', [live, gone]), { ok: true, sales: [] });
+  assert.ok(calls.some(url => url.includes(`/vm-rest/posts/${gone}`)));
+  routes['/posts/filtered'] = [503, {}];
+  assert.deepEqual(await read(c, 'poshmark', [live, gone]),
+    { ok: false, error: 'Could not check sales.', error_code: 'network' });
 });
 
 test('a sale check waits while another marketplace action is running', async () => {

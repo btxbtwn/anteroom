@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import deque
 import hashlib
 import json
 import logging
@@ -26,7 +27,6 @@ import re
 import socket
 import shutil
 import threading
-import weakref
 from typing import Any
 
 import httpx
@@ -46,8 +46,71 @@ _DEFAULT_MAX_CONCURRENCY = 4
 _DEFAULT_TIMEOUT_S = 180.0
 _MAX_PHOTO_BYTES = 20 * 1024 * 1024
 
-# Per-event-loop concurrency semaphores (M2)
-_semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+class _ProcessSlotGate:
+    """Process-wide async slot gate shared across all event loops and threads.
+
+    Enforces ``ANTEROOM_CLOUD_MAX_CONCURRENCY`` across the entire worker process
+    (instead of per event loop) without blocking worker threads, and hands off
+    slots safely when a waiter is cancelled or times out.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = max(1, limit)
+        self._in_use = 0
+        self._lock = threading.Lock()
+        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+
+    def _wake_or_release_locked(self) -> None:
+        while self._waiters:
+            loop, fut = self._waiters.popleft()
+            if loop.is_closed():
+                continue
+            try:
+                loop.call_soon_threadsafe(lambda f=fut: f.set_result(None) if not f.done() else None)
+                return
+            except RuntimeError:
+                continue
+        if self._in_use > 0:
+            self._in_use -= 1
+
+    async def acquire(self) -> bool:
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if self._in_use < self._limit:
+                self._in_use += 1
+                return True
+            fut: asyncio.Future[None] = loop.create_future()
+            entry = (loop, fut)
+            self._waiters.append(entry)
+        try:
+            await fut
+            return True
+        except BaseException:
+            with self._lock:
+                try:
+                    self._waiters.remove(entry)
+                except ValueError:
+                    # Dequeuing reserves the slot, even if cancellation beats
+                    # the delivery callback on this loop. Pass it on exactly once.
+                    self._wake_or_release_locked()
+            raise
+
+    def release(self) -> None:
+        with self._lock:
+            self._wake_or_release_locked()
+
+    async def __aenter__(self) -> _ProcessSlotGate:
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.release()
+
+
+# Process-wide concurrency gate shared across all event loops in the worker.
+_gate_lock = threading.Lock()
+_gate_limit: int | None = None
+_gate: _ProcessSlotGate | None = None
 # Active subprocess registry for cancellation: (seller_id, job_id) -> Process
 _pending: dict[tuple[str, str], threading.Event] = {}
 _active_lock = threading.Lock()
@@ -79,13 +142,14 @@ def _max_concurrency() -> int:
     return max(1, min(16, value))
 
 
-def _loop_semaphore() -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    sem = _semaphores.get(loop)
-    if sem is None:
-        sem = asyncio.Semaphore(_max_concurrency())
-        _semaphores[loop] = sem
-    return sem
+def _runner_slots() -> _ProcessSlotGate:
+    global _gate, _gate_limit
+    limit = _max_concurrency()
+    with _gate_lock:
+        if _gate is None or _gate_limit != limit:
+            _gate = _ProcessSlotGate(limit)
+            _gate_limit = limit
+        return _gate
 
 
 def worker_base_url() -> str:
@@ -364,29 +428,23 @@ async def _run_subprocess(
             if not isinstance(msg, dict):
                 raise ValueError("Invalid runner frame")
             msg_type = msg.get("type")
-            if msg_type == "journal_set":
+            if msg_type in ("journal_set", "journal_remove"):
                 seq = msg.get("seq")
-                entries = msg.get("entries")
+                saving = msg_type == "journal_set"
                 try:
-                    if isinstance(entries, dict):
-                        await in_worker_session(cloud_sessions.upsert_journals, marketplace, entries)
+                    if saving:
+                        entries = msg.get("entries")
+                        if isinstance(entries, dict):
+                            await in_worker_session(cloud_sessions.upsert_journals, marketplace, entries)
+                    else:
+                        keys = msg.get("keys")
+                        if isinstance(keys, list):
+                            await in_worker_session(cloud_sessions.delete_journals, marketplace, keys)
                     ack = {"type": "journal_ack", "seq": seq, "ok": True}
                 except Exception as exc:
-                    log.warning("Failed to persist cloud journal: %s", type(exc).__name__)
-                    ack = {"type": "journal_ack", "seq": seq, "ok": False, "error": "Could not save operation journal."}
-                if not proc.stdin.is_closing():
-                    proc.stdin.write((json.dumps(ack) + "\n").encode("utf-8"))
-                    await proc.stdin.drain()
-            elif msg_type == "journal_remove":
-                seq = msg.get("seq")
-                keys = msg.get("keys")
-                try:
-                    if isinstance(keys, list):
-                        await in_worker_session(cloud_sessions.delete_journals, marketplace, keys)
-                    ack = {"type": "journal_ack", "seq": seq, "ok": True}
-                except Exception as exc:
-                    log.warning("Failed to prune cloud journal: %s", type(exc).__name__)
-                    ack = {"type": "journal_ack", "seq": seq, "ok": False, "error": "Could not prune operation journal."}
+                    log.warning("Failed to %s cloud journal: %s", "persist" if saving else "prune", type(exc).__name__)
+                    error = "Could not save operation journal." if saving else "Could not prune operation journal."
+                    ack = {"type": "journal_ack", "seq": seq, "ok": False, "error": error}
                 if not proc.stdin.is_closing():
                     proc.stdin.write((json.dumps(ack) + "\n").encode("utf-8"))
                     await proc.stdin.drain()
@@ -514,42 +572,48 @@ async def _execute_local(
     journals = await in_worker_session(cloud_sessions.load_journals, market)
 
     photo_payloads = list(photos or [])
-    if not photo_payloads and approved_photos:
-        try:
-            photo_payloads = await asyncio.to_thread(_load_approved_photos, approved_photos)
-        except ValueError as exc:
-            return {
-                "ok": False,
-                "safe_to_retry": True,
-                "error_code": "rejected",
-                "error": str(exc),
-            }
-        except CloudExecutionUnavailable as exc:
-            return {
-                "ok": False,
-                "safe_to_retry": True,
-                "error_code": "network",
-                "error": str(exc),
-            }
-
-    run_payload = {
-        "type": "run",
-        "command": command,
-        "cookies": cookies,
-        "user_agent": user_agent,
-        "proxy_url": proxy_url,
-        "photos": photo_payloads,
-        "journals": journals,
-    }
-
     ticket = worker_pressure.queued(operation, payload_bytes=sum(len(p.get("base64") or "") for p in photo_payloads))
     outcome: dict[str, Any] = {}
     peak: int | None = None
     try:
-        async with _loop_semaphore():
+        async with _runner_slots():
             if pending.is_set():
                 outcome = {"result": _cancelled_before_start()}
                 return outcome["result"]
+            # Materialize approved listing photos only after acquiring a runner
+            # slot so queued operations do not hold large base64 buffers in RAM.
+            if not photo_payloads and approved_photos:
+                try:
+                    photo_payloads = await asyncio.to_thread(_load_approved_photos, approved_photos)
+                except ValueError as exc:
+                    outcome = {"result": {
+                        "ok": False,
+                        "safe_to_retry": True,
+                        "error_code": "rejected",
+                        "error": str(exc),
+                    }}
+                    return outcome["result"]
+                except CloudExecutionUnavailable as exc:
+                    outcome = {"result": {
+                        "ok": False,
+                        "safe_to_retry": True,
+                        "error_code": "network",
+                        "error": str(exc),
+                    }}
+                    return outcome["result"]
+            if pending.is_set():
+                photo_payloads.clear()
+                outcome = {"result": _cancelled_before_start()}
+                return outcome["result"]
+            run_payload = {
+                "type": "run",
+                "command": command,
+                "cookies": cookies,
+                "user_agent": user_agent,
+                "proxy_url": proxy_url,
+                "photos": photo_payloads,
+                "journals": journals,
+            }
             worker_pressure.running(ticket)
             try:
                 outcome = await _run_subprocess(market, seller, job_id, run_payload, timeout)
@@ -562,6 +626,9 @@ async def _execute_local(
                     "error": str(exc),
                 }}
                 return outcome["result"]
+            finally:
+                photo_payloads.clear()
+                run_payload.clear()
     finally:
         worker_pressure.finished(ticket, outcome=worker_pressure.outcome_of(outcome.get("result")) if outcome else "stopped",
                                  marketplace=market, peak_rss_kb=peak)
@@ -626,7 +693,7 @@ async def verify_upload_local(
     from anteroom.services.seller_region import seller_region
 
     region = (await asyncio.to_thread(seller_region)).country
-    slot = _loop_semaphore()
+    slot = _runner_slots()
     ticket = worker_pressure.queued("marketplace.verify_upload", payload_bytes=0)
     outcome: dict[str, Any] = {}
     peak: int | None = None

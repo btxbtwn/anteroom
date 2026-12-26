@@ -989,7 +989,8 @@ def test_resolved_sold_elsewhere_alert_returns_with_a_new_sale():
     assert inbox["resolved"][0]["resolved_at"]
     assert inbox["counts"]["resolved"] == 1
     # Resolve has no expiry: still hidden well past the 7-day snooze.
-    later = home_dashboard.attention_inbox(SessionLocal(), now=datetime.now(UTC) + timedelta(days=30))
+    with SessionLocal() as db:
+        later = home_dashboard.attention_inbox(db, now=datetime.now(UTC) + timedelta(days=30))
     assert item["key"] not in {i["key"] for i in later["needs_attention"]}
 
     # The same listing sells again: a new sale must raise the alert again.
@@ -1668,6 +1669,24 @@ def test_failed_automation_run_surfaces_and_clears_after_later_success():
     assert f"automation-run:{waiting_id}" not in by_key
 
 
+def _seed_unsent_edit(db, conv_id, sent_id, current_id, listing_id, url):
+    sent = ListingRevision(
+        id=sent_id, conversation_id=conv_id,
+        listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
+    )
+    current = ListingRevision(
+        id=current_id, conversation_id=conv_id,
+        listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
+    )
+    db.add_all([sent, current])
+    db.flush()
+    db.add(Listing(conversation_id=conv_id, current_revision_id=current.id))
+    db.add(MarketplaceListing(
+        conversation_id=conv_id, marketplace="ebay", state="published",
+        listing_id=listing_id, listing_url=url, revision_id=sent.id,
+    ))
+
+
 def test_needs_attention_ignores_non_marketplace_and_other_marketplace_edits():
     """Needs Attention only flags unsent_edits when a live marketplace actually has changed fields."""
     client = TestClient(app)
@@ -1718,21 +1737,7 @@ def test_needs_attention_ignores_non_marketplace_and_other_marketplace_edits():
             ),
         ])
 
-        real_sent = ListingRevision(
-            id="rev-real-1", conversation_id=c_real.id,
-            listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        real_now = ListingRevision(
-            id="rev-real-2", conversation_id=c_real.id,
-            listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        db.add_all([real_sent, real_now])
-        db.flush()
-        db.add(Listing(conversation_id=c_real.id, current_revision_id=real_now.id))
-        db.add(MarketplaceListing(
-            conversation_id=c_real.id, marketplace="ebay", state="published",
-            listing_id="ebay-real", listing_url="https://www.ebay.com/itm/222", revision_id=real_sent.id,
-        ))
+        _seed_unsent_edit(db, c_real.id, "rev-real-1", "rev-real-2", "ebay-real", "https://www.ebay.com/itm/222")
         db.commit()
 
     by_key = {item["key"]: item for item in _attention(client)["needs_attention"]}
@@ -1749,21 +1754,7 @@ def test_attention_hidden_kinds_filters_inbox_and_restores_when_reenabled():
         db.add_all([c_unsent, c_failed])
         db.flush()
 
-        rev_sent = ListingRevision(
-            id="rev-pref-1", conversation_id=c_unsent.id,
-            listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        rev_now = ListingRevision(
-            id="rev-pref-2", conversation_id=c_unsent.id,
-            listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        db.add_all([rev_sent, rev_now])
-        db.flush()
-        db.add(Listing(conversation_id=c_unsent.id, current_revision_id=rev_now.id))
-        db.add(MarketplaceListing(
-            conversation_id=c_unsent.id, marketplace="ebay", state="published",
-            listing_id="ebay-pref-1", listing_url="https://www.ebay.com/itm/333", revision_id=rev_sent.id,
-        ))
+        _seed_unsent_edit(db, c_unsent.id, "rev-pref-1", "rev-pref-2", "ebay-pref-1", "https://www.ebay.com/itm/333")
 
         _add_listing(db, c_failed, {"title": "Denim Jacket", "price": 45.0, "quantity": 1})
         db.add(MarketplaceListing(
@@ -1812,3 +1803,448 @@ def test_attention_hidden_kinds_rejects_unknown_kind():
     client = TestClient(app)
     res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["not_a_kind"]})
     assert res.status_code == 422
+
+
+def _capture_sql(fn):
+    """Run ``fn()`` and return ``(result, sql_statements)``."""
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        result = fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    return result, statements
+
+
+def test_home_summary_and_attention_inbox_avoid_redundant_table_scans():
+    """home_summary and attention_inbox reuse preloaded scans instead of rescanning core tables."""
+    from anteroom.models.similar_item import SimilarItemReview
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        c1 = Conversation(id="conv-rt-1", title="Denim Jacket", status="active")
+        c2 = Conversation(id="conv-rt-2", title="Wool Coat", status="active")
+        db.add_all([c1, c2])
+        db.flush()
+        rev1 = _add_listing(db, c1, {"title": "Denim Jacket", "price": 60.0, "cost": 15.0})
+        rev2 = _add_listing(db, c2, {"title": "Wool Coat", "price": 95.0, "cost": 25.0})
+        db.add_all([
+            MarketplaceListing(
+                conversation_id=c1.id, marketplace="ebay", state="published",
+                listing_id="eb-rt-1", revision_id=rev1, listed_price=60.0, listed_at=now,
+            ),
+            MarketplaceListing(
+                conversation_id=c2.id, marketplace="poshmark", state="published",
+                listing_id="pm-rt-2", revision_id=rev2, listed_price=95.0, listed_at=now - timedelta(days=5),
+            ),
+            CloudMarketplaceSession(
+                marketplace="poshmark", state="connected", expires_at=now + timedelta(hours=6),
+            ),
+            SimilarItemReview(first_id=c1.id, second_id=c2.id, decision="dismissed"),
+            SellerGoal(period="monthly", metric="listings", target=20),
+        ])
+        db.commit()
+
+    try:
+        with SessionLocal() as db:
+            summary, home_sql = _capture_sql(
+                lambda: home_dashboard.home_summary(db, tz_name="UTC", now=now.replace(tzinfo=UTC))
+            )
+            inbox, attention_sql = _capture_sql(
+                lambda: home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))
+            )
+
+        assert summary["today"]["units_listed"] >= 1
+        assert len(inbox["resolved"]) == 1
+
+        home_lower = [s.lower() for s in home_sql]
+        attn_lower = [s.lower() for s in attention_sql]
+
+        # home_summary avoids rescanning conversations (1 in analytics_inputs + 1 in still_listed),
+        # avoids the separate drafts-created count query, and reuses marketplace_listings & cloud sessions.
+        assert sum("from conversations" in s for s in home_lower) == 2
+        assert not any("count(conversations.id)" in s for s in home_lower)
+        assert sum("from marketplace_listings" in s for s in home_lower) <= 2
+        assert sum("from cloud_marketplace_sessions" in s for s in home_lower) == 1
+        assert len(home_sql) <= 32, f"Expected <= 32 SQL statements for home_summary, got {len(home_sql)}"
+
+        # attention_inbox scans conversations once (reused for _resolved_duplicates and failed_latest_jobs),
+        # reuses marketplace_listings for sale-check statuses, and reuses cloud_marketplace_sessions.
+        assert sum("from conversations" in s for s in attn_lower) == 1
+        assert sum("from marketplace_listings" in s for s in attn_lower) <= 2
+        assert sum("from cloud_marketplace_sessions" in s for s in attn_lower) == 1
+        assert len(attention_sql) <= 29, f"Expected <= 29 SQL statements for attention_inbox, got {len(attention_sql)}"
+    finally:
+        with SessionLocal() as db:
+            db.query(SimilarItemReview).delete()
+            db.commit()
+
+
+def test_hidden_kinds_preserves_covered_failed_jobs_and_skips_duplicates(monkeypatch):
+    """Hiding failed_job still suppresses duplicate relist_gap alerts; hiding duplicate_listing skips duplicate scans."""
+    from anteroom.models.similar_item import SimilarItemReview
+    from anteroom.services import similar_items
+
+    client = TestClient(app)
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    with SessionLocal() as db:
+        c_covered = Conversation(id="conv-hid-covered", title="Covered Sweater", status="active")
+        c_uncovered = Conversation(id="conv-hid-uncovered", title="Uncovered Jacket", status="active")
+        db.add_all([c_covered, c_uncovered])
+        db.flush()
+        _add_listing(db, c_covered, {"title": "Covered Sweater", "price": 40.0})
+        _add_listing(db, c_uncovered, {"title": "Uncovered Jacket", "price": 55.0})
+        db.add_all([
+            Job(
+                id="job-hid-covered", conversation_id=c_covered.id, approved_revision_id="rev-1",
+                listing_snapshot={}, status="failed", current_step="native_depop_list",
+                last_error="Depop rejected replacement.", created_at=now - timedelta(minutes=5),
+                updated_at=now - timedelta(minutes=5),
+            ),
+            MarketplaceListing(
+                conversation_id=c_covered.id, marketplace="depop", state="failed",
+                job_id="job-hid-covered", error="Depop rejected replacement.",
+                updated_at=now - timedelta(minutes=5),
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_covered.id, marketplace="depop", native_job_id="job-hid-covered",
+                old_listing_id="dep-cov-1", status="failed",
+                reason="Depop rejected replacement.", created_at=now - timedelta(minutes=5),
+            ),
+            MarketplaceListing(
+                conversation_id=c_uncovered.id, marketplace="depop", state="published",
+                listing_id="dep-uncov-1", listed_at=now - timedelta(days=35),
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_uncovered.id, marketplace="depop", old_listing_id="dep-uncov-1",
+                status="failed", reason="Depop requires package size.", created_at=now - timedelta(minutes=5),
+            ),
+            SimilarItemReview(first_id=c_covered.id, second_id=c_uncovered.id, decision="dismissed"),
+        ])
+        db.commit()
+
+    try:
+        # 1) Hide failed_job while keeping relist_gap visible: covered relist failure stays suppressed,
+        #    uncovered relist failure still surfaces.
+        res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["failed_job"]})
+        assert res.status_code == 200, res.text
+        inbox = res.json()["inbox"]
+        keys = {item["key"] for item in inbox["needs_attention"]}
+        assert "failed_job" not in {item["kind"] for item in inbox["needs_attention"]}
+        assert "auto-relist:conv-hid-covered:depop" not in keys
+        assert "auto-relist:conv-hid-uncovered:depop" in keys
+
+        # 2) Hide duplicate_listing: skips both SimilarItemReview queries and similar_items.find_similar.
+        res = client.put("/api/home/attention/preferences", json={"hidden_kinds": ["duplicate_listing"]})
+        assert res.status_code == 200, res.text
+
+        def _fail_if_called(*_args, **_kwargs):
+            raise AssertionError("similar_items.find_similar should be skipped when duplicate_listing is hidden")
+
+        monkeypatch.setattr(similar_items, "find_similar", _fail_if_called)
+        with SessionLocal() as db:
+            inbox_no_dups, sql_no_dups = _capture_sql(
+                lambda: home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))
+            )
+        assert not any("similar_item_reviews" in s.lower() for s in sql_no_dups)
+        assert "duplicate_listing" not in {item["kind"] for item in inbox_no_dups["needs_attention"]}
+        assert inbox_no_dups["resolved"] == []
+    finally:
+        client.put("/api/home/attention/preferences", json={"hidden_kinds": []})
+        with SessionLocal() as db:
+            db.query(SimilarItemReview).delete()
+            db.commit()
+
+
+def test_cloud_session_reuse_and_failed_latest_jobs_note_reuse_parity(monkeypatch):
+    """Sale-check connection status reuses CloudMarketplaceSession and failed_latest_jobs reuses preloaded notes."""
+    from anteroom.services import cloud_sessions
+    from anteroom.services.marketplace_delist import DELIST_INCOMPLETE
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with SessionLocal() as db:
+        # 1) Live Poshmark listing with an active cloud session and no recent sale check -> stale sale check
+        c_live = Conversation(id="conv-cloud-live", title="Linen Shirt", status="active")
+        # 2) Failed native_delist job resolved via marketplaceMarks.ebay.state == "sold"
+        c_resolved = Conversation(
+            id="conv-delist-res",
+            title="Resolved Delist Item",
+            status="sold",
+            notes=json.dumps({
+                "marketplaceDelists": {"ebay": {"state": "failed"}},
+                "marketplaceMarks": {"ebay": {"state": "sold"}},
+            }),
+        )
+        # 3) Failed native_delist job still unresolved
+        c_unresolved = Conversation(
+            id="conv-delist-open",
+            title="Unresolved Delist Item",
+            status="sold",
+            notes=json.dumps({
+                "marketplaceDelists": {"ebay": {"state": "failed"}},
+            }),
+        )
+        db.add_all([c_live, c_resolved, c_unresolved])
+        db.flush()
+        rev_live = _add_listing(db, c_live, {"title": "Linen Shirt", "price": 38.0})
+        db.add_all([
+            MarketplaceListing(
+                conversation_id=c_live.id, marketplace="poshmark", state="published",
+                listing_id="pm-cloud-1", revision_id=rev_live,
+                listed_at=now - timedelta(days=10), created_at=now - timedelta(days=10),
+            ),
+            CloudMarketplaceSession(
+                marketplace="poshmark", state="connected", expires_at=now + timedelta(hours=6),
+            ),
+            Job(
+                id="job-delist-res", conversation_id=c_resolved.id, approved_revision_id="rev-r",
+                listing_snapshot={}, status="failed", current_step="native_delist",
+                last_error=DELIST_INCOMPLETE, created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=10),
+            ),
+            Job(
+                id="job-delist-open", conversation_id=c_unresolved.id, approved_revision_id="rev-o",
+                listing_snapshot={}, status="failed", current_step="native_delist",
+                last_error=DELIST_INCOMPLETE, created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=10),
+            ),
+        ])
+        db.commit()
+
+    monkeypatch.setattr(cloud_sessions, "is_cloud_enabled", lambda market: str(market).lower() == "poshmark")
+    monkeypatch.setattr(
+        cloud_sessions,
+        "has_active_session",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should reuse active_cloud_markets")),
+    )
+
+    with SessionLocal() as db:
+        inbox, statements = _capture_sql(
+            lambda: home_dashboard.attention_inbox(db, now=now.replace(tzinfo=UTC))
+        )
+
+    by_key = {item["key"]: item for item in inbox["needs_attention"]}
+
+    # Active cloud session was reused without calling has_active_session or requerying cloud_marketplace_sessions.
+    stale = by_key.get("sale-check:poshmark")
+    assert stale is not None
+    assert "checks are failing" in stale["detail"]
+    assert sum("from cloud_marketplace_sessions" in s.lower() for s in statements) == 1
+
+    # failed_latest_jobs reused preloaded notes for _delist_resolved parity without joining conversations.
+    assert "failed-job:conv-delist-res:job-delist-res" not in by_key
+    assert "failed-job:conv-delist-open:job-delist-open" in by_key
+    job_queries = [s.lower() for s in statements if "from jobs" in s.lower()]
+    assert job_queries
+    assert all("join conversations" not in s for s in job_queries)
+
+
+def test_batch_attention_mutations_o1_queries_and_single_commit():
+    """MCP dismiss/resolve/restore stay O(1) SQL queries and 1 commit across 5 vs 25 keys."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session as OrmSession
+
+    from anteroom.database import engine
+    from anteroom.models.similar_item import SimilarItemReview
+    from anteroom.services import mcp_http
+
+    def _run_batch(n_regular: int, n_dup: int) -> dict[str, tuple[int, int, int]]:
+        with SessionLocal() as db:
+            for model in (SimilarItemReview, AttentionDismissal, Job, Listing, ListingRevision, Conversation):
+                db.query(model).delete()
+            db.commit()
+
+            now = datetime.now(UTC).replace(tzinfo=None)
+            reg_keys: list[str] = []
+            for i in range(n_regular):
+                cid = f"batch-reg-{i}"
+                conv = Conversation(id=cid, title=f"Item {i}", status="draft")
+                db.add(conv)
+                db.flush()
+                rev_id = _add_listing(db, conv, {"title": f"Item {i}"})
+                job = Job(
+                    conversation_id=cid,
+                    approved_revision_id=rev_id,
+                    listing_snapshot={"title": f"Item {i}"},
+                    status="failed",
+                    created_at=now,
+                )
+                db.add(job)
+                db.flush()
+                reg_keys.append(f"failed-job:{cid}:{job.id}")
+
+            dup_keys: list[str] = []
+            for i in range(n_dup):
+                a, b = f"batch-dup-{i:02d}-a", f"batch-dup-{i:02d}-b"
+                title = f"Vintage Cashmere Sweater {i:02d} Blue Medium"
+                for cid in (a, b):
+                    conv = Conversation(id=cid, title=title, status="active")
+                    db.add(conv)
+                    db.flush()
+                    _add_listing(db, conv, {
+                        "title": title, "brand": f"Brand{i}", "category_path": "Tops", "size": "M", "price": 40.0,
+                    })
+                dup_keys.append(f"duplicate:{a}:{b}")
+            db.commit()
+
+            all_items = home_dashboard.attention_items(db)
+            all_keys = [k for k in reg_keys + dup_keys if k in all_items]
+            assert len(all_keys) == n_regular + n_dup
+
+            def _measure(fn):
+                sql_count = 0
+                commit_count = 0
+
+                def _on_sql(_conn, _cursor, _stmt, _params, _ctx, _execmany):
+                    nonlocal sql_count
+                    sql_count += 1
+
+                def _on_commit(_session):
+                    nonlocal commit_count
+                    commit_count += 1
+
+                event.listen(engine, "before_cursor_execute", _on_sql)
+                event.listen(OrmSession, "after_commit", _on_commit)
+                try:
+                    result = fn()
+                finally:
+                    event.remove(engine, "before_cursor_execute", _on_sql)
+                    event.remove(OrmSession, "after_commit", _on_commit)
+                return result, sql_count, commit_count
+
+            dismiss_res, dismiss_sql, dismiss_commits = _measure(
+                lambda: mcp_http._tool_dismiss_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(dismiss_res["dismissed"]) == len(all_keys)
+            assert dismiss_res["not_found"] == []
+
+            restore1_res, restore1_sql, restore1_commits = _measure(
+                lambda: mcp_http._tool_restore_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(restore1_res["restored"]) == len(all_keys)
+            assert restore1_res["not_hidden"] == []
+
+            resolve_res, resolve_sql, resolve_commits = _measure(
+                lambda: mcp_http._tool_resolve_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(resolve_res["resolved"]) == len(all_keys)
+            assert resolve_res["not_found"] == []
+
+            restore2_res, restore2_sql, restore2_commits = _measure(
+                lambda: mcp_http._tool_restore_attention_items(db, {"item_keys": all_keys})
+            )
+            assert len(restore2_res["restored"]) == len(all_keys)
+            assert restore2_res["not_hidden"] == []
+
+            # No-op restore must not commit.
+            noop_res, _noop_sql, noop_commits = _measure(
+                lambda: mcp_http._tool_restore_attention_items(db, {"item_keys": all_keys})
+            )
+            assert noop_res["restored"] == []
+            assert len(noop_res["not_hidden"]) == len(all_keys)
+            assert noop_commits == 0
+
+            return {
+                "dismiss": (len(all_keys), dismiss_sql, dismiss_commits),
+                "restore_after_dismiss": (len(all_keys), restore1_sql, restore1_commits),
+                "resolve": (len(all_keys), resolve_sql, resolve_commits),
+                "restore_after_resolve": (len(all_keys), restore2_sql, restore2_commits),
+            }
+
+    small = _run_batch(3, 2)
+    large = _run_batch(15, 10)
+    for op in ("dismiss", "restore_after_dismiss", "resolve", "restore_after_resolve"):
+        _, small_sql, small_commits = small[op]
+        _, large_sql, large_commits = large[op]
+        assert small_commits == 1, f"{op} small commits={small_commits}"
+        assert large_commits == 1, f"{op} large commits={large_commits}"
+        assert large_sql == small_sql, f"{op} SQL scaled with batch size: 5->{small_sql}, 25->{large_sql}"
+
+
+def test_batch_attention_mutations_edge_cases():
+    """Verify deduplication, statement.excluded kind updates, merged/missing dup routing, and reversed-pair restore."""
+    from anteroom.models.similar_item import SimilarItemReview
+
+    with SessionLocal() as db:
+        for cid in ("edge-a", "edge-b", "edge-m1", "edge-m2"):
+            db.add(Conversation(id=cid, title=cid, status="active"))
+        db.flush()
+        db.add(SimilarItemReview(first_id="edge-m1", second_id="edge-m2", decision="merged", kept_id="edge-m1"))
+        db.commit()
+
+        # 1. dismiss_attention_items deduplicates cleaned keys and preserves distinct kinds via excluded.
+        first_dismiss = home_dashboard.dismiss_attention_items(db, [
+            ("k-one", "failed_job"),
+            (" k-one ", "unsent_edits"),
+            ("k-two", "relist_gap"),
+            ("duplicate:edge-a:edge-b", "duplicate_listing"),
+        ])
+        assert [row["item_key"] for row in first_dismiss] == ["k-one", "k-two", "duplicate:edge-a:edge-b"]
+        stored = {row.item_key: row.kind for row in db.query(AttentionDismissal).all()}
+        assert stored == {
+            "k-one": "unsent_edits",
+            "k-two": "relist_gap",
+            "duplicate:edge-a:edge-b": "duplicate_listing",
+        }
+        # Upsert existing rows with different kinds in a single call.
+        home_dashboard.dismiss_attention_items(db, [
+            ("k-one", "still_listed"),
+            ("k-two", "expired_session"),
+        ])
+        stored = {row.item_key: row.kind for row in db.query(AttentionDismissal).all()}
+        assert stored["k-one"] == "still_listed"
+        assert stored["k-two"] == "expired_session"
+
+        # 2. resolve_attention_items handles mixed regular + valid/reversed/missing/merged duplicate pairs.
+        resolved, not_found = home_dashboard.resolve_attention_items(db, [
+            ("duplicate:edge-a:missing-conv", "duplicate_listing", ""),
+            ("k-one", "failed_job", "fp-1"),
+            ("duplicate:edge-m1:edge-m2", "duplicate_listing", ""),
+            ("duplicate:edge-a:edge-b", "duplicate_listing", ""),
+            ("duplicate:edge-b:edge-a", "duplicate_listing", ""),
+            ("k-one", "unsent_edits", "fp-1-new"),
+            ("k-two", "relist_gap", "fp-2"),
+        ])
+        assert [row["item_key"] for row in resolved] == [
+            "k-one",
+            "duplicate:edge-a:edge-b",
+            "duplicate:edge-b:edge-a",
+            "k-two",
+        ]
+        assert not_found == [
+            "duplicate:edge-a:missing-conv",
+            "duplicate:edge-m1:edge-m2",
+        ]
+        # Snooze on duplicate:edge-a:edge-b was cleared; regular rows updated with latest fingerprint/kind.
+        dismissals = {row.item_key: row for row in db.query(AttentionDismissal).all()}
+        assert "duplicate:edge-a:edge-b" not in dismissals
+        assert dismissals["k-one"].fingerprint == "fp-1-new"
+        assert dismissals["k-one"].kind == "unsent_edits"
+        assert dismissals["k-two"].fingerprint == "fp-2"
+        # Merged review was untouched; valid duplicate pair was saved once.
+        reviews = {(r.first_id, r.second_id): (r.decision, r.kept_id) for r in db.query(SimilarItemReview).all()}
+        assert reviews[("edge-m1", "edge-m2")] == ("merged", "edge-m1")
+        assert reviews[("edge-a", "edge-b")] == ("dismissed", None)
+
+        # Invalid fingerprint still raises ValueError.
+        with pytest.raises(ValueError, match="fingerprint"):
+            home_dashboard.resolve_attention_items(db, [("k-bad", "failed_job", "")])
+
+        # 3. restore_attention_items consumes reversed duplicate pairs once (parity with sequential calls).
+        restored, not_hidden = home_dashboard.restore_attention_items(db, [
+            "duplicate:edge-a:edge-b",
+            "duplicate:edge-b:edge-a",
+            "duplicate:edge-m1:edge-m2",
+            "k-one",
+            "k-one",
+        ])
+        assert restored == ["duplicate:edge-a:edge-b", "k-one"]
+        assert not_hidden == ["duplicate:edge-b:edge-a", "duplicate:edge-m1:edge-m2", "k-one"]
+        # Merged review still intact after restore attempt.
+        merged = db.query(SimilarItemReview).filter_by(first_id="edge-m1", second_id="edge-m2").one()
+        assert (merged.decision, merged.kept_id) == ("merged", "edge-m1")

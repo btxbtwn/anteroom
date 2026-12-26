@@ -230,3 +230,18 @@ test('Update needs confirmation and each marketplace’s own listing id before a
     assert.match(result.error, /Confirm updating the live Mercari listing/);
   }
 });
+
+test('disabling Mercari Smart Pricing clears the floor in both the quote and edit', async () => {
+  const item = { ...mercariItem(), price: 2500, isAutoPriceDrop: true, minPriceForAutoPriceDrop: 1800 };
+  const { c, requests } = mercari({ item, edit: body => {
+    item.isAutoPriceDrop = body.variables.input.isAutoPriceDrop;
+    return reply(200, { data: { editListing: { id: item.itemId } } });
+  } });
+  const listing = { ...mercariListing, mercari_specifics: { smartPricing: { enabled: false, minimumPrice: 18 } } };
+  const result = await c.runMercariNative(mercariUpdate({ listing }));
+  for (const input of [requests[1].variables.input.sellItem, requests[2].variables.input]) {
+    assert.equal(input.isAutoPriceDrop, false);
+    assert.equal(Object.hasOwn(input, 'minPriceForAutoPriceDrop'), false);
+  }
+  assert.equal(result.ok, true);
+});

@@ -25,7 +25,7 @@
       "name": "Which marketplaces does Anteroom support?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Anteroom supports eBay, Poshmark, Mercari, Depop, and Etsy. eBay and Etsy connect through official APIs, while Poshmark, Mercari, and Depop run through the Anteroom Bridge Chrome extension or optional seller-approved cloud sessions."
+        "text": "Anteroom supports eBay, Poshmark, Mercari, Depop, and Etsy. eBay and Etsy connect through official APIs, while Poshmark, Mercari, and Depop run through the Anteroom Bridge Chrome extension. Only Poshmark also supports an optional cloud session that you authorize."
       }
     },
     {
@@ -41,7 +41,7 @@
       "name": "Does Anteroom automatically delist sold items on other marketplaces?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes, when you turn on 'Delist the other marketplaces' in Settings -> Connections. When a sale is detected, Anteroom ends the item on your other live marketplaces. If you also enable 'Auto-adjust quantity' for multi-quantity items with stock remaining, it decrements quantity instead of ending the listing."
+        "text": "Yes, when you turn on 'Delist the other marketplaces' in Settings -> Connections. When a sale leaves no stock, Anteroom ends the item on your other live marketplaces and retries unconfirmed delists automatically. If stock remains, listings stay live. Anteroom updates their quantities only if you also turn on Auto-adjust quantity."
       }
     },
     {
@@ -73,16 +73,16 @@
       "name": "How does Anteroom protect my marketplace credentials and data?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Each seller's hosted data is isolated with per-seller row-level security on Supabase Postgres, and any stored API keys or optional cloud session cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode). Anteroom does not sell seller data or run analytics inside signed-in workspaces."
+        "text": "Each seller's hosted data is isolated with per-seller row-level security on Supabase Postgres, and any stored API keys or optional cloud session cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode). Anteroom never sells seller data. Public site analytics do not run in signed-in workspaces. If you turn on Help improve listings, Anteroom records field edit and draft review counts linked to your account and draft."
       }
     }
   ]
 }
 </script>
 <style>
-  :root { --bg: #fafaf9; --surface: #f5f5f4; --text: #1c1917; --muted: #57534e; --rule: #e7e5e4; --accent: #1c1917; --accent-fg: #fafaf9; }
+  :root { --bg: #fafaf9; --text: #1c1917; --muted: #57534e; --rule: #e7e5e4; --accent: #1c1917; --accent-fg: #fafaf9; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #1c1917; --surface: #262220; --text: #f5f5f4; --muted: #a8a29e; --rule: #44403c; --accent: #f5f5f4; --accent-fg: #1c1917; }
+    :root { --bg: #1c1917; --text: #f5f5f4; --muted: #a8a29e; --rule: #44403c; --accent: #f5f5f4; --accent-fg: #1c1917; }
   }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
@@ -116,13 +116,13 @@
   <p class="muted">Straight answers on how Anteroom works for resellers on eBay, Poshmark, Mercari, Depop, and Etsy.</p>
 
   <h2>Which marketplaces does Anteroom support?</h2>
-  <p>Anteroom supports <strong>eBay, Poshmark, Mercari, Depop, and Etsy</strong>. eBay and Etsy connect via official APIs, while Poshmark, Mercari, and Depop run through the Anteroom Bridge Chrome extension in your browser (or optional seller-approved cloud sessions for background automations).</p>
+  <p>Anteroom supports <strong>eBay, Poshmark, Mercari, Depop, and Etsy</strong>. eBay and Etsy connect via official APIs, while Poshmark, Mercari, and Depop run through the Anteroom Bridge Chrome extension. Only Poshmark also supports an optional cloud session that you authorize.</p>
 
   <h2>Does Anteroom publish listings automatically without my review?</h2>
   <p>No. Listing generation, category mapping, and draft creation always stop at a saved draft. Ad-hoc publishing, updating, and delisting require you to name the marketplaces and explicitly confirm. Scheduled draft publishing and auto-relist are strictly opt-in and off by default.</p>
 
   <h2>Does Anteroom automatically delist sold items on other marketplaces?</h2>
-  <p>Yes, when you turn on <strong>Delist the other marketplaces</strong> in <em>Settings &rarr; Connections</em>. When a sale is detected, Anteroom ends the item on your other live marketplaces and retries unconfirmed delists automatically. For multi-quantity items with stock left, turning on <strong>Auto-adjust quantity</strong> decrements the remaining count instead of ending the listing.</p>
+  <p>Yes, when you turn on <strong>Delist the other marketplaces</strong> in <em>Settings &rarr; Connections</em>. When a sale leaves no stock, Anteroom ends the item on your other live marketplaces and retries unconfirmed delists automatically. If stock remains, listings stay live. Anteroom updates their quantities only if you also turn on Auto-adjust quantity.</p>
 
   <h2>How does AI photo measurement and size-tag reading work?</h2>
   <p>When your listing photos include a clothing size tag or a yardstick laid across the garment, Anteroom runs independent photo reads and populates blank size and measurement fields in inches before drafting your title and description.</p>
@@ -134,7 +134,7 @@
   <p>Yes. Anteroom includes a <a href="/mcp">hosted MCP connector</a> at <code>https://myanteroom.com/api/mcp</code>. You choose per-app permissions in <em>Settings &rarr; Agents</em>: read-only access for inventory, P&amp;L/COGS analytics, wholesale sourcing ROI analysis, Etsy eligibility audits, and Needs Attention; draft editing; or opt-in marketplace actions with explicit confirmation.</p>
 
   <h2>How does Anteroom protect my marketplace credentials and data?</h2>
-  <p>Hosted accounts isolate every seller's data with per-seller row-level security in Supabase Postgres, and stored API keys or optional cloud cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode). Anteroom never sells seller data and never runs analytics inside signed-in workspaces. See our <a href="/privacy">Privacy Policy</a> for full details.</p>
+  <p>Hosted accounts isolate every seller's data with per-seller row-level security in Supabase Postgres, and stored API keys or optional cloud cookies are encrypted in Supabase Vault (or macOS Keychain in local desktop mode). Anteroom never sells seller data. Public site analytics do not run in signed-in workspaces. If you turn on Help improve listings, Anteroom records field edit and draft review counts linked to your account and draft. See our <a href="/privacy">Privacy Policy</a> for full details.</p>
 
   <p><a class="cta" href="/?create-account">Create your free account</a></p>
 

@@ -106,7 +106,8 @@ def test_snapshot_does_not_freeze_later_writes(source_db, backups_dir):
     assert len(_rows(second.path)) == 2
 
 
-def test_corrupt_snapshot_is_discarded(source_db, backups_dir, monkeypatch):
+@pytest.fixture
+def failed_snapshot(source_db, backups_dir, monkeypatch):
     monkeypatch.setattr(
         backups, "_verify", lambda path: (_ for _ in ()).throw(BackupError("bad"))
     )
@@ -114,8 +115,11 @@ def test_corrupt_snapshot_is_discarded(source_db, backups_dir, monkeypatch):
     with pytest.raises(BackupError):
         take_snapshot("timer", source=source_db)
 
-    assert list_snapshots(backups_dir) == []
-    assert list(backups_dir.glob("*")) == []
+    return backups_dir
+
+
+def test_corrupt_snapshot_is_discarded(failed_snapshot):
+    assert list_snapshots(failed_snapshot) == []
 
 
 def test_missing_database_raises(tmp_path, backups_dir):
@@ -455,7 +459,7 @@ def test_no_backup_folder_means_no_photo_copying(backups_dir, photos):
     assert backups.mirror_photos() == 0
 
 
-def test_an_unreachable_photo_destination_is_survivable(source_db, backups_dir, photos, tmp_path):
+def test_an_unreachable_photo_destination_is_survivable(backups_dir, photos, tmp_path):
     (photos / "abc123.jpg").write_bytes(b"jacket-front")
     blocker = tmp_path / "drive-file"
     blocker.write_text("")
@@ -530,12 +534,5 @@ def test_older_uncompressed_snapshots_are_still_listed(backups_dir):
     assert not listed[0].compressed
 
 
-def test_a_snapshot_that_fails_its_check_leaves_no_archive(source_db, backups_dir, monkeypatch):
-    monkeypatch.setattr(
-        backups, "_verify", lambda path: (_ for _ in ()).throw(BackupError("bad"))
-    )
-
-    with pytest.raises(BackupError):
-        take_snapshot("timer", source=source_db)
-
-    assert list(backups_dir.glob("*")) == []
+def test_a_snapshot_that_fails_its_check_leaves_no_archive(failed_snapshot):
+    assert list(failed_snapshot.glob("*")) == []

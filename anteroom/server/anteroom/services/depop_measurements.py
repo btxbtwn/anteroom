@@ -104,6 +104,8 @@ def measurement_inputs(specifics: dict) -> dict:
         if not isinstance(row, dict) or not row.get("id") or row.get("value") is None:
             continue
         value = str(row["value"]).strip()
+        if not value:
+            continue
         if not re.search(r'(?:cm|inches|inch|in\.?|["″])$', value, re.I):
             value = f"{value} {row.get('unit') or block.get('unit') or 'in'}"
         result[aliases.get(row["id"], row["id"])] = value

@@ -939,7 +939,7 @@ def test_hosted_account_settings_reports_relay_bridge_version(cloud, signing_key
     assert "chrome://extensions" in bridge["note"]
 
 
-def test_an_agent_sees_the_hold_and_cannot_list_or_schedule_a_held_draft(monkeypatch, services):
+def test_an_agent_sees_the_hold_and_cannot_list_or_schedule_a_held_draft(services):
     """#2509: a draft the seller parked ("Needs model photo") is surfaced to agents and refused for publishing."""
     client = TestClient(app)
     conv_id, revision_id = _listing()

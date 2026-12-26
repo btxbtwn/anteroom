@@ -14,6 +14,15 @@ struct PhotoUploadReport: Equatable, Sendable {
     /// The server's reason for the last failure, when it gave one.
     var lastError: String?
 
+    mutating func appendBatch(_ batch: Self) {
+        guard !failed.isEmpty else { self = batch; return }
+        attempted += batch.attempted
+        uploaded += batch.uploaded
+        failed += batch.failed
+        unreadable += batch.unreadable
+        lastError = batch.lastError ?? lastError
+    }
+
     var problems: Int { failed.count + unreadable }
 
     /// "2 of 10 photos didn't upload." Nil when every photo made it.

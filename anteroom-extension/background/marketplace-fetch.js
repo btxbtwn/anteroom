@@ -141,7 +141,9 @@ function marketplaceStopped(marketplace) {
 // Re-encode a base64 listing photo onto a white JPEG canvas. Either fit inside a
 // square (`squareSize`) or scale down to `maxEdge`, always closing the bitmap.
 async function marketplacePhotoBlob(photo, { squareSize = null, maxEdge = null, quality = 0.92 }) {
-  const bytes = Uint8Array.from(atob(photo.base64), char => char.charCodeAt(0));
+  const bytes = photo.bytes instanceof Uint8Array
+    ? photo.bytes
+    : Uint8Array.from(atob(photo.base64), char => char.charCodeAt(0));
   const image = await createImageBitmap(new Blob([bytes], { type: photo.mime_type }));
   let canvas;
   try {

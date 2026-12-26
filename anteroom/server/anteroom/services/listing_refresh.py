@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import batched
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import false, select, update
@@ -13,7 +15,7 @@ from anteroom.models.automation import (
     ListingRefresh, MarketplaceRefresh, MarketplaceRelistLog, MarketplaceRelistRule, RelistScheduleCadence,
 )
 from anteroom.models.background_task import BackgroundTask
-from anteroom.models.conversation import Conversation, new_id
+from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.repositories.queries import ConversationRepo
@@ -29,12 +31,23 @@ KIND = "floor_refresh"
 COPY_TTL = timedelta(days=30)
 COMPS_TTL = timedelta(hours=24)
 ACTIVE = {"queued", "preparing", "staged", "executing"}
+_PRELOAD_CHUNK_SIZE = 400
 
 
-def fingerprint(db: Session, item: str, listing: dict) -> str:
+@dataclass
+class _RulePreload:
+    market_refreshes: dict[str, MarketplaceRefresh]
+    parents: dict[str, ListingRefresh]
+    lives: dict[tuple[str, str], MarketplaceListing]
+    revisions: dict[str, ListingRevision]
+    photos: dict[str, list[Photo]]
+
+
+def fingerprint(db: Session, item: str, listing: dict, *, photos: list[Photo] | None = None) -> str:
     fields = ("brand", "sku", "category_path", "size", "condition", "flaws", "measurements", "material",
               "primaryColor", "secondaryColor", "weight_lb", "weight_oz", "package_dimensions_in", "quantity")
-    return digest([[listing.get(key) for key in fields], photo_fingerprint(ConversationRepo(db).get_photos(item))])
+    item_photos = ConversationRepo(db).get_photos(item) if photos is None else photos
+    return digest([[listing.get(key) for key in fields], photo_fingerprint(item_photos)])
 
 
 def enabled(rule: MarketplaceRelistRule | None) -> bool:
@@ -187,51 +200,170 @@ def _proven(db: Session, rule: MarketplaceRelistRule, now: datetime, cid: str | 
     return {item: (listing_id, max(at, recorded or at) + age <= now) for item, listing_id, recorded, at in rows if listing_id}
 
 
-def _manual(db: Session, live: MarketplaceListing, source: ListingRevision, parent: ListingRefresh) -> bool:
+def _manual(
+    db: Session,
+    live: MarketplaceListing,
+    source: ListingRevision,
+    parent: ListingRefresh,
+    *,
+    revisions: dict[str, ListingRevision] | None = None,
+) -> bool:
     if live.revision_id == source.id:
         return False
-    sent = db.get(ListingRevision, live.revision_id) if live.revision_id else None
+    sent = (
+        revisions.get(live.revision_id) if revisions is not None else db.get(ListingRevision, live.revision_id)
+    ) if live.revision_id else None
     if not sent:
         return True
     changes = marketplace_changes(sent.listing_json, source.listing_json, live.marketplace)
     generated = None
     if parent.published_revision_id and source.source in {"auto_relist", "auto_relist_refresh"}:
-        published = db.get(ListingRevision, parent.published_revision_id)
+        published = (
+            revisions.get(parent.published_revision_id)
+            if revisions is not None
+            else db.get(ListingRevision, parent.published_revision_id)
+        )
         if published and published.parent_revision_id:
-            before = db.get(ListingRevision, published.parent_revision_id)
+            before = (
+                revisions.get(published.parent_revision_id)
+                if revisions is not None
+                else db.get(ListingRevision, published.parent_revision_id)
+            )
             if before:
                 generated = marketplace_changes(before.listing_json, published.listing_json, live.marketplace)
     return classify_marketplace_changes(changes, generated) == "manual_pending"
 
 
-def _stage(db: Session, item: dict, rule: MarketplaceRelistRule, now: datetime) -> ListingRefresh | None:
+def _preload_rule_candidates(
+    db: Session,
+    market: str,
+    candidates: list[dict],
+    market_refreshes: dict[str, MarketplaceRefresh],
+) -> _RulePreload:
+    cids = list(dict.fromkeys(item["conversation_id"] for item in candidates))
+    candidate_pairs = {(item["conversation_id"], item["listing_id"]) for item in candidates}
+
+    parents: dict[str, ListingRefresh] = {}
+    lives: dict[tuple[str, str], MarketplaceListing] = {}
+    photos: dict[str, list[Photo]] = {cid: [] for cid in cids}
+
+    for chunk in batched(cids, _PRELOAD_CHUNK_SIZE):
+        for parent in db.query(ListingRefresh).filter(ListingRefresh.conversation_id.in_(chunk)):
+            parents[parent.conversation_id] = parent
+        for ml in db.query(MarketplaceListing).filter(
+            MarketplaceListing.conversation_id.in_(chunk),
+            MarketplaceListing.marketplace == market,
+        ):
+            if ml.listing_id is not None:
+                key = (ml.conversation_id, ml.listing_id)
+                if key in candidate_pairs:
+                    lives.setdefault(key, ml)
+        for photo in db.query(Photo).filter(
+            Photo.conversation_id.in_(chunk),
+            Photo.marketplace.is_(None),
+        ).order_by(Photo.display_order):
+            photos[photo.conversation_id].append(photo)
+
+    revision_ids: set[str] = set()
+    for item in candidates:
+        rev_id = item.get("revision_id")
+        if rev_id:
+            revision_ids.add(rev_id)
+        cid = item["conversation_id"]
+        live = lives.get((cid, item["listing_id"]))
+        if live and live.revision_id and live.revision_id != rev_id:
+            revision_ids.add(live.revision_id)
+            parent = parents.get(cid)
+            if parent and parent.published_revision_id:
+                revision_ids.add(parent.published_revision_id)
+
+    revisions: dict[str, ListingRevision] = {}
+    if revision_ids:
+        for chunk in batched(revision_ids, _PRELOAD_CHUNK_SIZE):
+            for rev in db.query(ListingRevision).filter(ListingRevision.id.in_(chunk)):
+                revisions[rev.id] = rev
+
+    before_ids: set[str] = set()
+    for item in candidates:
+        cid = item["conversation_id"]
+        rev_id = item.get("revision_id")
+        live = lives.get((cid, item["listing_id"]))
+        parent = parents.get(cid)
+        if not live or not rev_id or live.revision_id == rev_id or not parent or not parent.published_revision_id:
+            continue
+        source = revisions.get(rev_id)
+        if source and source.source in {"auto_relist", "auto_relist_refresh"}:
+            published = revisions.get(parent.published_revision_id)
+            if published and published.parent_revision_id and published.parent_revision_id not in revisions:
+                before_ids.add(published.parent_revision_id)
+
+    if before_ids:
+        for chunk in batched(before_ids, _PRELOAD_CHUNK_SIZE):
+            for rev in db.query(ListingRevision).filter(ListingRevision.id.in_(chunk)):
+                revisions[rev.id] = rev
+
+    return _RulePreload(
+        market_refreshes=market_refreshes,
+        parents=parents,
+        lives=lives,
+        revisions=revisions,
+        photos=photos,
+    )
+
+
+def _stage(
+    db: Session,
+    item: dict,
+    rule: MarketplaceRelistRule,
+    now: datetime,
+    preload: _RulePreload | None = None,
+) -> ListingRefresh | None:
     cid, market = item["conversation_id"], rule.marketplace
-    source = db.get(ListingRevision, item["revision_id"]) if item["revision_id"] else None
-    live = db.query(MarketplaceListing).filter_by(
-        conversation_id=cid, marketplace=market, listing_id=item["listing_id"],
-    ).first()
+    rev_id = item["revision_id"]
+    if preload is not None:
+        source = preload.revisions.get(rev_id) if rev_id else None
+        live = preload.lives.get((cid, item["listing_id"]))
+    else:
+        source = db.get(ListingRevision, rev_id) if rev_id else None
+        live = db.query(MarketplaceListing).filter_by(
+            conversation_id=cid, marketplace=market, listing_id=item["listing_id"],
+        ).first()
     if not source or not live:
         return None
-    row = db.query(MarketplaceRefresh).filter_by(conversation_id=cid, marketplace=market).first()
+    if preload is not None:
+        row = preload.market_refreshes.get(cid)
+    else:
+        row = db.query(MarketplaceRefresh).filter_by(conversation_id=cid, marketplace=market).first()
     if row and row.status in ("keep_at_floor", "executing"):
         return None
-    parent = db.query(ListingRefresh).filter_by(conversation_id=cid).first()
+    if preload is not None:
+        parent = preload.parents.get(cid)
+        item_photos = preload.photos.get(cid, [])
+    else:
+        parent = db.query(ListingRefresh).filter_by(conversation_id=cid).first()
+        item_photos = None
+    facts: str | None = None
     if not parent:
+        facts = fingerprint(db, cid, source.listing_json, photos=item_photos)
         parent = ListingRefresh(id=new_id(), conversation_id=cid, source_revision_id=source.id,
-                                input_fingerprint=fingerprint(db, cid, source.listing_json), status="queued")
+                                input_fingerprint=facts, status="queued")
         db.add(parent)
         db.flush()
+        if preload is not None:
+            preload.parents[cid] = parent
     if not row:
         row = MarketplaceRefresh(conversation_id=cid, marketplace=market, listing_id=item["listing_id"],
                                  refresh_id=parent.id, source_revision_id=source.id, status="queued",
                                  cycles=0, extra_cycles=0)
         db.add(row)
+        if preload is not None:
+            preload.market_refreshes[cid] = row
     if row.listing_id != item["listing_id"]:
         row.listing_id, row.status, row.attempt_id = item["listing_id"], "queued", None
     if row.cycles >= rule.max_refresh_cycles + row.extra_cycles:
         review(row, "cycle_cap_reached")
         return None
-    if _manual(db, live, source, parent):
+    if _manual(db, live, source, parent, revisions=preload.revisions if preload is not None else None):
         review(row, "manual_pending")
         return None
     if not rule.replace_locked_copy and locked_paths(source.listing_json) & {"title", "description", "tags"}:
@@ -251,7 +383,8 @@ def _stage(db: Session, item: dict, rule: MarketplaceRelistRule, now: datetime) 
             parent.attempts, parent.next_attempt_at = 0, None
         parent.source_revision_id = source.id
     row.source_revision_id, row.reason = source.id, None
-    facts = fingerprint(db, cid, source.listing_json)
+    if facts is None:
+        facts = fingerprint(db, cid, source.listing_json, photos=item_photos)
     if facts != parent.input_fingerprint:
         parent.input_fingerprint, parent.copy_at, parent.comps_at = facts, None, None
     if fresh(parent.comps_at, now, COMPS_TTL) and parent.midpoint and parent.price:
@@ -288,21 +421,31 @@ def discover(db: Session, rules: list[MarketplaceRelistRule], now: datetime) -> 
             continue
         items = eligible_candidates(db, rule, now, ignore_cap=True, discovery=True)
         budget = remaining(db, rule, now)
-        reserved = {row.conversation_id for row in db.query(MarketplaceRefresh).filter_by(marketplace=rule.marketplace)
-                    if row.status in {"preparing", "staged"} and proof.get(row.conversation_id) == (row.listing_id, True)}
+        market_refreshes = {
+            row.conversation_id: row
+            for row in db.query(MarketplaceRefresh).filter_by(marketplace=rule.marketplace)
+        }
+        reserved = {
+            cid for cid, row in market_refreshes.items()
+            if row.status in {"preparing", "staged"} and proof.get(cid) == (row.listing_id, True)
+        }
         budget -= len(reserved)
-        for item in items:
+        candidates = [
+            item for item in items
+            if proof.get(item["conversation_id"]) == (item["listing_id"], True)
+            and not (rule.marketplace == "ebay" and is_due_for_relist("ebay", item["listed_at"], rule, now))
+            and (budget > 0 or item["conversation_id"] in reserved)
+        ]
+        if not candidates:
+            continue
+        preload = _preload_rule_candidates(db, rule.marketplace, candidates, market_refreshes)
+        for item in candidates:
             cid = item["conversation_id"]
-            if proof.get(cid) != (item["listing_id"], True):
-                continue
-            if rule.marketplace == "ebay" and is_due_for_relist("ebay", item["listed_at"], rule, now):
-                # A missed window waits for the next renewal. No just-in-time AI work.
-                continue
             if budget <= 0 and cid not in reserved:
                 continue
-            parent = _stage(db, item, rule, now)
+            parent = _stage(db, item, rule, now, preload)
             if not parent:
-                row = db.query(MarketplaceRefresh).filter_by(conversation_id=cid, marketplace=rule.marketplace).first()
+                row = market_refreshes.get(cid)
                 if row and row.status == "staged" and cid not in reserved:
                     budget -= 1
                 continue
@@ -341,7 +484,7 @@ def discover(db: Session, rules: list[MarketplaceRelistRule], now: datetime) -> 
             if cid not in reserved:
                 budget -= 1
             db.flush()
-    db.flush()
+        db.flush()
 
 
 def _work(db: Session, task_id: str, token: str | None, now: datetime, step: str, value=None):

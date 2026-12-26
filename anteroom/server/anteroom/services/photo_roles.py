@@ -16,7 +16,7 @@ there is no reading at all, so a draft is never called coverless on a guess.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -78,8 +78,6 @@ def classify_view(view: str | None) -> str:
         return TAG
     if _WHOLE_RE.search(text):
         return FULL
-    if _TAG_RE.search(text):
-        return TAG
     if _PART_RE.search(text):
         return CLOSEUP
     return FULL
@@ -165,7 +163,13 @@ def override_measurement_cover(roles: list[str], photos: Sequence[Any]) -> None:
         roles[0] = MEASUREMENT
 
 
-def roles_for_conversation(db: Any, conv_id: str, photos: Sequence[Any] | None = None) -> list[str]:
+def roles_for_conversation(
+    db: Any,
+    conv_id: str,
+    photos: Sequence[Any] | None = None,
+    *,
+    messages: Sequence[Any] | None = None,
+) -> list[str]:
     """The roles of a draft's item photos in display order."""
     from anteroom.repositories.queries import ConversationRepo
 
@@ -178,14 +182,86 @@ def roles_for_conversation(db: Any, conv_id: str, photos: Sequence[Any] | None =
         from anteroom.models.conversation import Message
         from anteroom.services.listing_generate import latest_photo_analysis, photo_fingerprint
 
-        messages = (db.query(Message)
-                    .filter(Message.conversation_id == conv_id, Message.role == "system")
-                    .order_by(Message.created_at).all())
-        analysis = latest_photo_analysis(messages, fingerprint=photo_fingerprint(rows))
+        if messages is None:
+            system_messages = (db.query(Message)
+                               .filter(Message.conversation_id == conv_id, Message.role == "system")
+                               .order_by(Message.created_at).all())
+        else:
+            system_messages = [msg for msg in messages if getattr(msg, "role", None) == "system"]
+        analysis = latest_photo_analysis(system_messages, fingerprint=photo_fingerprint(rows))
     except Exception:
         analysis = None
     roles = roles_from_analysis(analysis, rows) if analysis else None
     return roles if roles is not None else fallback_roles(rows)
+
+
+_QUERY_CHUNK_SIZE = 400
+
+
+def roles_for_conversations(
+    db: Any,
+    conv_ids: Sequence[str],
+    photos_by_conv: Mapping[str, Sequence[Any]] | None = None,
+    *,
+    messages_by_conv: Mapping[str, Sequence[Any]] | None = None,
+) -> dict[str, list[str]]:
+    """The roles of each draft's item photos in display order, batched in O(1) queries per chunk."""
+    ids = list(dict.fromkeys(conv_ids))
+    if not ids:
+        return {}
+
+    if photos_by_conv is None:
+        from anteroom.models.conversation import Photo
+
+        loaded_photos: dict[str, list[Any]] = {cid: [] for cid in ids}
+        for start in range(0, len(ids), _QUERY_CHUNK_SIZE):
+            chunk = ids[start:start + _QUERY_CHUNK_SIZE]
+            for photo in (
+                db.query(Photo)
+                .filter(Photo.conversation_id.in_(chunk), Photo.marketplace.is_(None))
+                .order_by(Photo.display_order)
+                .all()
+            ):
+                loaded_photos.setdefault(photo.conversation_id, []).append(photo)
+        photos_map: Mapping[str, Sequence[Any]] = loaded_photos
+    else:
+        photos_map = photos_by_conv
+
+    non_empty_ids = [cid for cid in ids if photos_map.get(cid)]
+    if messages_by_conv is None:
+        loaded_messages: dict[str, list[Any]] = {cid: [] for cid in non_empty_ids}
+        if non_empty_ids:
+            try:
+                from anteroom.models.conversation import Message
+
+                for start in range(0, len(non_empty_ids), _QUERY_CHUNK_SIZE):
+                    chunk = non_empty_ids[start:start + _QUERY_CHUNK_SIZE]
+                    for msg in (
+                        db.query(Message)
+                        .filter(Message.conversation_id.in_(chunk), Message.role == "system")
+                        .order_by(Message.created_at)
+                        .all()
+                    ):
+                        loaded_messages.setdefault(msg.conversation_id, []).append(msg)
+            except Exception:
+                loaded_messages = {cid: [] for cid in non_empty_ids}
+        messages_map: Mapping[str, Sequence[Any]] = loaded_messages
+    else:
+        messages_map = messages_by_conv
+
+    result: dict[str, list[str]] = {}
+    for cid in ids:
+        rows = photos_map.get(cid) or ()
+        if not rows:
+            result[cid] = []
+            continue
+        result[cid] = roles_for_conversation(
+            db,
+            cid,
+            photos=rows,
+            messages=messages_map.get(cid, ()),
+        )
+    return result
 
 
 def _role_label(role: str) -> str:

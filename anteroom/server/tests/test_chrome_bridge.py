@@ -248,7 +248,7 @@ class ChromeBridgeTest(unittest.TestCase):
         ), patch.object(chrome_bridge, "quit_studio_chrome") as quit, patch.object(
             chrome_bridge.sys, "platform", "darwin"
         ), patch("anteroom.services.chrome_bridge.subprocess.Popen") as popen:
-            result = chrome_bridge.launch_studio_chrome(visible=True)
+            result = chrome_bridge.launch_studio_chrome()
         quit.assert_called_once()
         cmd = popen.call_args[0][0]
         self.assertEqual(cmd, ["open", "-a", "/Applications/Google Chrome.app"])
@@ -256,6 +256,7 @@ class ChromeBridgeTest(unittest.TestCase):
         self.assertNotIn("--user-data-dir", " ".join(cmd))
         self.assertNotIn("--load-extension", " ".join(cmd))
         self.assertEqual(result["profile"], "default")
+        self.assertIs(result["visible"], True)
 
     def test_chrome_executable_finds_home_applications(self):
         root = Path(self.tmp.name) / "Applications"

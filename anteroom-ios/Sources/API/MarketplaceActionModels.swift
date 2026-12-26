@@ -155,7 +155,7 @@ enum MarketplaceActions {
             return row(.live, "Listed", link: live.url, linkLabel: "View listing",
                        detail: draft?.state == "published" ? draft?.error ?? behind : nil, said: said)
         }
-        if let draft, let state = draft.state, state != "draft" {
+        if let draft, let state = draft.state {
             if state == "published" {
                 return row(.live, "Listed", link: draft.listingURL, linkLabel: "View listing", detail: draft.error ?? behind)
             }
@@ -167,11 +167,6 @@ enum MarketplaceActions {
             }
         }
         if let draft, draft.state == "draft" {
-            if let error = draft.error {
-                var failed = row(.failed, "Not listed", detail: error, said: said)
-                failed.chatPrompt = chatPrompt(marketplace, draft: draft)
-                return failed
-            }
             if draft.draftURL != nil {
                 return row(.neutral, "Draft", link: draft.draftURL, linkLabel: "View draft",
                            detail: draft.revisionID != revisionID ? "Changes in Anteroom have not been saved to this draft." : nil)

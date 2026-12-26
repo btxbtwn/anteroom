@@ -4,11 +4,27 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import uuid
 from pathlib import Path
 
 import pytest
+
+
+def _migrations_fingerprint() -> str:
+    """Short content hash of all Alembic migration scripts so cached SQLite templates auto-invalidate."""
+    migrations_dir = Path(__file__).resolve().parents[1] / "anteroom" / "migrations"
+    digest = hashlib.sha256()
+    if migrations_dir.is_dir():
+        for path in sorted(migrations_dir.rglob("*")):
+            if not path.is_file() or path.suffix not in {".py", ".ini", ".mako"}:
+                continue
+            digest.update(path.relative_to(migrations_dir).as_posix().encode())
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    return digest.hexdigest()[:16]
 
 
 def _test_run_uid() -> str:
@@ -67,6 +83,9 @@ def pytest_configure(config):
         # Workers migrate fresh databases at once and queue on the shared
         # seller role; the deploy's lock timeout is tested on its own.
         os.environ.setdefault("ANTEROOM_MIGRATION_LOCK_TIMEOUT", "0")
+    else:
+        # An inherited app URL must never direct fixture writes outside the worker directory.
+        os.environ.pop("ANTEROOM_DATABASE_URL", None)
     base = Path(os.environ.get("ANTEROOM_DATA_DIR") or tempfile.mkdtemp(prefix="anteroom-tests-"))
     worker_dir = base / (worker or "main")
     worker_dir.mkdir(parents=True, exist_ok=True)
@@ -150,26 +169,39 @@ def _snapshots_rebuild_at_once(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_cached_catalogs():
     """A worker's per-seller catalog copy lives for a process; every test reads its own seed."""
-    from anteroom.services import seller_catalog_cache
-
-    seller_catalog_cache.reset()
+    mod = sys.modules.get("anteroom.services.seller_catalog_cache")
+    if mod is not None:
+        mod.reset()
+    yield
+    mod = sys.modules.get("anteroom.services.seller_catalog_cache")
+    if mod is not None:
+        mod.reset()
 
 
 @pytest.fixture(autouse=True)
 def _no_cached_analytics_inputs():
     """The analytics inputs cache lives for a process; every test starts with its own DB."""
-    from anteroom.services import inventory_analytics
+    def _clear() -> None:
+        mod = sys.modules.get("anteroom.services.inventory_analytics")
+        if mod is not None:
+            with mod._inputs_lock:
+                mod._inputs_cache.clear()
 
-    with inventory_analytics._inputs_lock:
-        inventory_analytics._inputs_cache.clear()
+    _clear()
+    yield
+    _clear()
 
 
 @pytest.fixture(autouse=True)
 def _not_draining():
     """A hosted app's shutdown leaves the process draining; every test starts as a fresh process."""
-    from anteroom.services import process_handoff
-
-    process_handoff.reset()
+    mod = sys.modules.get("anteroom.services.process_handoff")
+    if mod is not None:
+        mod.reset()
+    yield
+    mod = sys.modules.get("anteroom.services.process_handoff")
+    if mod is not None:
+        mod.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -264,6 +296,12 @@ def _isolate_studio_settings(tmp_path_factory, _revision_templates):
         load_models()
         app_engine.dispose()
         _revision_templates.pg_reset_database_from_head(app_engine.url.database)
+    elif app_engine.dialect.name == "sqlite" and app_engine.url.database and app_engine.url.database != ":memory:":
+        # Copy the pre-migrated SQLite head template instead of replaying 100+
+        # Alembic revisions on every pytest startup and xdist worker.
+        load_models()
+        app_engine.dispose()
+        _revision_templates.seed_sqlite(Path(app_engine.url.database))
     else:
         init_db()
     yield
@@ -400,12 +438,16 @@ def _fresh_category_leaves():
 @pytest.fixture(autouse=True)
 def _fresh_mcp_rate_limiter():
     """Never bleed per-seller MCP rate-limit buckets between tests sharing the desktop app."""
-    from anteroom.main import app
-    from anteroom.services import mcp_limits
+    def _reset() -> None:
+        main_mod = sys.modules.get("anteroom.main")
+        if main_mod is not None:
+            from anteroom.services import mcp_limits
 
-    mcp_limits.reset_app_limiter(app)
+            mcp_limits.reset_app_limiter(main_mod.app)
+
+    _reset()
     yield
-    mcp_limits.reset_app_limiter(app)
+    _reset()
 
 
 def _make_test_engine(url: str):
@@ -433,8 +475,7 @@ def _make_test_engine(url: str):
 class _RevisionTemplateCache:
     """Session-scoped incremental template database cache by Alembic revision.
 
-    Builds each revision template at most once per test run (shared across xdist
-    workers on Postgres, per worker on SQLite), upgrading incrementally from the
+    Shares templates across workers (and SQLite runs in this checkout), upgrading from the
     nearest valid cached ancestor so historical migration tests clone in ~100ms
     instead of replaying 100+ revisions from scratch.
     """
@@ -501,6 +542,13 @@ class _RevisionTemplateCache:
                 return rev.revision
         return None
 
+    def seed_sqlite(self, target_db: Path) -> None:
+        target_db.parent.mkdir(parents=True, exist_ok=True)
+        # Never replace an existing database, including a symlink or a file
+        # another process created between resolving the URL and opening it.
+        with self.sqlite_template("head").open("rb") as source, target_db.open("xb") as target:
+            shutil.copyfileobj(source, target)
+
     def sqlite_template(self, revision: str) -> Path:
         from alembic import command
 
@@ -508,17 +556,29 @@ class _RevisionTemplateCache:
         from anteroom.services import schema_migrations
 
         rev_id = self._resolve_revision(revision)
-        if rev_id in self._sqlite:
+        if rev_id in self._sqlite and self._sqlite[rev_id].exists():
             return self._sqlite[rev_id]
         dest = self._sqlite_dir / f"{rev_id}.db"
-        ancestor = self._best_ancestor(rev_id, set(self._sqlite))
-        if ancestor is not None:
-            shutil.copyfile(self._sqlite[ancestor], dest)
-        engine = make_engine(f"sqlite:///{dest}")
+        if dest.exists():
+            self._sqlite[rev_id] = dest
+            return dest
+        # Discover any already-built templates on disk from prior runs or sibling workers.
+        disk_ids = {p.stem for p in self._sqlite_dir.glob("*.db") if not p.name.startswith(".")}
+        ancestor = self._best_ancestor(rev_id, set(self._sqlite) | disk_ids)
+        tmp = self._sqlite_dir / f".{rev_id}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         try:
-            command.upgrade(schema_migrations.alembic_config(str(engine.url)), rev_id)
+            if ancestor is not None:
+                src = self._sqlite.get(ancestor) or (self._sqlite_dir / f"{ancestor}.db")
+                if src.exists():
+                    shutil.copyfile(src, tmp)
+            engine = make_engine(f"sqlite:///{tmp}")
+            try:
+                command.upgrade(schema_migrations.alembic_config(str(engine.url)), rev_id)
+            finally:
+                engine.dispose()
+            os.replace(tmp, dest)
         finally:
-            engine.dispose()
+            tmp.unlink(missing_ok=True)
         self._sqlite[rev_id] = dest
         return dest
 
@@ -660,23 +720,19 @@ class _RevisionTemplateCache:
 
 
 @pytest.fixture(scope="session")
-def _revision_templates(tmp_path_factory):
-    cache = _RevisionTemplateCache(tmp_path_factory.mktemp("revision-sqlite-templates"))
+def _revision_templates(pytestconfig, tmp_path_factory):
+    # Keep persistent templates inside this checkout's pytest cache. Independent
+    # workers publish only complete templates via os.replace.
+    if getattr(pytestconfig, "cache", None) is None or os.environ.get("ANTEROOM_TEST_DATABASE_URL"):
+        sqlite_dir = tmp_path_factory.mktemp("sqlite-templates")
+    else:
+        sqlite_dir = pytestconfig.cache.mkdir("anteroom-sqlite-templates") / _migrations_fingerprint()
+        sqlite_dir.mkdir(exist_ok=True)
+    cache = _RevisionTemplateCache(sqlite_dir)
     try:
         yield cache
     finally:
         cache.cleanup_worker()
-
-
-@pytest.fixture(scope="session")
-def _migrated_template_db(_revision_templates):
-    """Ensure this worker has a ready head template DB (shared across xdist on Postgres)."""
-    from anteroom.database import engine as application_engine
-
-    if application_engine.dialect.name == "sqlite":
-        yield ("sqlite", _revision_templates.sqlite_template("head"))
-        return
-    yield ("postgresql", _revision_templates.pg_worker_head_template())
 
 
 @pytest.fixture

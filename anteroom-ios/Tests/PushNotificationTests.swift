@@ -43,23 +43,22 @@ struct PushNotificationTests {
         precondition(PushNotificationPolicy.canRegister(preferencesEnabled: true, permissionGranted: true))
         precondition(!PushNotificationPolicy.canRegister(preferencesEnabled: false, permissionGranted: true))
         precondition(!PushNotificationPolicy.canRegister(preferencesEnabled: true, permissionGranted: false))
-        precondition(PushNotificationPolicy.shouldRequestToken(
-            preferencesEnabled: true, permissionGranted: true, storedToken: nil))
-        precondition(!PushNotificationPolicy.shouldRequestToken(
-            preferencesEnabled: true, permissionGranted: true, storedToken: token))
-        precondition(PushNotificationPolicy.shouldUnregisterOnPermissionLoss(
-            storedToken: token, permissionGranted: false))
-        precondition(!PushNotificationPolicy.shouldUnregisterOnPermissionLoss(
-            storedToken: nil, permissionGranted: false))
-        precondition(PushNotificationPolicy.shouldUnregisterOnSignOut(storedToken: token))
+        precondition(PushDeviceToken.normalized("") == nil)
+        precondition(PushDeviceToken.normalized(token) == token)
+        precondition(PushNotificationPolicy.shouldUnregister(
+            preferencesEnabled: true, permissionGranted: false, hasToken: true))
+        precondition(!PushNotificationPolicy.shouldUnregister(
+            preferencesEnabled: true, permissionGranted: false, hasToken: false))
+        precondition(PushNotificationPolicy.shouldUnregister(
+            preferencesEnabled: false, permissionGranted: true, hasToken: true))
+        precondition(!PushNotificationPolicy.shouldUnregister(
+            preferencesEnabled: nil, permissionGranted: true, hasToken: true))
+        precondition(PushNotificationPolicy.shouldUnregister(
+            preferencesEnabled: nil, permissionGranted: false, hasToken: true))
         precondition(PushNotificationPolicy.shouldSendToken(
             preferencesEnabled: true, permissionGranted: true, token: token))
         precondition(!PushNotificationPolicy.shouldSendToken(
             preferencesEnabled: false, permissionGranted: true, token: token))
-        precondition(PushNotificationPolicy.shouldRefreshRemoteRegistration(
-            preferencesEnabled: true, permissionGranted: true))
-        precondition(!PushNotificationPolicy.shouldRefreshRemoteRegistration(
-            preferencesEnabled: false, permissionGranted: true))
         precondition(PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: nil))
         precondition(PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: 404))
         precondition(!PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: 401))

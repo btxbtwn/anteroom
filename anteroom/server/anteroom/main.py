@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 from contextlib import asynccontextmanager
@@ -38,6 +39,9 @@ from anteroom.routes import home as home_route
 from anteroom.routes import mcp as mcp_route
 
 
+log = logging.getLogger("anteroom")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from anteroom.services.background_loop import give_threads
@@ -65,43 +69,42 @@ async def lifespan(app: FastAPI):
     try:
         from anteroom.services.keychain import warm_keychain
         warm_keychain()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not warm keychain (%s)", type(exc).__name__)
     try:
         from anteroom.services.category_tree_seed import ensure_seeded_category_trees
         ensure_seeded_category_trees()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not seed category trees (%s)", type(exc).__name__)
     try:
         from anteroom.services.chrome_bridge import install_bundled_extension
         install_bundled_extension()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not install bundled extension (%s)", type(exc).__name__)
     try:
         from anteroom.services.backups import start_snapshot_timer
         start_snapshot_timer()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start snapshot timer (%s)", type(exc).__name__)
     try:
         from anteroom.services.job_watchdog import start_job_watchdog
         start_job_watchdog()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start job watchdog (%s)", type(exc).__name__)
     try:
         from anteroom.services.native_field_fill import start_category_fills
         if not offline:
             start_category_fills()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start category fills (%s)", type(exc).__name__)
     try:
         from anteroom.services.automation_scheduler import start_automation_scheduler
         if not offline:
             start_automation_scheduler()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start automation scheduler (%s)", type(exc).__name__)
     try:
         from anteroom.services.maintenance import prune_event_bloat
-        import logging
         import threading
 
         def _prune_event_bloat() -> None:
@@ -109,27 +112,27 @@ async def lifespan(app: FastAPI):
                 with SessionLocal() as db:
                     pruned = prune_event_bloat(db)
                 if pruned["deleted"]:
-                    logging.getLogger("anteroom").info(
+                    log.info(
                         "Pruned %s job event(s) nothing reads", pruned["deleted"]
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("Could not prune job events (%s)", type(exc).__name__)
 
         threading.Thread(target=_prune_event_bloat, name="prune-job-events", daemon=True).start()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start job event pruning (%s)", type(exc).__name__)
     try:
         from anteroom.services.marketplace_accounts import start_listening
         if not offline:
             start_listening()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start marketplace account listener (%s)", type(exc).__name__)
     try:
         from anteroom.services.chrome_sales import start_chrome_sales
         if not offline:
             start_chrome_sales()
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Could not start Chrome sales (%s)", type(exc).__name__)
     from anteroom.providers import claude_sessions
     from anteroom.services import shared_http
 
@@ -164,46 +167,54 @@ async def lifespan(app: FastAPI):
         active_timers = [t for t in (plaid_timer, sourcing_timer) if t]
         if active_timers:
             await asyncio.gather(*active_timers, return_exceptions=True)
-    await offer_service.stop()
-    await promotion_automation_service.stop()
-    try:
-        await claude_sessions.close_warm_processes()
-        await shared_http.close_connection()
-    except Exception:
-        pass
-    try:
-        from anteroom.services.relay_client import stop_stream
-        stop_stream()
-    except Exception:
-        pass
-    try:
-        from anteroom.services.backups import stop_snapshot_timer
-        stop_snapshot_timer()
-    except Exception:
-        pass
-    try:
-        from anteroom.services.job_watchdog import stop_job_watchdog
-        stop_job_watchdog()
-    except Exception:
-        pass
-    try:
-        from anteroom.services.automation_scheduler import stop_automation_scheduler
-        stop_automation_scheduler()
-    except Exception:
-        pass
-    try:
-        from anteroom.services.chrome_sales import stop_chrome_sales
-        stop_chrome_sales()
-    except Exception:
-        pass
-    # Last thing before the process goes: pruning frees pages inside the file,
-    # and only VACUUM hands them back to the disk. Nobody is waiting on it here.
-    try:
-        from anteroom.services.maintenance import vacuum_database
-        vacuum_database()
-    except Exception as exc:
-        import logging
-        logging.getLogger("anteroom").warning("Could not vacuum the database: %s", exc)
+        try:
+            await offer_service.stop()
+        except Exception as exc:
+            log.warning("Could not run offer_service.stop (%s)", type(exc).__name__)
+        try:
+            await promotion_automation_service.stop()
+        except Exception as exc:
+            log.warning("Could not run promotion_automation_service.stop (%s)", type(exc).__name__)
+        try:
+            await claude_sessions.close_warm_processes()
+        except Exception as exc:
+            log.warning("Could not run claude_sessions.close_warm_processes (%s)", type(exc).__name__)
+        try:
+            await shared_http.close_connection()
+        except Exception as exc:
+            log.warning("Could not run shared_http.close_connection (%s)", type(exc).__name__)
+        try:
+            from anteroom.services.relay_client import stop_stream
+            stop_stream()
+        except Exception as exc:
+            log.warning("Could not stop relay stream (%s)", type(exc).__name__)
+        try:
+            from anteroom.services.backups import stop_snapshot_timer
+            stop_snapshot_timer()
+        except Exception as exc:
+            log.warning("Could not stop snapshot timer (%s)", type(exc).__name__)
+        try:
+            from anteroom.services.job_watchdog import stop_job_watchdog
+            stop_job_watchdog()
+        except Exception as exc:
+            log.warning("Could not stop job watchdog (%s)", type(exc).__name__)
+        try:
+            from anteroom.services.automation_scheduler import stop_automation_scheduler
+            stop_automation_scheduler()
+        except Exception as exc:
+            log.warning("Could not stop automation scheduler (%s)", type(exc).__name__)
+        try:
+            from anteroom.services.chrome_sales import stop_chrome_sales
+            stop_chrome_sales()
+        except Exception as exc:
+            log.warning("Could not stop Chrome sales (%s)", type(exc).__name__)
+        # Last thing before the process goes: pruning frees pages inside the file,
+        # and only VACUUM hands them back to the disk. Nobody is waiting on it here.
+        try:
+            from anteroom.services.maintenance import vacuum_database
+            vacuum_database()
+        except Exception as exc:
+            log.warning("Could not vacuum the database: %s", exc)
 
 
 app = FastAPI(

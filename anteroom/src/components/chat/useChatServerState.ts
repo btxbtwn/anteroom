@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
-import { activityPollMs, IDLE_POLL_MS, pollMs } from "../../api/polling";
+import { activityPollMs, IDLE_POLL_MS, isActiveProbe, pollMs } from "../../api/polling";
 import { useListingSessionActive } from "../listingSession";
 import { useListingRevisionSync } from "../listingRevisionSync";
 import { getLive, refreshListingQueries } from "./liveChatStore";
@@ -91,12 +91,7 @@ export function useChatServerState(convId: string, localBusy: boolean) {
     activity?.listing_revision_id,
   );
 
-  const activeProbe = (jobs || []).find(
-    (j) =>
-      j.conversation_id === convId
-      && j.mode === "schema_probe"
-      && ["queued", "awaiting_extension", "dispatched"].includes(String(j.status || "")),
-  );
+  const activeProbe = jobs?.find((job) => isActiveProbe(job, convId));
 
   return { activity, messages, isLoading, photos, listing, activeProbe, busy };
 }

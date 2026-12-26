@@ -12,7 +12,6 @@ from sqlalchemy.pool import QueuePool
 
 from test_hosted_drafts import cloud, headers  # noqa: F401
 from test_hosted_inventory import image_bytes
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.database import Base, load_models
 from anteroom.services import hosted_photos
@@ -531,7 +530,7 @@ def test_native_editor_form_releases_the_connection_before_marketplace_waits(sin
     monkeypatch.setattr(ebay_listing_promotion, 'campaigns', campaigns)
     monkeypatch.setattr(ebay_listing_promotion, 'suggested_rate', suggested_rate)
     monkeypatch.setattr(saved_choices, 'on_this_loop', lambda work: pending.append(asyncio.create_task(work())))
-    monkeypatch.setattr(saved_choices, '_entry', lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(saved_choices, 'read_entry', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(saved_choices, '_save', lambda *_args: None)
     monkeypatch.setattr(native_editor.direct_preflight, 'prepare',
                         lambda db, conv, listing_json, marketplace: {'title': conv.title})

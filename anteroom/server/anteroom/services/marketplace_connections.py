@@ -385,15 +385,8 @@ def expected_account_id(
     """Return the expected immutable account ID for ``marketplace`` (pinned connection or active connection)."""
     if marketplace not in ALL_TRACKED_MARKETPLACES:
         return None
-    owner = _owner(db)
     if connection_id:
-        conn = db.scalars(
-            select(MarketplaceConnection).where(
-                MarketplaceConnection.user_id == owner,
-                MarketplaceConnection.id == connection_id,
-                MarketplaceConnection.marketplace == marketplace,
-            )
-        ).first()
+        conn = connection_by_id(db, connection_id, marketplace)
         if conn is not None and conn.account_id:
             return conn.account_id
     conn = active_connection(db, marketplace)

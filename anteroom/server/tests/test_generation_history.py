@@ -180,8 +180,6 @@ class GenerationHistoryTest(unittest.TestCase):
         self.assertIn("### Seller History During Generation", rules)
         self.assertIn("Keep sales evidence, cost, profit, and pricing reasoning out", rules)
 
-
-class HistoryCandidatesReadSmallFieldsTest(GenerationHistoryTest):
     def test_brand_candidates_are_chosen_without_reading_saved_forms(self):
         """Saved forms make listing_json megabytes; filtering every listing on it timed out."""
         from sqlalchemy import event

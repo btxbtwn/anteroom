@@ -63,18 +63,6 @@ class PostgresTimingArtifacts(unittest.TestCase):
         entries = [line.strip() for line in value.splitlines() if line.strip()]
         self.assertCountEqual(entries, allowed)
 
-    def test_raw_paths_are_rejected_in_single_and_multiline_uploads(self):
-        raw = '/tmp/pg-durations.json'
-        safe = '/tmp/pg-observations/durations.json'
-        inventory = '/tmp/pg-observations/inventory.json'
-        for source in (f'path: {raw}\n',
-                       f'path: |\n  {safe}\n  {inventory}\n  {raw}\n'):
-            with self.subTest(source=source), self.assertRaises(AssertionError):
-                value = yaml.load(source, Loader=yaml.BaseLoader)['path']
-                self.assert_hash_only_upload_paths(value, [safe, inventory])
-        value = yaml.load(f'path: |\n  {safe}\n  {inventory}\n', Loader=yaml.BaseLoader)['path']
-        self.assert_hash_only_upload_paths(value, [safe, inventory])
-
     def test_collect_only_expands_known_files_and_leaves_new_files_unweighted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

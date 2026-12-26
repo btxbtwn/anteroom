@@ -22,7 +22,10 @@ struct NativeFormTests {
         let sizes = fields["poshmark_specifics.inventoryRows"]!
         precondition(sizes.inputType == "inventory" && sizes.categorySpecific)
         precondition(sizes.inventoryGroups.first?.sizes(in: "us").isEmpty == false)
-        if case .array(let rows)? = sizes.value { precondition(InventoryRow(rows[0]) != nil) }
+        guard case .array(let rows)? = sizes.value, let first = rows.first else {
+            fatalError("Expected Poshmark inventory rows")
+        }
+        precondition(InventoryRow(first) != nil)
 
         precondition(fields["price"]!.half && fields["poshmark_specifics.earnings"]!.locked)
         precondition(fields["poshmark_specifics.colors"]!.multi)

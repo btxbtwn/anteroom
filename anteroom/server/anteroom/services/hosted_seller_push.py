@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -15,11 +14,12 @@ from anteroom.models.conversation import Conversation, utcnow
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
+from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.models.push_notification import SellerPushDelivery, SellerPushPreference
 from anteroom.services import home_dashboard, marketplace_delist
 from anteroom.services.apns_sender import APNsSender, PushMessage, PushSendResult
 from anteroom.services.hosted_context import for_seller
+from anteroom.services.marketplace_connections import NAMES as MARKET_NAMES
 from anteroom.services.push_preferences import (
     SellerPushPreferences,
     account_can_receive_push,
@@ -31,6 +31,7 @@ from anteroom.services.seller_push_deliveries import (
     settle_delivery,
 )
 from anteroom.services.seller_push_devices import device_tokens, remove_invalid_tokens
+from anteroom.services.seller_sale_alerts import sale_sync_events, sale_sync_status
 from anteroom.services.service_context import use
 
 log = logging.getLogger(__name__)
@@ -38,7 +39,6 @@ POLL_SECONDS = 60
 CHECK_INTERVAL = timedelta(minutes=3)
 SETTLE_INTERVAL = timedelta(minutes=5)
 SALE_WINDOW = timedelta(days=2)
-MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 ATTENTION_COPY = {
     "still_listed": ("Sold item still listed", "Review this listing to prevent a second sale."),
     "expired_session": ("Marketplace needs to reconnect", "Sign in again in Settings → Connections."),
@@ -103,17 +103,6 @@ def _target(
     return tuple(pairs)
 
 
-def _sale_sync_status(events: list[SaleSyncEvent]) -> str | None:
-    success = {"delist": "delisted", "adjust_quantity": "quantity updated", "mercari_relist": "relisted"}
-    outcomes = {"failed": "needs review", "skipped": "skipped", "pending": "pending", "retrying": "retrying"}
-    return " · ".join(
-        f"{MARKET_NAMES.get(event.target_marketplace, 'Marketplace')} "
-        + (success.get(event.action, "updated") if event.status == "succeeded"
-           else outcomes.get(event.status, "pending"))
-        for event in events
-    ) or None
-
-
 def _sale_alerts(
     db: Session, owner: str, now: datetime, sale_started: datetime,
 ) -> list[PushAlert]:
@@ -134,12 +123,7 @@ def _sale_alerts(
     ).order_by(MarketplaceSale.received_at, MarketplaceSale.id).limit(100)))
     if not sales:
         return []
-    events: dict[str, list[SaleSyncEvent]] = defaultdict(list)
-    for event in db.scalars(select(SaleSyncEvent).where(
-        SaleSyncEvent.user_id == owner,
-        SaleSyncEvent.sale_id.in_([sale.id for sale in sales]),
-    ).order_by(SaleSyncEvent.target_marketplace, SaleSyncEvent.action)):
-        events[event.sale_id].append(event)
+    events = sale_sync_events(db, owner, [sale.id for sale in sales])
     sales = [
         sale for sale in sales
         if _clock(sale.received_at) <= now - SETTLE_INTERVAL
@@ -155,7 +139,7 @@ def _sale_alerts(
     for sale in sales:
         item = items.get(sale.conversation_id or "")
         market = MARKET_NAMES[sale.marketplace]
-        status = _sale_sync_status(events[sale.id])
+        status = sale_sync_status(events[sale.id])
         item_title = (item.title if item else None) or "Your item"
         body = f"{item_title} sold on {market}"
         if status:
@@ -422,7 +406,7 @@ async def check_owner(owner: str, sender: APNsSender, now: datetime) -> None:
         tokens, delivery_id = reserved
         outcome = PushDispatchOutcome(False, "unconfirmed")
         try:
-            outcome = await dispatch_to_devices(sender, tokens, alert.message(), delivery_id)
+            outcome = await dispatch_to_devices(sender, tokens, alert.message())
         finally:
             await asyncio.to_thread(in_session, _settle_dispatch, owner, delivery_id, outcome)
         if not outcome.accepted:

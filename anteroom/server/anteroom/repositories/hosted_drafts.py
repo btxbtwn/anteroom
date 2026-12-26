@@ -3,10 +3,16 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select, update
 
+from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.services.hosted_fields import DraftFields
 
-from anteroom.models.conversation import Conversation
+# Both edges are checked; a legacy soft pointer must not expose another item.
+_CURRENT_REVISION = (
+    (Listing.current_revision_id == ListingRevision.id)
+    & (Listing.conversation_id == ListingRevision.conversation_id)
+    & (Listing.user_id == ListingRevision.user_id)
+)
 
 
 def recent(db, offset=0, search=""):
@@ -65,20 +71,35 @@ def save(db, draft_id, title, notes, expected_updated_at, fields=None):
     return get(db, draft_id), previous, revision
 
 
+def current_listing_and_revision(db, draft_id):
+    """Load the Listing row and its verified current ListingRevision in one outerjoin query.
+
+    Returns ``(listing, revision)`` so callers still get ``draft_hold_reason``,
+    ``scheduled_publish_at``, and dangling-pointer checks even when
+    ``current_revision_id`` is null or points to a missing revision.
+    """
+    row = db.execute(
+        select(Listing, ListingRevision)
+        .outerjoin(
+            ListingRevision,
+            (Listing.current_revision_id == ListingRevision.id)
+            & (Listing.conversation_id == ListingRevision.conversation_id)
+            & (Listing.user_id == ListingRevision.user_id),
+        )
+        .where(Listing.conversation_id == draft_id)
+    ).first()
+    if row is None:
+        return None, None
+    return row[0], row[1]
+
+
 def current_fields_revision(db, draft_id):
-    # Both edges are checked; a legacy soft pointer must not expose another item.
-    return db.scalar(select(ListingRevision).join(Listing,
-        (Listing.current_revision_id == ListingRevision.id)
-        & (Listing.conversation_id == ListingRevision.conversation_id)
-        & (Listing.user_id == ListingRevision.user_id)).where(Listing.conversation_id == draft_id))
+    return db.scalar(select(ListingRevision).join(Listing, _CURRENT_REVISION).where(Listing.conversation_id == draft_id))
 
 
 def current_fields_revision_id(db, draft_id):
     """The current revision id only, without loading the listing body for activity polls."""
-    return db.scalar(select(ListingRevision.id).join(Listing,
-        (Listing.current_revision_id == ListingRevision.id)
-        & (Listing.conversation_id == ListingRevision.conversation_id)
-        & (Listing.user_id == ListingRevision.user_id)).where(Listing.conversation_id == draft_id))
+    return db.scalar(select(ListingRevision.id).join(Listing, _CURRENT_REVISION).where(Listing.conversation_id == draft_id))
 
 
 def editable_fields(db, draft_id):

@@ -90,7 +90,7 @@ def _needs_sale_check(entry: dict, listing_id: str, recorded: set[str | None]) -
 
 async def check_marketplace(marketplace: str) -> bool:
     """Read this shop's orders. False when Chrome could not check it."""
-    if marketplace not in CHROME_MARKETS or not sale_detection_enabled(marketplace):
+    if marketplace not in CHROME_MARKETS or not await asyncio.to_thread(sale_detection_enabled, marketplace):
         clear_check_error(marketplace)
         return True
     return await _read_history(marketplace)
@@ -192,9 +192,7 @@ def _line_ids(session_factory, conv_id: str) -> set[str]:
     from anteroom.models.marketplace_sale import MarketplaceSale
 
     if session_factory is None:
-        from anteroom.database import SessionLocal
-
-        session_factory = SessionLocal
+        session_factory = _sessions()
     with session_factory() as db:
         return {row[0] for row in db.query(MarketplaceSale.id).filter(MarketplaceSale.conversation_id == conv_id).all()}
 
@@ -211,10 +209,13 @@ async def check_due(*, marketplaces: tuple[str, ...] | None = None) -> None:
         return
     now = time.time()
     for marketplace in (marketplaces if marketplaces is not None else CHROME_MARKETS):
-        if not sale_detection_enabled(marketplace):
+        if _next.get(_market_key(marketplace), 0) > now:
+            continue
+        if not await asyncio.to_thread(sale_detection_enabled, marketplace):
             clear_check_error(marketplace)
             _next.pop(_market_key(marketplace), None)
             continue
+        now = time.time()
         if _next.get(_market_key(marketplace), 0) > now:
             continue
         arm_next(marketplace, now)

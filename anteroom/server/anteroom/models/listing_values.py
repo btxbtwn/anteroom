@@ -33,8 +33,6 @@ def add_issue(result: ValidationResult, field: str, message: str, *, warning: bo
     bucket = result.warnings if warning else result.errors
     if any(existing["field"] == field and existing["message"] == message for existing in bucket):
         return
-    if not warning and any(existing["field"] == field and existing["message"] == message for existing in result.errors):
-        return
     bucket.append(item)
     if not warning:
         result.valid = False
@@ -154,11 +152,11 @@ def canonical_option(value: str, allowed: Iterable[str]) -> str | None:
         if not opt or opt == "----":
             continue
         opt_full = collapse_option(opt)
-        opt_key = collapse_option(opt.split("(", 1)[0])
+        opt_key = normalized_option_key(opt)
         prepared.append((opt, opt_full, opt_key))
     prepared.sort(key=lambda entry: len(entry[2]), reverse=True)
     for option, option_full, option_key in prepared:
-        if needle_full == option_full or needle_key == option_key:
+        if needle_full == option_full or (option_key and needle_key == option_key):
             return option
         if option_key and (
             needle_key.startswith(f"{option_key} ")
@@ -266,16 +264,12 @@ def infer_known_options(
             if _pattern_re(pattern).search(text_hay):
                 scores[target] += 1
 
-    ranked = sorted(
+    picked = sorted(
         (name for name, score in scores.items() if score > 0),
         key=lambda name: (-scores[name], name),
     )
-    picked: list[str] = []
-    for name in ranked:
-        if name not in picked:
-            picked.append(name)
-        if len(picked) >= limit:
-            return picked[:limit]
+    if len(picked) >= limit:
+        return picked[:limit]
     for fallback in fallbacks:
         text_fb = str(fallback or "").strip()
         if not text_fb or text_fb in blocked:

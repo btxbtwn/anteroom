@@ -6,6 +6,178 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1695 — 2026-12-26
+
+- Reject invalid item and marketplace prices before saving changes or sending an update.
+- Keep Poshmark activity history accurate when older records use different time zones.
+- Recheck agent access when a scheduled listing is due and report when all selected marketplaces already sold the item.
+- Verify eBay updates against the price chosen for eBay and prevent duplicate quantity adjustments during recovery.
+- Keep failed edits and photo uploads recoverable, and show errors when settings or listing details cannot load.
+
+## 0.1.1694 — 2026-12-26
+
+- Speed up batch and single price markdowns by preloading listing data in bulk, avoiding full revision history scans, and committing once with per-item savepoints.
+
+## 0.1.1693 — 2026-12-26
+
+- Batch promotion previews (`POST /api/promotions/preview`) into fixed database sessions and queries so reviewing many items at once stays fast.
+
+## 0.1.1692 — 2026-12-26
+
+- Speed up post-sale stock checks and auto-delist classification by batching remaining-stock database lookups across incoming sales.
+
+## 0.1.1691 — 2026-12-26
+
+- Speed up bulk Needs Attention dismiss, resolve, and restore actions from MCP assistants by batching database writes into a single transaction.
+
+## 0.1.1690 — 2026-12-26
+
+- Sped up saving listing edits and applying assistant suggestions by reading only the current revision instead of loading every historical revision.
+
+## 0.1.1689 — 2026-12-26
+
+- Skip redundant database settings checks during sale-check cooldown windows to keep background polling lighter and faster.
+
+## 0.1.1688 — 2026-12-25
+
+- Batched category tree and schema database lookups during catalog search and draft category selection so generating listings needs far fewer database round trips.
+
+## 0.1.1687 — 2026-12-25
+
+- Desktop `GET /api/conversations` now caches its pre-serialized JSON response and supports `ETag` / `304 Not Modified` invalidated immediately on SQLite commits, external DB changes (`PRAGMA data_version`), or settings edits.
+
+## 0.1.1686 — 2026-12-25
+
+- Stabilized MCP batch crop storage-error test against concurrent worker execution order.
+
+## 0.1.1685 — 2026-12-25
+
+- Batch per-rule database preloads in Auto-Relist floor-refresh discovery to reduce lock hold time and query round-trips.
+
+## 0.1.1684 — 2026-12-25
+
+- Sped up scheduled Auto-Relist cadence passes by reusing eligible candidates computed during schedule sync instead of re-querying each due listing individually.
+
+## 0.1.1683 — 2026-12-25
+
+- Speed up order sync, order recovery, and unmatched sale reconciliation by batching marketplace listing lookups instead of querying per sale line.
+
+## 0.1.1682 — 2026-12-25
+
+- Sped up bundle preview, creation, viewing, and component edits by batching per-item database queries.
+
+## 0.1.1681 — 2026-12-25
+
+- Made bulk scheduling and bulk unscheduling drafts much faster by batching database lookups and cadence reflow into a single transaction.
+
+## 0.1.1680 — 2026-12-25
+
+- Reduce database round-trips during automatic eBay offer sweeps by skipping ineligible rules before opening per-rule sessions and combining policy approval and waterfall step checks into a single session.
+
+## 0.1.1679 — 2026-12-25
+
+- Speed up eBay and Etsy order sync and recovery by batching sale-amount database lookups and updates per page instead of opening separate database sessions for each order.
+
+## 0.1.1678 — 2026-12-25
+
+- Scope per-item label cost lookups (such as MCP `get_listing`) to only the item's label pool and any transitively overlapping pools instead of loading revision and sale rows for the entire labelled inventory.
+
+## 0.1.1677 — 2026-12-25
+
+- Sped up the Auto-Relist preview by batch-loading candidate readiness data instead of querying each listing separately.
+
+## 0.1.1676 — 2026-12-25
+
+- Bulk copy preview (`batch_preview`) now batch-preloads conversations, active tasks/jobs, marketplace states, revision IDs, and photos in 6 constant queries without loading full `listing_json` blobs.
+
+## 0.1.1675 — 2026-12-25
+
+- Reduced background database work in the promotion scheduler and offer like-event filtering so automated sharing and offers stay responsive under load.
+
+## 0.1.1674 — 2026-12-25
+
+- Faster batch draft generation over MCP by preloading readiness checks and photo roles in constant queries instead of per-item lookups.
+
+## 0.1.1673 — 2026-12-25
+
+- Speed up local and automated code-quality verification checks.
+
+## 0.1.1672 — 2026-12-25
+
+- Speed up automated backend test startup by caching migrated SQLite templates across runs and deferring unused app imports.
+
+## 0.1.1671 — 2026-12-25
+
+- Speed up batch photo crops and local multi-photo uploads through MCP while keeping hosted uploads within seller limits.
+
+## 0.1.1670 — 2026-12-25
+
+- Fetch and decode multiple listing photos concurrently in MCP `get_listing_photos` calls instead of sequentially.
+
+## 0.1.1669 — 2026-12-25
+
+- Reduce local check memory usage on lower-RAM computers by capping concurrent test and build workers automatically.
+
+## 0.1.1668 — 2026-12-25
+
+- Keep hosted background workers within memory limits by enforcing a process-wide cloud runner concurrency cap, loading listing photos only after a runner slot is acquired, and bounding concurrent cloud sale checks.
+
+## 0.1.1667 — 2026-12-25
+
+- Faster response to hosted reliability issues via optional operator error-alert webhooks.
+
+## 0.1.1666 — 2026-12-25
+
+- Speed up local app setup by creating the Python environment with hardlinked packages and offline-first frontend installs.
+
+## 0.1.1665 — 2026-12-25
+
+- iPhone-only development checks now avoid unrelated server tests when only standalone tooling changes.
+
+## 0.1.1664 — 2026-12-25
+
+- Bulk delete preview now batch-preloads item, job, task, bundle, sale, and marketplace state in constant queries instead of 8 queries per item, cutting 300-item previews from ~2,400 SQL queries to ~8.
+
+## 0.1.1663 — 2026-12-25
+
+- Reduce local test and build memory usage by capping frontend test workers on lower-RAM machines and enabling incremental TypeScript builds.
+
+## 0.1.1662 — 2026-12-25
+
+- Speed up eBay offer previews by batching database checks and preview saves across all selected listings.
+
+## 0.1.1661 — 2026-12-25
+
+- Speed up marketplace import page matching and duplicate detection across Poshmark, Mercari, Depop, eBay, and Etsy by batching ownership/rejection lookups and using exact length and LCS upper bounds before sequence matching.
+
+## 0.1.1660 — 2026-12-25
+
+- Speed up loading and bulk-dismissing pending automation approvals by batching database lookups instead of querying per item.
+
+## 0.1.1659 — 2026-12-25
+
+- Reduce idle database write traffic from hosted error-alert polling so background alert checks stay read-only when no alerts are due.
+
+## 0.1.1658 — 2026-12-25
+
+- Sped up opening and saving listings on the web by eliminating redundant database round trips.
+
+## 0.1.1657 — 2026-12-25
+
+- Speed up loading the Home Command Center and Needs Attention inbox by reusing preloaded listing, marketplace, and session data and skipping hidden alert categories.
+
+## 0.1.1656 — 2026-12-25
+
+- Inventory CSV export now reads compact indexed listing fields instead of full marketplace form JSON blobs, cutting export time and peak memory on large shops.
+
+## 0.1.1655 — 2026-12-25
+
+- Bulk marketplace preview (`list`, `delist`, `relist`, `update`, `not_listed`) now batch-preloads conversations, revisions, photos, videos, and marketplace listings in constant queries instead of 6–12 queries per item.
+
+## 0.1.1654 — 2026-12-25
+
+- Batch database reads and writes when saving offer floor prices so bulk floor updates complete faster.
+
 ## 0.1.1653 — 2026-12-25
 
 - Support prebuilt hosted sandbox serving in `hosted-sandbox.sh` to speed up hosted browser CI checks.

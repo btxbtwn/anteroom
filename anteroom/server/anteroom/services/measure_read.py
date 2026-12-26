@@ -365,7 +365,7 @@ def image_part(url: str) -> dict:
     return {"type": "image_url", "image_url": {"url": url}}
 
 
-def _json_object(text: str) -> dict | None:
+def parse_json_object(text: str) -> dict | None:
     candidates = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text or "", re.I)
     if match := re.search(r"\{[\s\S]*\}", text or ""):
         candidates.append(match.group())
@@ -389,7 +389,7 @@ async def ask_vision_json(provider, system: str, parts: list[dict]) -> dict:
         kind, piece = unpack_stream_item(item)
         if kind == "content" and piece:
             text.append(piece)
-    return _json_object("".join(text)) or {}
+    return parse_json_object("".join(text)) or {}
 
 
 def _int_value(value: object) -> int | None:

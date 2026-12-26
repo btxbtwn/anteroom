@@ -80,6 +80,7 @@ interface RowState extends SizeTagReviewFields {
  */
 export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) {
   const [rows, setRows] = useState<Record<string, RowState> | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const savedRef = useRef<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -102,14 +103,9 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
     let cancelled = false;
     void mapWithConcurrency(listings, BULK_READ_CONCURRENCY, async (listing) => {
       const guess = guessGarment(listing.title);
-      try {
-        // What the rewrite will keep, including tag size, SKU, COG, labels and
-        // measurements that so far live only on the listing.
-        const { notes } = await api.conversations.regenerateDetails(listing.id);
-        return [listing.id, parseItemDetails(notes, guess)] as const;
-      } catch {
-        return [listing.id, parseItemDetails(null, guess)] as const;
-      }
+      // A failed read must never seed editable defaults over saved details.
+      const { notes } = await api.conversations.regenerateDetails(listing.id);
+      return [listing.id, parseItemDetails(notes, guess)] as const;
     }).then((entries) => {
       if (cancelled) return;
       savedRef.current = Object.fromEntries(entries.map(([id, details]) => [id, JSON.stringify(details)]));
@@ -121,11 +117,13 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
         photoSet: 0,
       }])));
       window.setTimeout(() => formRef.current?.querySelector<HTMLInputElement>("input")?.focus(), 0);
+    }).catch(() => {
+      if (!cancelled) setError("Could not load Item Details for every listing. Try again before rewriting.");
     });
     return () => { cancelled = true; };
     // The parent mounts this per run; the listings do not change underneath it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadAttempt]);
 
   const updateRow = (id: string, update: (row: RowState) => RowState) => setRows((current) => (
     current && current[id] ? { ...current, [id]: update(current[id]!) } : current
@@ -312,7 +310,10 @@ export function RegenerateReviewDialog({ listings, onClose, onRewrite }: Props) 
                 ))
                 : (
                   <li className="bulk-upload-group flex min-w-0 flex-col gap-2.5 rounded-xl border border-border/60 bg-card/40 p-3">
-                    <span className="text-2xs text-muted-foreground">Loading…</span>
+                    {error ? <Button type="button" variant="outline" onClick={() => {
+                      setError(null);
+                      setLoadAttempt(attempt => attempt + 1);
+                    }}>Retry</Button> : <span className="text-2xs text-muted-foreground">Loading…</span>}
                   </li>
                 )}
             </ul>

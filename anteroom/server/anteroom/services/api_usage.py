@@ -66,9 +66,6 @@ def _write(event: ApiUsageEvent) -> None:
 
     db = SessionLocal()
     try:
-        if getattr(db, "user_id", None) is None and event.user_id:
-            # Desktop SessionLocal has no owner stamp; keep the seller id we set.
-            pass
         db.add(event)
         db.commit()
     except Exception:

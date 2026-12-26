@@ -191,6 +191,15 @@ class EmailStore:
             transaction.finish()
             connection.commit()
 
+    def has_due_groups(self, now) -> bool:
+        with self.engine.connect() as connection:
+            return connection.scalar(
+                select(self.groups.c.id).where(
+                    self.groups.c.status == 'open',
+                    self.groups.c.due <= now,
+                ).limit(1),
+            ) is not None
+
     def summary(self):
         # One statement gives a consistent metadata/count snapshot without reports.
         pending = select(func.coalesce(func.sum(self.groups.c.count), 0)).scalar_subquery()

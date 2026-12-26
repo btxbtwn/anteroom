@@ -69,7 +69,7 @@ def task_stream(task_id):
         with sessions() as db:
             task = db.get(BackgroundTask, task_id)
             if task is None:
-                raise HTTPException(404, 'Task not found')
+                return [], 'failed', 'Task not found'
             if (task.status == 'queued'
                     and datetime.now(UTC) - task.created_at > timedelta(seconds=queue.UNCLAIMED_LIMIT_S)
                     and queue.expire_unclaimed(db, task_id)):

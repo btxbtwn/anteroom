@@ -104,7 +104,6 @@ class CropBox(BaseModel):
 
 
 HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
-FILTERS = ("vivid", "crisp", "warm", "cool", "bw", "studio")
 MAX_MARKS = 30
 # Shapes marketplaces show best, matching src/photoEdits.ts and CropMath.swift.
 CROP_ASPECTS: dict[str, float] = {
@@ -163,8 +162,7 @@ def with_crop(edits: PhotoEdits, crop: CropBox | None) -> PhotoEdits:
     return edits.model_copy(update={"crop": crop, "redactions": redactions, "annotations": annotations})
 
 
-def uncropped_frame_size(source_filename: str, edits: PhotoEdits) -> tuple[int, int]:
-    """Pixel (width, height) of the upright, rotated frame before cropping."""
+def _source_path(source_filename: str, edits: PhotoEdits) -> Path:
     from fastapi import HTTPException
 
     if edits.studio is not None:
@@ -181,6 +179,12 @@ def uncropped_frame_size(source_filename: str, edits: PhotoEdits) -> tuple[int, 
             source = photo_store().local_path(source_filename)
         except (FileNotFoundError, ValueError):
             raise FileNotFoundError(source_filename) from None
+    return source
+
+
+def uncropped_frame_size(source_filename: str, edits: PhotoEdits) -> tuple[int, int]:
+    """Pixel (width, height) of the upright, rotated frame before cropping."""
+    source = _source_path(source_filename, edits)
     with Image.open(source) as img:
         width, height = img.size
         orientation = img.getexif().get(0x0112)
@@ -534,16 +538,7 @@ STUDIO_MISSING = "This photo's AI Studio result is missing. Reset the photo or r
 
 def render(source_filename: str, edits: PhotoEdits, *, max_side: int | None = None, crop: bool = True) -> Image.Image:
     """The edited photo. ``crop=False`` leaves the frame whole and skips marks and the border, to draw a crop on."""
-    if edits.studio is not None:
-        try:
-            source = photo_store().local_path(edits.studio.key)
-        except (FileNotFoundError, ValueError):
-            raise ValueError(STUDIO_MISSING) from None
-    else:
-        try:
-            source = photo_store().local_path(source_filename)
-        except (FileNotFoundError, ValueError):
-            raise FileNotFoundError(source_filename) from None
+    source = _source_path(source_filename, edits)
     img = _source_image(source, max_side=None if edits.background else max_side)
     mask = foreground_mask(source_filename, img) if edits.background else None
     if max_side and max(img.size) > max_side:
@@ -824,9 +819,3 @@ def apply_photo_edit(
                 _cleanup_previous(old_key, store=store)
 
     return photo
-
-
-def save_edits(repo, photo, edits: PhotoEdits):
-    """Render ``edits`` from the photo's upload and serve the result; the upload is kept."""
-    target = None if edits.is_original() else edits
-    return apply_photo_edit(repo, photo.conversation_id, photo.id, lambda _cur: target)

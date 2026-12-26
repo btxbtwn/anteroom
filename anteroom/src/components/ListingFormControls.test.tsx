@@ -204,8 +204,9 @@ it("uses live category search for Canada even when the US tree is cached", () =>
     { id: "123", path: "US category", label: "US category", is_leaf: true, has_children: false },
   ] });
   const html = renderToStaticMarkup(<QueryClientProvider client={client}>
-    <EbayCategorySelect id="category" value="" onChange={() => {}} />
+    <EbayCategorySelect id="category" fieldKey="ebay_specifics.secondaryCategoryId" value="" onChange={() => {}} />
   </QueryClientProvider>);
+  expect(html).toContain('data-listing-field="ebay_specifics.secondaryCategoryId"');
   expect(html).toContain("Type at least 3 characters to search eBay categories.");
   expect(html).not.toContain("US category");
   expect(html).not.toContain('aria-label="Choose a category"');

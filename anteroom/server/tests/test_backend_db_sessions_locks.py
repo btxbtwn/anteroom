@@ -47,20 +47,21 @@ def sessions(migrated_engine):
 # ---------------------------------------------------------------------------
 
 
+def _add_jpeg(db, conv_id, tmp_path, filename, checksum):
+    data = _sample_jpeg()
+    (tmp_path / filename).write_bytes(data)
+    return listing_persistence.add_photo(
+        db, conv_id, filename, filename, "image/jpeg", len(data), checksum=checksum, width=240, height=160,
+    )
+
+
 def test_different_photos_edit_concurrently_without_holding_db_tx(tmp_path, monkeypatch, sessions):
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
 
     setup_db = sessions()
     conv = ConversationRepo(setup_db).create(title="Sneakers")
-    data = _sample_jpeg()
-    (tmp_path / "a.jpg").write_bytes(data)
-    (tmp_path / "b.jpg").write_bytes(data)
-    photo_a = listing_persistence.add_photo(
-        setup_db, conv.id, "a.jpg", "a.jpg", "image/jpeg", len(data), checksum="a" * 64, width=240, height=160,
-    )
-    photo_b = listing_persistence.add_photo(
-        setup_db, conv.id, "b.jpg", "b.jpg", "image/jpeg", len(data), checksum="b" * 64, width=240, height=160,
-    )
+    photo_a = _add_jpeg(setup_db, conv.id, tmp_path, "a.jpg", "a" * 64)
+    photo_b = _add_jpeg(setup_db, conv.id, tmp_path, "b.jpg", "b" * 64)
     conv_id, id_a, id_b = conv.id, photo_a.id, photo_b.id
     setup_db.close()
 
@@ -109,11 +110,7 @@ def test_same_photo_rotations_serialize_and_clean_up_lock(tmp_path, monkeypatch,
 
     setup_db = sessions()
     conv = ConversationRepo(setup_db).create(title="Coat")
-    data = _sample_jpeg()
-    (tmp_path / "front.jpg").write_bytes(data)
-    photo = listing_persistence.add_photo(
-        setup_db, conv.id, "front.jpg", "front.jpg", "image/jpeg", len(data), checksum="c" * 64, width=240, height=160,
-    )
+    photo = _add_jpeg(setup_db, conv.id, tmp_path, "front.jpg", "c" * 64)
     conv_id, photo_id = conv.id, photo.id
     setup_db.close()
 
@@ -157,11 +154,7 @@ def test_aborted_commit_cleans_up_uploaded_blob_and_returns_409(tmp_path, monkey
 
     db = sessions()
     conv = ConversationRepo(db).create(title="Boots")
-    data = _sample_jpeg()
-    (tmp_path / "orig.jpg").write_bytes(data)
-    photo = listing_persistence.add_photo(
-        db, conv.id, "orig.jpg", "orig.jpg", "image/jpeg", len(data), checksum="d" * 64, width=240, height=160,
-    )
+    photo = _add_jpeg(db, conv.id, tmp_path, "orig.jpg", "d" * 64)
     conv_id, photo_id = conv.id, photo.id
     uploaded: list[str] = []
     orig_write_edit = photo_edits.write_edit
@@ -198,11 +191,7 @@ def test_post_commit_delete_failure_still_returns_200_and_logs_warning(tmp_path,
 
     db = sessions()
     conv = ConversationRepo(db).create(title="Hat")
-    data = _sample_jpeg()
-    (tmp_path / "hat.jpg").write_bytes(data)
-    photo = listing_persistence.add_photo(
-        db, conv.id, "hat.jpg", "hat.jpg", "image/jpeg", len(data), checksum="e" * 64, width=240, height=160,
-    )
+    photo = _add_jpeg(db, conv.id, tmp_path, "hat.jpg", "e" * 64)
     app.dependency_overrides[get_db] = lambda: db
     try:
         client = TestClient(app)
@@ -233,11 +222,7 @@ def test_preview_releases_db_transaction_before_rendering(tmp_path, monkeypatch,
 
     db = sessions()
     conv = ConversationRepo(db).create(title="Scarf")
-    data = _sample_jpeg()
-    (tmp_path / "scarf.jpg").write_bytes(data)
-    photo = listing_persistence.add_photo(
-        db, conv.id, "scarf.jpg", "scarf.jpg", "image/jpeg", len(data), checksum="f" * 64, width=240, height=160,
-    )
+    photo = _add_jpeg(db, conv.id, tmp_path, "scarf.jpg", "f" * 64)
     tx_states: list[bool] = []
     orig_preview = photo_edits.preview_jpeg
 
@@ -469,12 +454,7 @@ def test_photo_edit_commit_cleanup_and_response_snapshot(tmp_path, monkeypatch, 
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
     with sessions() as db:
         conv = ConversationRepo(db).create(title="Hat")
-        data = _sample_jpeg()
-        (tmp_path / "original.jpg").write_bytes(data)
-        photo = listing_persistence.add_photo(
-            db, conv.id, "original.jpg", "original.jpg", "image/jpeg", len(data),
-            checksum="e" * 64, width=240, height=160,
-        )
+        photo = _add_jpeg(db, conv.id, tmp_path, "original.jpg", "e" * 64)
         conv_id, photo_id = conv.id, photo.id
         uploaded = []
         original_write = photo_edits.write_edit
@@ -522,12 +502,7 @@ def test_photo_edit_releases_preexisting_read_transaction_before_waiting_on_lock
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
     with sessions() as seed:
         conv = ConversationRepo(seed).create(title="Boots")
-        data = _sample_jpeg()
-        (tmp_path / "original.jpg").write_bytes(data)
-        photo = listing_persistence.add_photo(
-            seed, conv.id, "original.jpg", "original.jpg", "image/jpeg", len(data),
-            checksum="f" * 64, width=240, height=160,
-        )
+        photo = _add_jpeg(seed, conv.id, tmp_path, "original.jpg", "f" * 64)
         conv_id, photo_id = conv.id, photo.id
 
     in_tx_at_lock_acquire = []
@@ -555,12 +530,7 @@ def test_photo_edit_noop_reset_returns_detached_snapshot_after_concurrent_delete
     monkeypatch.setattr("anteroom.services.photo_store._store", LocalPhotoStore(str(tmp_path)))
     with sessions() as db:
         conv = ConversationRepo(db).create(title="Scarf")
-        data = _sample_jpeg()
-        (tmp_path / "original.jpg").write_bytes(data)
-        photo = listing_persistence.add_photo(
-            db, conv.id, "original.jpg", "original.jpg", "image/jpeg", len(data),
-            checksum="1" * 64, width=240, height=160,
-        )
+        photo = _add_jpeg(db, conv.id, tmp_path, "original.jpg", "1" * 64)
         conv_id, photo_id = conv.id, photo.id
 
         # No-op reset on an already-original photo takes the Phase 1 early return.

@@ -314,9 +314,6 @@ def encode_scaled(spec: FieldSpec, value: Any, department: Any = None) -> tuple[
     return "", "", False
 
 
-_PARENTHETICAL = re.compile(r"\s*\([^)]*\)\s*")
-
-
 def _scales_for_department(
     scales: dict[str, dict[str, Any]], department: Any,
 ) -> list[tuple[str, dict[str, Any]]]:

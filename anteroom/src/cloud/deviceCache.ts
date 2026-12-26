@@ -77,7 +77,9 @@ function sellerStore(seller: string): Promise<UseStore | null> {
       await pendingClear;
       if (forgotten) return null;
       if (await get(OWNER, target) !== seller) {
+        if (forgotten) return null;
         await clear(target);
+        if (forgotten) return null;
         await set(OWNER, seller, target);
       }
       return target;
@@ -111,29 +113,40 @@ export const DEVICE_SAVE_EVERY_MS = 1000;
 export function devicePersister(seller: string): Persister {
   let latest: PersistedClient | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const write = async () => {
+  const onHide = () => { void write(); };
+  const onVisibility = () => { if (document.visibilityState === "hidden") onHide(); };
+  const cancel = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
+  };
+  const write = async () => {
+    cancel();
     const client = latest;
     latest = null;
     if (!client) return;
     const target = await sellerStore(seller);
     if (target && !forgotten) await set(QUERIES, client, target).catch(() => {});
   };
-  if (typeof window !== "undefined") {
-    window.addEventListener("pagehide", () => { void write(); });
-    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void write(); });
-  }
   return {
     persistClient: (client: PersistedClient) => {
       latest = client;
-      timer ??= setTimeout(() => { void write(); }, DEVICE_SAVE_EVERY_MS);
+      if (timer !== undefined) return;
+      if (typeof window !== "undefined") {
+        window.addEventListener("pagehide", onHide);
+        document.addEventListener("visibilitychange", onVisibility);
+      }
+      timer = setTimeout(onHide, DEVICE_SAVE_EVERY_MS);
     },
     restoreClient: () => withDeadline((async () => {
       const target = await sellerStore(seller);
       return target ? await get<PersistedClient>(QUERIES, target) : undefined;
     })(), undefined),
     removeClient: async () => {
+      cancel();
       latest = null;
       const target = await sellerStore(seller);
       if (target) await del(QUERIES, target).catch(() => {});

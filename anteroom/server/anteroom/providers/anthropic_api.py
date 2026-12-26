@@ -15,7 +15,7 @@ import httpx
 from anteroom.providers import http_retry
 from anteroom.providers.base import iter_sse_json, photo_analysis_messages, stream_with_fallback
 from anteroom.providers.chat_completions import parse_evidence
-from anteroom.providers.claude_agent import _image_block
+from anteroom.providers.claude_agent import image_block
 from anteroom.providers.xiaomi_mimo import VISION_MAX_SIDE, StreamChunk, encode_images
 from anteroom.services import live_trace
 from anteroom.services.ai_key_catalog import key_provider
@@ -71,7 +71,7 @@ def to_messages(messages: list[dict]) -> tuple[str, list[dict]]:
                 elif isinstance(part, dict) and part.get("type") == "image_url" and role == "user":
                     image = part.get("image_url")
                     url = image.get("url") if isinstance(image, dict) else image
-                    block = _image_block(str(url or ""))
+                    block = image_block(str(url or ""))
                     if block is not None:
                         blocks.append(block)
         if blocks:

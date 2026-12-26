@@ -25,6 +25,7 @@ from anteroom.services import listing_persistence
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services.seller_overrides import field_locked, fold_key, get_path, is_locked, set_path
 from anteroom.services import native_contract
+from anteroom.services.measure_read import parse_json_object
 
 log = logging.getLogger("anteroom.native_field_fill")
 
@@ -54,10 +55,6 @@ def _empty(value: Any) -> bool:
     return value is None or value == "" or value == [] or value == {}
 
 
-def _path(row: dict) -> str:
-    return str(row.get("path") or row.get("key") or "")
-
-
 def fillable_rows(form: dict, market: str, listing: dict, *, evidence: str = "") -> list[dict]:
     """Empty or unverified item fields the agent may choose values for."""
     from anteroom.services.listing_generate import generation_owns_size_field
@@ -68,7 +65,7 @@ def fillable_rows(form: dict, market: str, listing: dict, *, evidence: str = "")
     rows = []
     for row in form.get("fields") or []:
         row = native_contract.applicable_row(row, listing, form.get("fields") or [])
-        path = _path(row)
+        path = native_contract.path_of(row)
         options = row.get("options") or []
         if not path.startswith(prefix) or row.get("locked") or (not options and not strict):
             continue
@@ -102,7 +99,7 @@ def category_rows(form: dict, listing: dict) -> list[dict]:
     """Unselected categories, using only terminal choices from the native form."""
     rows = []
     for row in form.get("fields") or []:
-        path = _path(row)
+        path = native_contract.path_of(row)
         if path not in CATEGORY_PATHS or row.get("locked") or is_locked(listing, path):
             continue
         options = row.get("options") or []
@@ -219,7 +216,7 @@ def forms_prompt(rows_by_market: dict[str, list[dict]], forms: dict[str, dict], 
             if row.get("max_length") is not None:
                 mode += f"; max length {row['max_length']}"
             label = str(row.get("label") or "").removesuffix(" *")
-            requirement = "required" if row.get("required") or _path(row) in DEPOP_TAGS else "optional"
+            requirement = "required" if row.get("required") or native_contract.path_of(row) in DEPOP_TAGS else "optional"
             projected = project_row(row)
             if projected.get("options_lookup"):
                 choices = json.dumps({"options_lookup": projected["options_lookup"]})
@@ -231,32 +228,18 @@ def forms_prompt(rows_by_market: dict[str, list[dict]], forms: dict[str, dict], 
                 if not row.get("options"):
                     hint = row.get("placeholder") or (
                         "Inches or cm, e.g. 14 in"
-                        if _path(row).startswith("depop_specifics.measurementInputs.")
+                        if native_contract.path_of(row).startswith("depop_specifics.measurementInputs.")
                         else None
                     )
                     if hint:
                         choices += f" ({hint})"
-            line = f"- {_path(row)} | {label} | {requirement} | {mode} | {pick} | choices: " + choices
-            current = get_path(listing, _path(row))
+            line = f"- {native_contract.path_of(row)} | {label} | {requirement} | {mode} | {pick} | choices: " + choices
+            current = get_path(listing, native_contract.path_of(row))
             if not _empty(current):
                 line += f" | current: {_shown(row, current)} (unverified)"
             lines.append(line)
         blocks.append(f"### {NAMES[market]} (category {category})\n" + "\n".join(lines))
     return "\n\n".join(blocks)
-
-
-def _json_object(text: str) -> dict | None:
-    candidates = re.findall(r"```(?:json)?\s*([\s\S]*?)```", text or "", re.I)
-    if match := re.search(r"\{[\s\S]*\}", text or ""):
-        candidates.append(match.group())
-    for raw in candidates:
-        try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
 
 
 def validated_values(reply: dict, rows: dict[str, dict], *, evidence: str | None = None,
@@ -441,7 +424,7 @@ async def load_forms(
         if form.get("known") is False:
             if market == "depop" and include_depop_category_picker:
                 # The picker is independent of the current leaf's field schema.
-                picker = [row for row in form.get("fields") or [] if _path(row) == "direct_category_ids.depop"]
+                picker = [row for row in form.get("fields") or [] if native_contract.path_of(row) == "direct_category_ids.depop"]
                 if picker:
                     return {**form, "fields": picker}
             return None
@@ -566,7 +549,7 @@ async def fill_native_fields(conv_id: str, provider, *, evidence: str,
             for market, contract in (before.get(native_contract.KEY) or {}).items())
         if not strict or fields is None:
             break
-        required_paths = {_path(row) for market, contract in (fields.get(native_contract.KEY) or {}).items()
+        required_paths = {native_contract.path_of(row) for market, contract in (fields.get(native_contract.KEY) or {}).items()
                           if market in markets for row in contract.get("fields") or []
                           if row.get("required") and native_contract.item_field(row, market)}
         missing_required = any(gap["field"] in required_paths for market in asking
@@ -623,7 +606,7 @@ def _record_forms(db: Session, conv_id: str, revision_id: str, saved: dict, form
     listing = native_contract.copy_listing(saved)
     for market, form in forms.items():
         for row in form.get("fields") or []:
-            path = _path(row)
+            path = native_contract.path_of(row)
             value = row.get("value")
             if path in CATEGORY_PATHS and form.get("category_id") and not get_path(listing, path) and not _empty(value):
                 write_value(listing, path, str(form["category_id"]))
@@ -631,7 +614,7 @@ def _record_forms(db: Session, conv_id: str, revision_id: str, saved: dict, form
             if (path.startswith(f"{market}_specifics.") and ".package." not in path and sale_field
                     and not is_locked(listing, path)
                     and not (market == "etsy" and row.get("locked"))
-                    and path not in CATEGORY_PATHS and not _empty(value) and not native_contract.value_error(row, value)):
+                    and not _empty(value) and not native_contract.value_error(row, value)):
                 write_value(listing, path, value)
     listing[native_contract.KEY] = {**choice_lists.compact_contracts(listing.get(native_contract.KEY) or {}),
                                     **native_contract.capture(listing, forms, markets)}
@@ -711,7 +694,7 @@ async def _fill_native_fields(conv_id: str, provider, *, evidence: str,
                       if (rows := category_rows(form, listing) if categories else fillable_rows(form, market, listing, evidence=evidence))}
     if repair is not None:
         rows_by_market = {market: kept for market, rows in rows_by_market.items()
-                          if (kept := [row for row in rows if row.get("required") or _path(row) in repair])}
+                          if (kept := [row for row in rows if row.get("required") or native_contract.path_of(row) in repair])}
     if not rows_by_market:
         return None
     asked = await _ask(conv_id, provider, rows_by_market, forms, listing, evidence, strict=strict,
@@ -723,7 +706,7 @@ async def _fill_native_fields(conv_id: str, provider, *, evidence: str,
         return None
     reply = asked[0]
     # Only marketplaces that answered are checked: a failed call proves nothing.
-    rows = {_path(row): row for market in replied for row in rows_by_market[market]}
+    rows = {native_contract.path_of(row): row for market in replied for row in rows_by_market[market]}
     quotes: dict[str, str] = {}
     reasons: dict[str, str] = {}
     accepted = validated_values(reply, rows, evidence=evidence if strict else None, quotes=quotes, rejected=reasons)
@@ -767,7 +750,7 @@ async def _ask(conv_id: str, provider, rows_by_market: dict[str, list[dict]], fo
     from anteroom.services import activity
     from anteroom.services.catalog_index import field_fill_rules
 
-    paths = [_path(row) for market_rows in rows_by_market.values() for row in market_rows]
+    paths = [native_contract.path_of(row) for market_rows in rows_by_market.values() for row in market_rows]
     summary = {key: listing.get(key) for key in (
         "title", "description", "brand", "category_path", "department", "size", "primaryColor",
         "secondaryColor", "material", "condition") if not _empty(listing.get(key))}
@@ -809,7 +792,7 @@ async def _ask_market(conv_id: str, provider, market: str, rows: list[dict], for
     from anteroom.services.listing_generate import collect_provider_text
     from anteroom.services.option_lookup import OptionCatalog
 
-    paths = {_path(row) for row in rows}
+    paths = {native_contract.path_of(row) for row in rows}
     shape = ('{"fields":{"<field path>":{"value":"<choice>","evidence":"<exact quote>"}}}'
              if strict else '{"fields":{"<field path>":"<choice>"}}')
     rejections = [f"{path} — {reason}" for path, reason in feedback.items() if path in paths]
@@ -840,7 +823,7 @@ async def _ask_market(conv_id: str, provider, market: str, rows: list[dict], for
     text = ""
     for attempt in range(2):
         text = await collect_provider_text(provider, messages, option_catalog=catalog)
-        reply = _json_object(text)
+        reply = parse_json_object(text)
         if isinstance(reply, dict) and isinstance(reply.get("fields"), dict):
             return {str(path): value for path, value in reply["fields"].items() if str(path) in paths}
         if not attempt:
@@ -882,7 +865,7 @@ def _save_fill(db: Session, conv_id: str, revision_id: str, fingerprint: str, li
     elif no_brand is False:
         # A brand and an unchecked box are compatible and can both be saved.
         dependent_paths.discard(no_brand_path)
-    form_rows = {_path(row): row for form in forms.values() for row in form.get("fields") or []}
+    form_rows = {native_contract.path_of(row): row for form in forms.values() for row in form.get("fields") or []}
     dependent_paths.update(path for path, row in form_rows.items() for rules in (row.get("value_constraints") or {}).values()
                            for rule in rules if rule.get("parentName") in changed_labels)
     accepted = {path: answer for path, answer in accepted.items() if path not in dependent_paths}
@@ -966,10 +949,10 @@ def etsy_attribute_rows(form: dict, listing: dict) -> list[dict]:
     if is_locked(listing, ETSY_ATTRIBUTES.rstrip(".")):
         return []
     return [row for row in form.get("fields") or []
-            if _path(row).startswith(ETSY_ATTRIBUTES) and row.get("category_specific") and _unanswered(row)
+            if native_contract.path_of(row).startswith(ETSY_ATTRIBUTES) and row.get("category_specific") and _unanswered(row)
             and fold_key(str(row.get("label") or "")) not in _FROM_GENERAL
-            and not row.get("locked") and not is_locked(listing, _path(row))
-            and not field_locked(listing, "etsy", _path(row).rsplit(".", 1)[-1])]
+            and not row.get("locked") and not is_locked(listing, native_contract.path_of(row))
+            and not field_locked(listing, "etsy", native_contract.path_of(row).rsplit(".", 1)[-1])]
 
 
 async def fill_etsy_attributes(conv_id: str, provider, *, evidence: str, photos: str | None) -> dict | None:
@@ -999,7 +982,7 @@ async def fill_etsy_attributes(conv_id: str, provider, *, evidence: str, photos:
     candidates = etsy_attribute_rows(form, listing)
     if not candidates:
         return None
-    rows = {_path(row): row for row in candidates}
+    rows = {native_contract.path_of(row): row for row in candidates}
     forms = {"etsy": form}
     asked = await _ask(conv_id, provider, {"etsy": candidates}, forms, listing, evidence, strict=True, categories=False)
     if asked is None:
@@ -1066,7 +1049,7 @@ def category_saved(conv_id: str, before: dict, after: dict, source: str) -> None
         proofs = after.get(native_contract.EVIDENCE_KEY) or {}
         for market, contract in (after.get(native_contract.KEY) or {}).items():
             for row in contract.get("fields") or []:
-                path = _path(row)
+                path = native_contract.path_of(row)
                 value = get_path(after, path)
                 proof = proofs.get(path) or {}
                 if (row.get("required") and native_contract.item_field(row, market)

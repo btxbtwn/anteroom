@@ -124,8 +124,7 @@ def _column_value(
     return val
 
 
-def _insert_row_for_seller(
-    conn: sa.Connection,
+def _row_values(
     table: Table,
     seller_id: str,
     seller_index: int,
@@ -142,12 +141,23 @@ def _insert_row_for_seller(
         if val is None and (col.default is not None or col.server_default is not None):
             continue
         values[col.name] = val
+    return values
+
+
+def _insert_row_for_seller(
+    conn: sa.Connection,
+    table: Table,
+    seller_id: str,
+    seller_index: int,
+    seeded_pk: dict[tuple[str, str], dict[str, Any]],
+    generated_cols: set[tuple[str, str]],
+) -> None:
+    values = _row_values(table, seller_id, seller_index, seeded_pk, generated_cols)
     returning_cols = [col for col in table.primary_key.columns]
     stmt = table.insert().values(**values).returning(*returning_cols)
     res = conn.execute(stmt).mappings().one()
     pk_map = dict(res)
     seeded_pk[(table.name, seller_id)] = pk_map
-    return {**values, **pk_map}
 
 
 def test_dynamic_rls_isolation_matrix_across_all_user_id_tables(migrated_engine):
@@ -214,11 +224,10 @@ def test_dynamic_rls_isolation_matrix_across_all_user_id_tables(migrated_engine)
 
     # 2. Seed one row per seller (ALICE, BOB, STRANGER) into every user_id table in topological order.
     seeded_pk: dict[tuple[str, str], dict[str, Any]] = {}
-    seeded_rows: dict[tuple[str, str], dict[str, Any]] = {}
     with migrated_engine.begin() as conn:
         for table in user_tables:
             for idx, seller_id in enumerate(SELLERS):
-                seeded_rows[(table.name, seller_id)] = _insert_row_for_seller(
+                _insert_row_for_seller(
                     conn, table, seller_id, idx, seeded_pk, generated_cols,
                 )
 
@@ -236,19 +245,7 @@ def test_dynamic_rls_isolation_matrix_across_all_user_id_tables(migrated_engine)
                 )
 
                 # Attempt to spoof an INSERT for another seller -> must be rejected by RLS WITH CHECK.
-                spoof_values: dict[str, Any] = {}
-                for col in table.columns:
-                    if col.computed is not None or (table.name, col.name) in generated_cols:
-                        continue
-                    if col.name == "user_id":
-                        spoof_values[col.name] = other_seller
-                        continue
-                    val = _column_value(table, col, other_seller, idx + 10, seeded_pk)
-                    if val is None and col.primary_key and isinstance(col.type, (sa.Integer, sa.BigInteger, sa.SmallInteger)):
-                        continue
-                    if val is None and (col.default is not None or col.server_default is not None):
-                        continue
-                    spoof_values[col.name] = val
+                spoof_values = _row_values(table, other_seller, idx + 10, seeded_pk, generated_cols)
                 with pytest.raises(DBAPIError) as insert_exc, db.begin_nested():
                     db.execute(table.insert().values(**spoof_values))
                 _assert_insufficient_privilege(insert_exc)

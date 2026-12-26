@@ -171,10 +171,6 @@
   background: var(--color-paper);
 }
 
-.app-content.sidebar-collapsed .workspace-frame {
-  margin-left: 0;
-}
-
 .workspace-body {
   display: flex;
   flex: 1;
@@ -239,6 +235,10 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+
+.marketplace-pane {
+  padding-bottom: 0.75rem;
 }
 
 /* Room under the last field to scroll it clear of the minimized chat. */

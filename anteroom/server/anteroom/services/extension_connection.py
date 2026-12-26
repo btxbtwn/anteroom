@@ -282,16 +282,8 @@ def current_extension():
     return relay_for(context.acting_user_id)
 
 
-def _reported_reload_generation(payload: dict) -> str | None:
-    reported = payload.get("reload_generation")
-    if reported is None:
-        return None
-    token = str(reported).strip()
-    return token or None
-
-
-def _reported_build(payload: dict) -> str | None:
-    reported = payload.get("build")
+def _reported_text(payload: dict, key: str) -> str | None:
+    reported = payload.get(key)
     if reported is None:
         return None
     text = str(reported).strip()
@@ -303,14 +295,6 @@ def _reported_capabilities(payload: dict) -> frozenset[str]:
     if not isinstance(reported, list):
         return frozenset()
     return frozenset(item for item in reported if isinstance(item, str) and 0 < len(item) <= 64)
-
-
-def _reported_version(payload: dict) -> str | None:
-    version = payload.get("version")
-    if version is None:
-        return None
-    text = str(version).strip()
-    return text or None
 
 
 async def request_extension_reload(generation: str) -> bool:
@@ -663,8 +647,8 @@ async def extension_websocket(ws: WebSocket):
                 if not extension_manager.verify_token(token):
                     await ws.send_json({"type": "error", "message": "Invalid pairing token"})
                     continue
-                version = _reported_version(payload)
-                build = _reported_build(payload)
+                version = _reported_text(payload, "version")
+                build = _reported_text(payload, "build")
                 if not extension_manager.claims_connection(version, build):
                     # Leave the paired copy alone and tell this one to stand down,
                     # rather than closing a working socket for a duplicate.
@@ -676,7 +660,8 @@ async def extension_websocket(ws: WebSocket):
                 extension_manager.version = version
                 extension_manager.build = build
                 extension_manager.capabilities = _reported_capabilities(payload)
-                extension_manager.reload_generation = _reported_reload_generation(payload)
+                reload_generation = _reported_text(payload, "reload_generation")
+                extension_manager.reload_generation = reload_generation
                 extension_manager._duplicate_refused_at = None
                 if old is not None and old is not ws:
                     try:
@@ -685,7 +670,7 @@ async def extension_websocket(ws: WebSocket):
                         pass
                 accepted = await handshake_extension(
                     ws,
-                    _reported_reload_generation(payload),
+                    reload_generation,
                     version,
                     build,
                 )

@@ -107,7 +107,7 @@ beforeEach(() => {
           brand: "Levi's",
           size: "32x30",
           condition: "Good",
-          color: "Blue",
+          primaryColor: "Blue",
           price: 48,
           description: "Classic button-fly denim with light fading.",
         },
@@ -122,7 +122,7 @@ beforeEach(() => {
           brand: "Levi's",
           size: "32x32",
           condition: "Very Good",
-          color: "Medium Wash",
+          primaryColor: "Medium Wash",
           price: 52,
           description: "Vintage 501 straight leg jeans, clean hems.",
         },
@@ -229,6 +229,7 @@ describe("DuplicateCompareDialog", () => {
     expect(dialog.textContent).toContain("Same SKU");
     expect(dialog.textContent).toContain("Levi's 501 Jeans");
     expect(dialog.textContent).toContain("Levi's 501 Straight Jeans (Vintage)");
+    expect(dialog.textContent).toContain("Medium Wash");
     expect(dialog.textContent).toContain("32x30");
     expect(dialog.textContent).toContain("32x32");
     expect(dialog.textContent).toContain("eBay");

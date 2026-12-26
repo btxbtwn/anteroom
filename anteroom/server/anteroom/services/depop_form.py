@@ -17,7 +17,7 @@ DEPOP_COLOURS = frozenset({
 })
 
 
-def _condition_from_text(value: Any) -> str:
+def normalize_condition(value: Any) -> str:
     """Depop's condition slug from a plain label, matching depop-native.js."""
     text = str(value or "").strip().lower()
     if text in DEPOP_CONDITIONS:
@@ -39,18 +39,14 @@ def general_condition(listing: dict) -> str:
     """The condition Depop sends when this form has none of its own, else empty."""
     form_data = listing.get("form")
     prepared = ((form_data.get("overrides") if isinstance(form_data, dict) else None) or {}).get("condition")
-    return _condition_from_text(prepared) or _condition_from_text(listing.get("condition"))
+    return normalize_condition(prepared) or normalize_condition(listing.get("condition"))
 
 
-def _colour_slug(value: Any) -> str:
+def normalize_colour(value: Any) -> str:
+    """Canonical Depop colour slug, or empty string when unrecognized."""
     name = str(value or "").strip().lower().replace("gray", "grey").replace("beige", "tan")
     name = re.sub(r"^multi[- ]?colou?r(?:ed)?$", "multi", name)
     return name if name in DEPOP_COLOURS else ""
-
-
-def normalize_condition(value: Any) -> str:
-    """Canonical Depop condition slug, or empty string when unrecognized."""
-    return _condition_from_text(value)
 
 
 def normalize_listing_condition(listing: dict) -> bool:
@@ -74,16 +70,11 @@ def normalize_listing_condition(listing: dict) -> bool:
     return True
 
 
-def normalize_colour(value: Any) -> str:
-    """Canonical Depop colour slug, or empty string when unrecognized."""
-    return _colour_slug(value)
-
-
 def general_colours(listing: dict) -> list[str]:
     """Up to two Depop colour slugs from General colors, matching depop-native.js."""
     colours = list(dict.fromkeys(
         slug for raw in (listing.get("primaryColor"), listing.get("secondaryColor"))
-        if (slug := _colour_slug(raw))
+        if (slug := normalize_colour(raw))
     ))
     return colours[:2]
 
@@ -187,8 +178,13 @@ def parcel_choices(listing: dict | None = None) -> list[dict[str, str]]:
     region = seller_region()
     category_id = str((listing.get("direct_category_ids") or {}).get("depop") or "")
     quote = (catalog().get("us_parcel_quotes") or {}).get(category_id, {}) if region.country == "US" else {}
+    return _reference_parcel_choices(quote.get("options"))
+
+
+def _reference_parcel_choices(labels: list | None = None) -> list[dict[str, str]]:
+    reference = _parcel_reference()
     choices = []
-    for label in quote.get("options") or reference["labels"]:
+    for label in labels or reference["labels"]:
         label = str(label)
         limit = reference["limits"].get(label, "")
         choices.append({
@@ -198,19 +194,6 @@ def parcel_choices(listing: dict | None = None) -> list[dict[str, str]]:
             "text": _parcel_choice_text(label, limit),
         })
     return choices
-
-
-def _reference_parcel_choices() -> list[dict[str, str]]:
-    reference = _parcel_reference()
-    return [
-        {
-            "label": label,
-            "value": str(reference["by_label"].get(label, label)),
-            "limit": reference["limits"].get(label, ""),
-            "text": _parcel_choice_text(label, reference["limits"].get(label, "")),
-        }
-        for label in reference["labels"]
-    ]
 
 
 def parcel_choice_display(value: Any, choices: list[dict[str, str]] | None = None) -> str | None:

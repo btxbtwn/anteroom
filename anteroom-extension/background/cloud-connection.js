@@ -241,11 +241,6 @@
       // Chrome may end an idle worker; extension API calls reset its idle timer.
       try { await api.runtime?.getPlatformInfo?.(); } catch { /* Older test double. */ }
     }
-    function bytesToBase64(bytes) {
-      let binary = '';
-      for (let index = 0; index < bytes.length; index += 32768) binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
-      return btoa(binary);
-    }
     function approvedPhotoRefs(command) {
       if (command?.type !== 'marketplace.execute' || !Array.isArray(command.payload?.photos)) return [];
       return command.payload.photos.filter(photo => typeof photo?.id === 'string' && typeof photo?.mime_type === 'string');
@@ -256,7 +251,9 @@
         { credentials: 'omit', redirect: 'error', signal: timeoutSignal(60000), headers: { 'X-Anteroom-Relay-Token': token } },
       );
       if (!response?.ok) throw new Error('Could not read a listing photo.');
-      return { id: photo.id, mime_type: photo.mime_type, base64: bytesToBase64(new Uint8Array(await response.arrayBuffer())) };
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > 21_000_000) throw new Error('Listing photo exceeds 20 MB limit.');
+      return { id: photo.id, mime_type: photo.mime_type, bytes };
     }
     async function postWorkerReply(token, requestId, payload, timing) {
       try {
@@ -288,7 +285,10 @@
               reply = { ok: false, safe_to_retry: true, error: 'Could not read the listing photos. Try again.' };
             } else {
               timing.photos_ms = Math.max(0, now() - startedPhotos);
-              timing.photo_bytes = validPhotos.reduce((total, photo) => total + photo.base64.length, 0);
+              timing.photo_bytes = validPhotos.reduce(
+                (total, photo) => total + (photo.bytes instanceof Uint8Array ? photo.bytes.byteLength : photo.base64.length),
+                0,
+              );
               const refusal = await verifyApproval(command, accountId, validPhotos);
               if (refusal) reply = refusal;
               else {
@@ -315,7 +315,7 @@
           ? { ok: false, safe_to_retry: false, error: 'Chrome did not finish this action.', error_code: 'uncertain' }
           : { ok: false, safe_to_retry: true, error: 'Could not read the listing photos. Try again.' };
       }
-      if (command && reply && typeof raw?.message_id === 'string' && /^[0-9a-f]{32}$/.test(raw.message_id)) {
+      if (reply && typeof raw?.message_id === 'string' && /^[0-9a-f]{32}$/.test(raw.message_id)) {
         await postWorkerReply(token, raw.message_id, reply, timing);
       }
     }
@@ -391,11 +391,6 @@
       if (!workerRelays.size) updateCloudRelayAlarm(false);
       else updateCloudRelayAlarm(true);
     }
-    async function closeApproval(record) {
-      if (Number.isInteger(record?.pending?.windowId)) {
-        try { await api.windows.remove(record.pending.windowId); } catch { /* Already closed. */ }
-      }
-    }
     async function closeWindow(windowId) {
       if (Number.isInteger(windowId)) {
         try { await api.windows.remove(windowId); } catch { /* Already closed. */ }
@@ -433,7 +428,7 @@
       const record = records[tabId];
       delete records[tabId];
       await write(records);
-      await closeApproval(record);
+      await closeWindow(record?.pending?.windowId);
       await clearCloudSessionsForTab(tabId);
     }
     async function disconnect(accountId) {
@@ -445,7 +440,7 @@
       for (const [id, record] of Object.entries(records)) {
         if (record.accountId !== accountId) continue;
         delete records[id];
-        await closeApproval(record);
+        await closeWindow(record?.pending?.windowId);
       }
       await write(records);
       const pending = await readCloudSessions();
@@ -590,19 +585,19 @@
           await disconnect(message.accountId);
           return status('disconnected');
         }
-        // Identity labels are supplied by the signed-in page, not an API
-        // credential. Never revive a different account's connection in this tab.
-        if (record && record.accountId !== message.accountId) {
-          await closeApproval(record);
+        async function clearPending() {
+          await closeWindow(record?.pending?.windowId);
           delete records[id];
           record = null;
           await write(records);
         }
+        // Identity labels are supplied by the signed-in page, not an API
+        // credential. Never revive a different account's connection in this tab.
+        if (record && record.accountId !== message.accountId) {
+          await clearPending();
+        }
         if (record?.pending && now() - record.pending.createdAt >= TTL) {
-          await closeApproval(record);
-          delete records[id];
-          record = null;
-          await write(records);
+          await clearPending();
         }
         const approvals = await readApprovals();
         const approval = approvals[message.accountId];
@@ -613,7 +608,7 @@
           await forgetRelayTokens(message.accountId, { revoke: true });
         }
         if (live(approval)) {
-          await closeApproval(record);
+          await closeWindow(record?.pending?.windowId);
           records[id] = { accountId: message.accountId, approved: true, connectionId: approval.connectionId };
           await write(records);
           const tokens = await readRelayTokens();
@@ -633,20 +628,14 @@
                   return status('pending');
                 } catch {
                   // Window was closed or missing; replace it with a fresh approval popup below.
-                  await closeApproval(record);
-                  delete records[id];
-                  record = null;
-                  await write(records);
+                  await clearPending();
                 }
               } else {
                 return status('pending');
               }
             } else {
               // Different document (page reloaded): close the stale popup and recreate bound to sender.documentId.
-              await closeApproval(record);
-              delete records[id];
-              record = null;
-              await write(records);
+              await clearPending();
             }
           } else {
             return status('pending');

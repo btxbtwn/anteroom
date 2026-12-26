@@ -122,6 +122,7 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
   const { data: own = [] } = useQuery({ queryKey: ["photos", convId, "ebay"], queryFn: ({ signal }) => api.conversations.photos(convId, "ebay", { signal }), enabled: sessionActive });
   const photos = formPhotos(listing, item, own, "ebay").picked;
   const commit = (next: EbayVariations) => { setDraft(next); setDirty(false); onChange(next); };
+  const commitIfDirty = () => { if (dirty) commit(draft); };
   const updateRow = (index: number, patch: Partial<EbayVariationRow>, save = false) => {
     const next = { ...draft, rows: draft.rows.map((row, at) => at === index ? { ...row, ...patch } : row) };
     if (save) commit(next);
@@ -160,18 +161,18 @@ export function EbayVariationsEditor({ convId, listing, value, aspects, disabled
                       onChange={text => updateRow(index, { values: { ...row.values, [name]: text } }, true)} />
                   : <Input nativeInput id={id} aria-label={`${name} ${index + 1}`} value={current} maxLength={50} disabled={disabled}
                       onChange={event => updateRow(index, { values: { ...row.values, [name]: event.target.value } })}
-                      onBlur={() => commit(draft)} />}
+                      onBlur={commitIfDirty} />}
               </div>;
             })}
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-quantity`}>Quantity</label>
               <Input nativeInput id={`${prefix}-quantity`} aria-label={`Variation quantity ${index + 1}`} type="number" min={0} max={10000} step={1}
-                value={row.quantity} disabled={disabled} onChange={event => updateRow(index, { quantity: event.target.value })} onBlur={() => commit(draft)} /></div>
+                value={row.quantity} disabled={disabled} onChange={event => updateRow(index, { quantity: event.target.value })} onBlur={commitIfDirty} /></div>
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-price`}>Price (optional)</label>
               <Input nativeInput id={`${prefix}-price`} aria-label={`Variation price ${index + 1}`} type="number" min={0} step="0.01" placeholder="Listing price"
-                value={row.price ?? ""} disabled={disabled} onChange={event => updateRow(index, { price: event.target.value })} onBlur={() => commit(draft)} /></div>
+                value={row.price ?? ""} disabled={disabled} onChange={event => updateRow(index, { price: event.target.value })} onBlur={commitIfDirty} /></div>
             <div className="min-w-0"><label className="mb-1 block text-xs text-muted-foreground" htmlFor={`${prefix}-sku`}>SKU (optional)</label>
               <Input nativeInput id={`${prefix}-sku`} aria-label={`Variation SKU ${index + 1}`} maxLength={50} placeholder="Made from the item SKU"
-                value={row.sku ?? ""} disabled={disabled} onChange={event => updateRow(index, { sku: event.target.value })} onBlur={() => commit(draft)} />
+                value={row.sku ?? ""} disabled={disabled} onChange={event => updateRow(index, { sku: event.target.value })} onBlur={commitIfDirty} />
               {!disabled && <DuplicateSkuWarning sku={row.sku} currentId={convId} onClear={() => updateRow(index, { sku: "" }, true)} />}
             </div>
           </div>

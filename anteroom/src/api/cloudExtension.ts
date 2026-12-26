@@ -1,5 +1,4 @@
 /** Browser-local transport to Anteroom Bridge. Supabase sessions never cross it. */
-import type { MarketplaceForm } from "./types";
 import { HOSTED_ORIGIN as ORIGIN } from "../lib/macApp";
 export interface CloudConnection {
   ok: boolean;
@@ -20,15 +19,6 @@ const COMMAND_TIMEOUT_MS: Record<string, number> = {
   "marketplace.execute": 290_000, "marketplace.result": 75_000, "marketplace.delete": 100_000, "job.cancel": 10_000,
   "marketplace.sessions": 30_000, "marketplace.connect": 50_000,
   "marketplace.import.page": 130_000, "marketplace.import.listing": 130_000,
-};
-const ERRORS: Record<string, string> = {
-  not_connected: "Connect Chrome before loading the Poshmark form.",
-  account_changed: "The browser connection changed. Connect Chrome and load the form again.",
-  busy: "Chrome is busy with another listing action. Try again when it finishes.",
-  signed_out: "Sign in to Poshmark in this Chrome profile, then load the form again.",
-  challenge: "Open Poshmark in Chrome and finish its browser check, then try again.",
-  rate_limited: "Poshmark asked you to wait. Try again later.",
-  schema_drift: "Poshmark's form changed. Anteroom needs an update before showing it.",
 };
 /** What a Bridge may declare it runs for the hosted API: marketplace actions, each named read,
  * and checking the server's signed approval on every write. */
@@ -54,8 +44,8 @@ export function markLiveBridge(channel: Window = window): void {
   liveBridgeChannels.add(channel);
 }
 export function cloudExtension(account: BrowserAccount, channel: Window = window) {
-  function send(action: "status" | "connect" | "disconnect" | "poshmark_form" | "marketplace_command" | "cloud_session_connect" | "relay_token",
-    listing?: Record<string, string | number | null>, relay?: { command: RelayedCommand; photos: RelayedPhoto[] },
+  function send(action: "status" | "connect" | "disconnect" | "marketplace_command" | "cloud_session_connect" | "relay_token",
+    relay?: { command: RelayedCommand; photos: RelayedPhoto[] },
     cloudSession?: { marketplace: "poshmark"; uploadToken: string; sellerRegion?: "CA" }, relayToken?: string): Promise<Record<string, unknown>> {
     if (channel.location.origin !== ORIGIN) return Promise.resolve({ ok: false, state: "unavailable", extensionVersion: "" });
     const requestId = crypto.randomUUID();
@@ -78,9 +68,6 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
           bareUnavailable = data.ok !== true && data.state !== "pending" && typeof data.error !== "string";
         } else if (action === "relay_token") {
           payload = { ok: data.ok === true, relay: data.relay === true };
-        } else if (action === "poshmark_form") {
-          payload = { ok: data.ok === true, form: data.form, error_code: data.error_code };
-          bareUnavailable = data.ok !== true && data.error_code === "unavailable";
         } else if (action === "marketplace_command") {
           payload = { ok: data.ok === true, reply: data.reply, error_code: data.error_code };
           bareUnavailable = data.ok !== true && data.error_code === "unavailable";
@@ -98,14 +85,14 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
         finish(payload);
       };
       const timeout = relay ? COMMAND_TIMEOUT_MS[relay.command.type] ?? 10_000
-        : action === "poshmark_form" ? 35000 : action === "relay_token" ? 5000 : 2000;
+        : action === "relay_token" ? 5000 : 2000;
       const timer = channel.setTimeout(() => {
         finish(fallback ?? { ok: false, state: "unavailable", extensionVersion: "" });
       }, timeout);
       channel.addEventListener("message", listener);
       channel.postMessage({ source: "anteroom-cloud", version: 1, requestId, action, accountId: account.id,
         ...(action === "connect" || action === "cloud_session_connect" ? { email: account.email } : {}),
-        ...(listing ? { listing } : {}), ...relay, ...cloudSession, ...(relayToken ? { token: relayToken } : {}) }, ORIGIN);
+        ...relay, ...cloudSession, ...(relayToken ? { token: relayToken } : {}) }, ORIGIN);
     });
   }
   const status = async () => toConnection(await send("status"));
@@ -113,7 +100,7 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
     status, connect: async () => toConnection(await send("connect")),
     disconnect: async () => toConnection(await send("disconnect")),
     connectCloudSession: async (marketplace: "poshmark", uploadToken: string, sellerRegion?: "US" | "CA" | "GB" | "AU"): Promise<{ ok: boolean; state: "pending" | "unavailable"; error?: string }> => {
-      const result = await send("cloud_session_connect", undefined, undefined, { marketplace, uploadToken, ...(sellerRegion === "CA" ? { sellerRegion } : {}) });
+      const result = await send("cloud_session_connect", undefined, { marketplace, uploadToken, ...(sellerRegion === "CA" ? { sellerRegion } : {}) });
       return {
         ok: result.ok === true,
         state: result.state === "pending" ? "pending" : "unavailable",
@@ -122,12 +109,12 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
     },
     /** Hand the extension's background worker the scoped token that lets it relay without this tab. */
     setRelayToken: async (token: string): Promise<boolean> => {
-      const result = await send("relay_token", undefined, undefined, undefined, token);
+      const result = await send("relay_token", undefined, undefined, token);
       return result.ok === true && result.relay === true;
     },
     /** Run one relayed command in Chrome. Returns the Bridge's reply, or a failure the server records as unconfirmed. */
     runMarketplaceCommand: async (command: RelayedCommand, photos: RelayedPhoto[]): Promise<Record<string, unknown>> => {
-      const result = await send("marketplace_command", undefined, { command, photos });
+      const result = await send("marketplace_command", { command, photos });
       const reply = result.reply;
       if (result.ok && reply && typeof reply === "object" && !Array.isArray(reply)) return reply as Record<string, unknown>;
       // The Bridge refused the command before running it: nothing reached the marketplace.
@@ -135,17 +122,6 @@ export function cloudExtension(account: BrowserAccount, channel: Window = window
         return { ok: false, safe_to_retry: true, error: "Chrome refused this action before starting it. Reload Anteroom and try again.", error_code: "rejected" };
       }
       return { ok: false, error: "Chrome did not finish this action.", error_code: "uncertain" };
-    },
-    readPoshmarkForm: async (listing: Record<string, string | number | null>): Promise<MarketplaceForm> => {
-      const connection = await status();
-      if (!connection.ok || connection.state !== "connected") throw new Error(ERRORS.not_connected);
-      if (!connection.supportedActions?.includes("poshmark.form.read")) throw new Error("Use Anteroom Bridge 0.2.39 or later. If you also use the local app, update Anteroom and use its Connect Chrome, then reload this page.");
-      const result = await send("poshmark_form", listing);
-      const form = result.form as MarketplaceForm | undefined;
-      if (!result.ok || form?.marketplace !== "poshmark" || form.native !== true || !Array.isArray(form.fields)) {
-        throw new Error(ERRORS[String(result.error_code)] || "Could not load the Poshmark form. Please try again.");
-      }
-      return form;
     },
   };
 }

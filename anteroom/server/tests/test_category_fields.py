@@ -451,8 +451,17 @@ class DeclineAndFallbackTest(unittest.TestCase):
 class ListingFieldsRouteTest(unittest.TestCase):
     """The app needs a form per marketplace, not one flat list of fields."""
 
-    def test_groups_by_marketplace_with_values_and_options(self):
+    def _fields(self, category_ids, specs=None, listing=None):
         from anteroom.services import category_fields as cf
+
+        revision = None if listing is None else type("R", (), {"listing_json": listing})()
+        with mock.patch.object(cf, "listing_category_ids", return_value=category_ids), \
+                mock.patch.object(cf, "load_fields", return_value=specs), \
+                mock.patch("anteroom.repositories.queries.ConversationRepo.get", return_value=object()), \
+                mock.patch("anteroom.repositories.queries.ListingRepo.latest_revision", return_value=revision):
+            return TestClient(app).get("/api/conversations/c1/vendoo-api/fields").json()
+
+    def test_groups_by_marketplace_with_values_and_options(self):
         from anteroom.services.vendoo_specifics import normalize_specifics
 
         specs = normalize_specifics({
@@ -465,13 +474,7 @@ class ListingFieldsRouteTest(unittest.TestCase):
         })
         listing = {"ebay_specifics": {"department": "Girls"}}
 
-        with mock.patch.object(cf, "listing_category_ids", return_value={"ebay": "53159"}), \
-                mock.patch.object(cf, "load_fields", return_value=specs), \
-                mock.patch("anteroom.repositories.queries.ConversationRepo.get", return_value=object()), \
-                mock.patch("anteroom.repositories.queries.ListingRepo.latest_revision",
-                           return_value=type("R", (), {"listing_json": listing})()):
-            client = TestClient(app)
-            body = client.get("/api/conversations/c1/vendoo-api/fields").json()
+        body = self._fields({"ebay": "53159"}, specs, listing)
 
         form = body["forms"][0]
         self.assertEqual(form["marketplace"], "ebay")
@@ -493,19 +496,12 @@ class ListingFieldsRouteTest(unittest.TestCase):
 
     def test_a_value_no_form_names_still_gets_a_row(self):
         """Otherwise a rejected leftover key is invisible and cannot be cleared."""
-        from anteroom.services import category_fields as cf
-
         specs = normalize_specifics({"Season": {"id": "Season", "display": "Season", "options": {
             "0": {"id": "Spring", "display": "Spring"}},
             "rules": {"fieldOptions": {"minValues": 0, "maxValues": 1, "selectionMode": "SelectionOnly"}}}})
         listing = {"ebay_specifics": {"Fabric Weight": "Lightweight", "categoryPath": "a/b"}}
 
-        with mock.patch.object(cf, "listing_category_ids", return_value={"ebay": "53159"}), \
-                mock.patch.object(cf, "load_fields", return_value=specs), \
-                mock.patch("anteroom.repositories.queries.ConversationRepo.get", return_value=object()), \
-                mock.patch("anteroom.repositories.queries.ListingRepo.latest_revision",
-                           return_value=type("R", (), {"listing_json": listing})()):
-            body = TestClient(app).get("/api/conversations/c1/vendoo-api/fields").json()
+        body = self._fields({"ebay": "53159"}, specs, listing)
 
         labels = {f["label"]: f for f in body["forms"][0]["fields"]}
         self.assertEqual(labels["Fabric Weight"]["value"], "Lightweight")
@@ -513,26 +509,13 @@ class ListingFieldsRouteTest(unittest.TestCase):
         self.assertNotIn("Category Path", labels)
 
     def test_a_category_with_no_cached_schema_is_marked_unknown(self):
-        from anteroom.services import category_fields as cf
-
-        with mock.patch.object(cf, "listing_category_ids", return_value={"depop": "menswear_tshirts"}), \
-                mock.patch.object(cf, "load_fields", return_value=None), \
-                mock.patch("anteroom.repositories.queries.ConversationRepo.get", return_value=object()), \
-                mock.patch("anteroom.repositories.queries.ListingRepo.latest_revision", return_value=None):
-            body = TestClient(app).get("/api/conversations/c1/vendoo-api/fields").json()
+        body = self._fields({"depop": "menswear_tshirts"})
         self.assertEqual(body["forms"][0]["known"], False)
         self.assertEqual(body["forms"][0]["marketplace"], "depop")
 
     def test_vendoo_fields_do_not_inject_a_direct_mercari_size_catalog(self):
-        from anteroom.services import category_fields as cf
-
         listing = {"size": "XL (18/20)", "direct_category_ids": {"mercari": "1931"}}
-        with mock.patch.object(cf, "listing_category_ids", return_value={"mercari": "1881"}), \
-                mock.patch.object(cf, "load_fields", return_value=None), \
-                mock.patch("anteroom.repositories.queries.ConversationRepo.get", return_value=object()), \
-                mock.patch("anteroom.repositories.queries.ListingRepo.latest_revision",
-                           return_value=type("R", (), {"listing_json": listing})()):
-            body = TestClient(app).get("/api/conversations/c1/vendoo-api/fields").json()
+        body = self._fields({"mercari": "1881"}, listing=listing)
         self.assertEqual(body["forms"][0]["category_id"], "1881")
         self.assertFalse(any(f["key"] == "size" and f["options_source"] == "marketplace" for f in body["forms"][0]["fields"]))
 

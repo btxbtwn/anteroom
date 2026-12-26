@@ -94,21 +94,7 @@ final class DataReachabilityTests: XCTestCase {
         }
         .dataUnreachableBanner(reachability)
         .tint(WorkspaceStyle.accent)
-        let host = UIHostingController(rootView: view)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true }
-        host.view.layoutIfNeeded()
-        try await Task.sleep(for: .milliseconds(800))
-        let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
-            host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = "Data unreachable banner iPhone"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        XCTAssertEqual(image.size.width, 393)
+        try await captureLayout(view, name: "Data unreachable banner iPhone", delay: .milliseconds(800))
         reachability.reset()
     }
 }

@@ -94,6 +94,46 @@ class ChromeSaleParsingTest(unittest.TestCase):
             chrome_sales._next.clear()
             chrome_sales._errors.clear()
 
+    def test_cooldown_ticks_skip_sale_detection_lookup(self):
+        chrome_sales._next.clear()
+        chrome_sales._errors.clear()
+        t0 = 1_000_000.0
+        for marketplace in chrome_sales.CHROME_MARKETS:
+            chrome_sales._next[marketplace] = t0 + 600.0
+        clock = [t0]
+        detection = mock.Mock(return_value=True)
+        check_market = mock.AsyncMock(return_value=True)
+
+        async def run():
+            for i in range(10):
+                clock[0] = t0 + 30.0 * (i + 1)
+                await chrome_sales.check_due()
+
+        try:
+            with mock.patch.object(chrome_sales, "sale_detection_enabled", detection), \
+                 mock.patch.object(chrome_sales, "check_marketplace", check_market), \
+                 mock.patch("anteroom.services.mac_workspace.account_shown", return_value=False), \
+                 mock.patch.object(chrome_sales.time, "time", side_effect=lambda: clock[0]):
+                asyncio.run(run())
+                self.assertEqual(detection.call_count, 0)
+                check_market.assert_not_awaited()
+
+                # Once a marketplace is due, sale_detection_enabled=False is still respected.
+                clock[0] = t0 + 601.0
+                detection.side_effect = lambda market: market != "poshmark"
+                chrome_sales._errors["poshmark"] = "stale error"
+                asyncio.run(chrome_sales.check_due())
+                self.assertEqual(
+                    [call.args[0] for call in detection.call_args_list],
+                    ["poshmark", "mercari"],
+                )
+                self.assertNotIn("poshmark", chrome_sales._errors)
+                self.assertNotIn("poshmark", chrome_sales._next)
+                check_market.assert_awaited_once_with("mercari")
+        finally:
+            chrome_sales._next.clear()
+            chrome_sales._errors.clear()
+
 
 class SaleDetectionRouteTest(unittest.TestCase):
     def test_history_marketplace_reads_orders_instead_of_listing_status(self):
@@ -307,23 +347,25 @@ class NotesClaimedSaleCheckTest(unittest.TestCase):
         self.assertEqual((result["checked"], result["skipped"]), ([], "No live listing to check."))
 
 
-class DetectedSaleProtectionTest(unittest.TestCase):
-    """A sale Anteroom finds live is attached to its item and blocks anything that would touch it."""
-
+class _SaleCheckTest(unittest.TestCase):
     def setUp(self):
         chrome_sales._item_read.clear()
 
     def tearDown(self):
         chrome_sales._item_read.clear()
 
-    def check(self, Session, conv_id, reported):
+    def check(self, Session, conv_id, reported, sold_at=None):
         async def request(_job, _message_type, payload=None, timeout=40):
-            return _history(payload["marketplace"], reported)
+            return _history(payload["marketplace"], reported, sold_at)
 
         with mock.patch("anteroom.services.browser_bridge.request", request), \
                 mock.patch("anteroom.services.extension_connection.extension_manager", mock.Mock(connected=True, capabilities={"marketplace.sales_history"})), \
                 mock.patch("anteroom.services.marketplace_accounts.announce_sales", mock.AsyncMock()):
             return asyncio.run(chrome_sales.check_item(conv_id, session_factory=Session))
+
+
+class DetectedSaleProtectionTest(_SaleCheckTest):
+    """A sale Anteroom finds live is attached to its item and blocks anything that would touch it."""
 
     def test_the_listing_that_sold_cannot_be_delisted_or_relisted_by_an_automation(self):
         from anteroom.services import automation_actions, marketplace_delist
@@ -391,23 +433,8 @@ class DetectedSaleProtectionTest(unittest.TestCase):
             self.assertIn("depop", live + fresh)
 
 
-class MarkedSoldElsewhereTest(unittest.TestCase):
+class MarkedSoldElsewhereTest(_SaleCheckTest):
     """Clearing the other listings after a sale is not another sale."""
-
-    def setUp(self):
-        chrome_sales._item_read.clear()
-
-    def tearDown(self):
-        chrome_sales._item_read.clear()
-
-    def check(self, Session, conv_id, reported, sold_at=None):
-        async def request(_job, _message_type, payload=None, timeout=40):
-            return _history(payload["marketplace"], reported, sold_at)
-
-        with mock.patch("anteroom.services.browser_bridge.request", request), \
-                mock.patch("anteroom.services.extension_connection.extension_manager", mock.Mock(connected=True, capabilities={"marketplace.sales_history"})), \
-                mock.patch("anteroom.services.marketplace_accounts.announce_sales", mock.AsyncMock()):
-            return asyncio.run(chrome_sales.check_item(conv_id, session_factory=Session))
 
     def test_the_listing_marked_sold_elsewhere_adds_no_second_sale(self):
         Session = sessionmaker(bind=_engine())
@@ -461,3 +488,28 @@ def test_checking_sales_on_a_missing_listing_answers_not_found():
     reply = client.post("/api/conversations/no-such-listing/marketplace-listings/check-sales")
     assert reply.status_code == 404
     assert reply.json()["detail"] == "Conversation not found"
+
+
+def test_overlapping_check_due_during_sale_detection_lookup_does_not_duplicate_check():
+    import threading
+
+    chrome_sales._next.clear()
+    barrier = threading.Barrier(2, timeout=5)
+
+    def slow_detection(_name):
+        barrier.wait()
+        return True
+
+    check_marketplace = mock.AsyncMock(return_value=True)
+    with mock.patch("anteroom.services.mac_workspace.account_shown", return_value=False), \
+            mock.patch.object(chrome_sales, "sale_detection_enabled", slow_detection), \
+            mock.patch.object(chrome_sales, "check_marketplace", check_marketplace):
+        async def run():
+            await asyncio.gather(
+                chrome_sales.check_due(marketplaces=("poshmark",)),
+                chrome_sales.check_due(marketplaces=("poshmark",)),
+            )
+
+        asyncio.run(run())
+    chrome_sales._next.clear()
+    assert check_marketplace.await_count == 1
