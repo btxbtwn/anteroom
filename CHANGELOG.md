@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1702 — 2026-12-26
+
+- Speed up multi-photo uploads and photo reordering by batching photo inserts and order updates into constant database round-trips.
+
 ## 0.1.1701 — 2026-12-26
 
 - Renaming or deleting an inventory label across many items now saves updates in batches instead of one database write per item.
