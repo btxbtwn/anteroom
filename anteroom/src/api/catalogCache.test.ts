@@ -11,23 +11,36 @@ afterEach(() => {
 
 function fakeCacheStorage() {
   const entries = new Map<string, { body: string; headers: Record<string, string> }>();
+  const pending = new Set<Promise<unknown>>();
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    pending.add(promise);
+    void promise.finally(() => { pending.delete(promise); });
+    return promise;
+  };
   const cache = {
-    match: vi.fn(async (key: string) => {
+    match: vi.fn((key: string) => track((async () => {
       const entry = entries.get(key);
       return entry === undefined ? undefined : new Response(entry.body, { headers: entry.headers });
-    }),
-    put: vi.fn(async (key: string, response: Response) => {
+    })())),
+    put: vi.fn((key: string, response: Response) => track((async () => {
       const headers: Record<string, string> = {};
       response.headers.forEach((value, name) => { headers[name] = value; });
       entries.set(key, { body: await response.text(), headers });
-    }),
-    delete: vi.fn(async (key: string) => entries.delete(key)),
-    keys: vi.fn(async () => Array.from(entries.keys(), (url) => ({ url }))),
+    })())),
+    delete: vi.fn((key: string) => track((async () => entries.delete(key))())),
+    keys: vi.fn(() => track((async () => Array.from(entries.keys(), (url) => ({ url })))())),
+  };
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+      if (pending.size > 0) await Promise.allSettled(Array.from(pending));
+    }
   };
   return {
     entries,
     cache,
-    storage: { open: vi.fn(async () => cache) },
+    flush,
+    storage: { open: vi.fn(() => track(Promise.resolve(cache))) },
   };
 }
 
@@ -36,7 +49,7 @@ function requestHeader(init: RequestInit | undefined, name: string): string | nu
 }
 
 it("persists complete category trees in Cache Storage and reuses cached JSON on 304 across reloads", async () => {
-  const { entries, storage } = fakeCacheStorage();
+  const { entries, flush, storage } = fakeCacheStorage();
   vi.stubGlobal("caches", storage);
   const tree = {
     coverage: "tree",
@@ -62,9 +75,8 @@ it("persists complete category trees in Cache Storage and reuses cached JSON on 
   const first = await api.catalog.categories("ebay");
   expect(first).toEqual(tree);
   expect(requestHeader(fetchMock.mock.calls[0]?.[1], "If-None-Match")).toBeNull();
-  await vi.waitFor(() => {
-    expect(entries.get("/api/catalog/categories?marketplace=ebay")?.headers.etag).toBe(etag);
-  });
+  await flush();
+  expect(entries.get("/api/catalog/categories?marketplace=ebay")?.headers.etag).toBe(etag);
 
   // Simulate a full page reload: clear in-memory map while keeping Cache Storage.
   resetCatalogCacheForTests();
@@ -75,7 +87,7 @@ it("persists complete category trees in Cache Storage and reuses cached JSON on 
 });
 
 it("never caches incomplete non-US eBay responses and evicts a prior US tree on region switch", async () => {
-  const { entries, cache, storage } = fakeCacheStorage();
+  const { entries, cache, flush, storage } = fakeCacheStorage();
   vi.stubGlobal("caches", storage);
   const usTree = {
     coverage: "tree",
@@ -107,25 +119,27 @@ it("never caches incomplete non-US eBay responses and evicts a prior US tree on 
   // Non-US seller gets complete: false and nothing is persisted.
   const initialGb = await api.catalog.categories("ebay");
   expect(initialGb).toEqual(gbEmpty);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
   expect(cache.put).not.toHaveBeenCalled();
   expect(entries.size).toBe(0);
 
   // US seller caches complete tree.
   const us = await api.catalog.categories("ebay");
   expect(us).toEqual(usTree);
-  await vi.waitFor(() => expect(entries.has("/api/catalog/categories?marketplace=ebay")).toBe(true));
+  await flush();
+  expect(entries.has("/api/catalog/categories?marketplace=ebay")).toBe(true);
 
   // Switching to GB revalidates with If-None-Match; server answers 200 {complete: false, nodes: []}.
   resetCatalogCacheForTests();
   const switchedGb = await api.catalog.categories("ebay");
   expect(switchedGb).toEqual(gbEmpty);
   expect(requestHeader(fetchMock.mock.calls[2]?.[1], "If-None-Match")).toBe('"us-tree-v1"');
-  await vi.waitFor(() => expect(entries.has("/api/catalog/categories?marketplace=ebay")).toBe(false));
+  await flush();
+  expect(entries.has("/api/catalog/categories?marketplace=ebay")).toBe(false);
 });
 
 it("caches dropdown-options with ETag and revalidates with 304, refreshing on 200", async () => {
-  const { entries, storage } = fakeCacheStorage();
+  const { entries, flush, storage } = fakeCacheStorage();
   vi.stubGlobal("caches", storage);
   const v1 = { forms: { depop: { productType: ["coats"] } } };
   const v2 = { forms: { depop: { productType: ["cardigans", "coats"] } } };
@@ -151,7 +165,8 @@ it("caches dropdown-options with ETag and revalidates with 304, refreshing on 20
   vi.stubGlobal("fetch", fetchMock);
 
   expect(await api.catalog.dropdownOptions()).toEqual(v1);
-  await vi.waitFor(() => expect(entries.get("/api/catalog/dropdown-options")?.headers.etag).toBe('"drop-v1"'));
+  await flush();
+  expect(entries.get("/api/catalog/dropdown-options")?.headers.etag).toBe('"drop-v1"');
 
   resetCatalogCacheForTests();
   expect(await api.catalog.dropdownOptions()).toEqual(v1);
@@ -160,7 +175,8 @@ it("caches dropdown-options with ETag and revalidates with 304, refreshing on 20
   resetCatalogCacheForTests();
   expect(await api.catalog.dropdownOptions()).toEqual(v2);
   expect(requestHeader(fetchMock.mock.calls[2]?.[1], "If-None-Match")).toBe('"drop-v1"');
-  await vi.waitFor(() => expect(entries.get("/api/catalog/dropdown-options")?.headers.etag).toBe('"drop-v2"'));
+  await flush();
+  expect(entries.get("/api/catalog/dropdown-options")?.headers.etag).toBe('"drop-v2"');
 });
 
 it("falls back gracefully when Cache Storage is unavailable and wraps network failures", async () => {
