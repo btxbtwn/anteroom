@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1689 — 2026-12-26
+
+- Skip redundant database settings checks during sale-check cooldown windows to keep background polling lighter and faster.
+
 ## 0.1.1688 — 2026-12-25
 
 - Batched category tree and schema database lookups during catalog search and draft category selection so generating listings needs far fewer database round trips.
