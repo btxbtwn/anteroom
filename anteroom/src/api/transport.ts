@@ -104,13 +104,21 @@ async function executeStudioFetch(input: string, options: RequestInit, session: 
     const etag = response.headers.get("ETag");
     const contentType = response.headers.get("Content-Type") ?? "";
     if (etag && contentType.toLowerCase().includes("application/json") && typeof response.clone === "function") {
+      const cloned = response.clone();
       try {
-        const body = await response.clone().text();
+        const body = await readWithDeadline(
+          cloned.text(),
+          ETAG_BODY_READ_TIMEOUT_MS,
+          options.signal ?? undefined,
+          () => { cloned.body?.cancel().catch(() => {}); },
+        );
         if (hostedSession === session) {
           storeEtagEntry(cacheKey, { etag, body, contentType });
         }
-      } catch {
-        // Ignore clone/read failure; return the original response untouched.
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        // Ignore clone/read timeout or failure; return the original response untouched
+        // so the requestScheduler slot is released cleanly.
       }
     }
   }
@@ -134,6 +142,47 @@ export interface StudioUploadOptions {
 
 const DEFAULT_UPLOAD_PHASE_TIMEOUT_MS = 60_000;
 const RESPONSE_BODY_IDLE_TIMEOUT_MS = 60_000;
+const ETAG_BODY_READ_TIMEOUT_MS = 15_000;
+
+function readWithDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onTimeoutOrAbort: () => void,
+): Promise<T> {
+  if (signal?.aborted) {
+    onTimeoutOrAbort();
+    promise.catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      cb();
+    };
+    const onAbort = () => {
+      finish(() => {
+        onTimeoutOrAbort();
+        reject(abortError(signal!));
+      });
+    };
+    const timer = setTimeout(() => {
+      finish(() => {
+        onTimeoutOrAbort();
+        reject(new Error("ETag cache body read timed out"));
+      });
+    }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (err) => finish(() => reject(err)),
+    );
+  });
+}
 
 function parseXhrHeaders(raw: string): Headers {
   const headers = new Headers();

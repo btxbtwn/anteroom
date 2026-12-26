@@ -344,3 +344,51 @@ it("revalidates hosted GET responses with If-None-Match, clears on sign-out/401,
   const bobHeaders = (fetchMock.mock.calls[4]![1] as RequestInit).headers as Headers;
   expect(bobHeaders.get("If-None-Match")).toBeNull();
 });
+
+it("bounds stalled ETag cache body reads with a deadline and releases the scheduler slot", async () => {
+  vi.useFakeTimers();
+  try {
+    const cancelSpy = vi.fn(async () => {});
+    const stalledClone = {
+      body: { cancel: cancelSpy },
+      text: () => new Promise<string>(() => {}),
+    };
+    const stalledResponse = {
+      status: 200,
+      headers: new Headers({ "Content-Type": "application/json", ETag: '"etag-stalled"' }),
+      clone: () => stalledClone,
+    } as unknown as Response;
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(stalledResponse)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    dispose = installHostedApiSession({
+      seller: "alice",
+      origin: ORIGIN,
+      accessToken: vi.fn(async () => "tok-a"),
+      unauthorized: vi.fn(),
+    });
+
+    const pending = studioFetch("/api/conversations");
+    await vi.advanceTimersByTimeAsync(15_000);
+    const resolved = await pending;
+    expect(resolved).toBe(stalledResponse);
+    expect(cancelSpy).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Subsequent background/normal requests proceed immediately (scheduler slot was released).
+    const next = await studioFetch("/api/home");
+    expect(next.status).toBe(200);
+    expect(await next.json()).toEqual({ ok: true });
+    // Stalled response was not cached, so next request sends no If-None-Match.
+    const nextHeaders = (fetchMock.mock.calls[1]![1] as RequestInit).headers as Headers;
+    expect(nextHeaders.get("If-None-Match")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
