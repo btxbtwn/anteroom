@@ -120,6 +120,7 @@ async function executeStudioFetch(input: string, options: RequestInit, session: 
         // Ignore clone/read timeout or failure; return the original response untouched
         // so the requestScheduler slot is released cleanly.
       }
+      if (hostedSession !== session) throw new Error("Your account changed. Open the request again.");
     }
   }
   return response;

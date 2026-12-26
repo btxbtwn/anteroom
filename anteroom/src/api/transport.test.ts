@@ -392,3 +392,36 @@ it("bounds stalled ETag cache body reads with a deadline and releases the schedu
     vi.useRealTimers();
   }
 });
+
+it("rejects if the seller signs out or switches accounts while reading an ETagged body", async () => {
+  let resolveBody!: (text: string) => void;
+  const response = {
+    status: 200,
+    headers: new Headers({ "Content-Type": "application/json", ETag: '"etag-switch"' }),
+    clone: () => ({
+      body: { cancel: vi.fn(async () => {}) },
+      text: () => new Promise<string>((resolve) => { resolveBody = resolve; }),
+    }),
+  } as unknown as Response;
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(response));
+
+  dispose = installHostedApiSession({
+    seller: "alice",
+    origin: ORIGIN,
+    accessToken: vi.fn(async () => "tok-a"),
+    unauthorized: vi.fn(),
+  });
+
+  const pending = studioFetch("/api/conversations");
+  await vi.waitFor(() => expect(resolveBody).toBeDefined());
+  // Seller switches accounts before the body read completes.
+  dispose();
+  dispose = installHostedApiSession({
+    seller: "bob",
+    origin: ORIGIN,
+    accessToken: vi.fn(async () => "tok-b"),
+    unauthorized: vi.fn(),
+  });
+  resolveBody(JSON.stringify([{ id: "alice-secret" }]));
+  await expect(pending).rejects.toThrow("Your account changed");
+});
