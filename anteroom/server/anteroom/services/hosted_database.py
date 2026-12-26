@@ -378,6 +378,18 @@ def _check_commit_lease(session: Session) -> None:
 def _publish_changes(session):
     session.flush()
     _check_commit_lease(session)
+    if session.in_nested_transaction():
+        # Defer seller_changes upserts until the outer transaction commits so
+        # releasing a savepoint does not acquire and hold a row lock on
+        # seller_changes across the rest of an outer batch/chunk transaction.
+        if session.info.get("quiet_changes"):
+            nested_tx = session.get_nested_transaction()
+            snapshot = session.info.get("changed_topics_savepoints", {}).get(nested_tx)
+            if snapshot:
+                session.info["changed_topics"] = set(snapshot)
+            else:
+                session.info.pop("changed_topics", None)
+        return
     topics = session.info.pop("changed_topics", None)
     # A Mac moving into the account writes in hundreds of batches; it
     # announces once when it finishes instead (account_import.finish).
@@ -404,16 +416,28 @@ def _snapshot_lease_state(session, transaction):
             session.info.get("background_lease_writes"),
             session.info.get("background_lease_checked"),
         )
+        session.info.setdefault("changed_topics_savepoints", {})[transaction] = set(
+            session.info.get("changed_topics") or ()
+        )
 
 
 @event.listens_for(SellerDatabaseSession, "after_soft_rollback")
 def _forget_changes(session, previous_transaction):
     if previous_transaction.parent is None:
         session.info.pop("changed_topics", None)
+        session.info.pop("changed_topics_savepoints", None)
         session.info.pop("background_lease_writes", None)
         session.info.pop("background_lease_checked", None)
         session.info.pop("background_lease_savepoints", None)
         return
+    # A rolled-back savepoint discards only topics recorded inside it,
+    # preserving topics accumulated by the outer transaction or earlier
+    # committed savepoints.
+    topics_snapshot = session.info.setdefault("changed_topics_savepoints", {}).pop(previous_transaction, None)
+    if topics_snapshot:
+        session.info["changed_topics"] = set(topics_snapshot)
+    elif topics_snapshot is not None:
+        session.info.pop("changed_topics", None)
     # A rolled-back savepoint released any lease lock it acquired, so keep
     # neither its checked marker nor writes that existed only inside it.
     snapshot = session.info.setdefault("background_lease_savepoints", {}).pop(previous_transaction, None)
@@ -434,6 +458,8 @@ def _forget_changes(session, previous_transaction):
 @event.listens_for(SellerDatabaseSession, "after_transaction_end")
 def _forget_lease_check(session, transaction):
     if transaction.parent is None:
+        session.info.pop("changed_topics", None)
+        session.info.pop("changed_topics_savepoints", None)
         session.info.pop("background_lease_writes", None)
         session.info.pop("background_lease_checked", None)
         session.info.pop("background_lease_savepoints", None)
