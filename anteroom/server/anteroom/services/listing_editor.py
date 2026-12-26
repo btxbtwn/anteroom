@@ -257,8 +257,7 @@ def save_listing_edit(
 
     # Generation pins the SKU in Item Details over the model's, so a SKU the
     # seller edits here goes there too, or Regenerate would bring the old one back.
-    revisions = listing_repo.get_revisions(conv_id)
-    previous_sku = str((revisions[0].listing_json if revisions else {}).get("sku") or "").strip()
+    previous_sku = str(previous_json.get("sku") or "").strip()
     sku = str(listing_data.get("sku") or "").strip()
 
     revision = listing_persistence.save_revision(listing_repo.db,

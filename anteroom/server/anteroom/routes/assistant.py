@@ -864,14 +864,14 @@ def _apply_to_listing(item: dict, db: Session) -> str | None:
     to_set = {field: value for field, value in item["set"].items() if field != "box"}
     if not to_set:
         return "That field is no longer supported."
-    revisions = ListingRepo(db).get_revisions(conv_id)
-    if not revisions or not isinstance(revisions[0].listing_json, dict):
+    latest = ListingRepo(db).latest_revision(conv_id)
+    if latest is None or not isinstance(latest.listing_json, dict):
         return "It has no listing to change yet."
     # The seller reviewed the listing as it was when the change was proposed; never overwrite a later edit.
     reviewed = item.get("revision_id")
-    if revisions[0].id != reviewed:
+    if latest.id != reviewed:
         return STALE_PROPOSAL
-    updated = assistant_changes.apply_fields(revisions[0].listing_json, to_set)
+    updated = assistant_changes.apply_fields(latest.listing_json, to_set)
     try:
         saved = save_listing_edit(conv_id, updated, db, expected_revision_id=reviewed, commit=False)
     except RevisionConflict as refused:
