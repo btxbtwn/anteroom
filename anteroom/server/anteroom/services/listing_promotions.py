@@ -479,9 +479,10 @@ def require_chrome(marketplace: str | None = None, *, db: Session | None = None)
 
 def new_row(conv: Conversation, marketplace: str, action: str, batch_id: str, discount_percent: int | None = None,
             automation_id: str | None = None, waterfall_step: int | None = None) -> ListingPromotion:
+    now = _now()
     return ListingPromotion(batch_id=batch_id, conversation_id=conv.id, marketplace=marketplace, action=action, listing_id="",
                             title=conv.title, discount_percent=discount_percent, waterfall_step=waterfall_step,
-                            automation_id=automation_id, state="preview", expires_at=_now() + PREVIEW_TTL)
+                            automation_id=automation_id, state="preview", created_at=now, expires_at=now + PREVIEW_TTL)
 
 
 def offer_floor(db: Session, row: ListingPromotion) -> int:
@@ -536,7 +537,7 @@ def _review_local(db: Session, row: ListingPromotion, conv: Conversation, floor_
     return listing_id
 
 
-async def _review_remote(row: ListingPromotion, listing_id: str) -> None:
+async def _review_remote(row: ListingPromotion, listing_id: str, *, use_cloud: bool | None = None) -> None:
     """Ask Cloud or Chrome for the listing's live facts and fill them in. Uses no database session."""
     from anteroom.services import cloud_marketplace, cloud_sessions
 
@@ -548,7 +549,8 @@ async def _review_remote(row: ListingPromotion, listing_id: str) -> None:
     }
     diagnostic_inputs = {**payload, "floor_cents": row.floor_cents}
     started = time.monotonic()
-    use_cloud = await run_worker_db_step(cloud_sessions.has_active_write_session, row.marketplace)
+    if use_cloud is None:
+        use_cloud = await run_worker_db_step(cloud_sessions.has_active_write_session, row.marketplace)
     try:
         if use_cloud:
             facts = await cloud_marketplace.execute(
@@ -638,51 +640,130 @@ async def preview(conversation_ids: list[str], marketplace: str, action: str,
         raise PromotionError(400, "Enter the discount for the offer.")
     await run_worker_db_step(require_chrome, marketplace)
     batch = new_id()
-    rows = []
+    prepared, use_cloud = await in_worker_session(
+        _preview_locals, ids, marketplace, action, batch, discount_percent, floor_prices or {},
+    )
     # A refusal in STOP_CODES applies to every item that follows: the rest are not read.
     stopped: str | None = None
-    for conv_id in ids:
-        started = await in_worker_session(_preview_local, conv_id, marketplace, action, batch, discount_percent,
-                                          (floor_prices or {}).get(conv_id))
-        if started is None:
+    for row, listing_id in prepared:
+        if listing_id is None:
             continue
-        row, listing_id, saved = started
-        if saved is None:
-            if stopped is not None:
-                row.state, row.note = "skipped", f"Not checked: {stopped}"[:300]
-            else:
-                try:
-                    await _review_remote(row, listing_id)
-                except PromotionError as exc:
-                    row.state, row.note = "skipped", str(exc)[:300]
-                    if exc.code in STOP_CODES:
-                        stopped = str(exc)
-            saved = await in_worker_session(_save_row, row)
-        rows.append(saved)
+        now = _now()
+        row.created_at = now
+        row.expires_at = now + PREVIEW_TTL
+        if stopped is not None:
+            row.state, row.note = "skipped", f"Not checked: {stopped}"[:300]
+            continue
+        try:
+            await _review_remote(row, listing_id, use_cloud=use_cloud)
+        except PromotionError as exc:
+            row.state, row.note = "skipped", str(exc)[:300]
+            if exc.code in STOP_CODES:
+                stopped = str(exc)
+    rows = await in_worker_session(_save_rows, [row for row, _ in prepared]) if prepared else []
     return {"batch_id": batch, "marketplace": marketplace, "action": action, "rows": rows}
 
 
-def _preview_local(db: Session, conv_id: str, marketplace: str, action: str, batch: str, discount_percent: int | None,
-                   floor_price: str | None) -> tuple[ListingPromotion, str, dict | None] | None:
-    """A new review row and its listing, or the saved row when it is already skipped. None for a missing item."""
-    conv = db.get(Conversation, conv_id)
-    if not conv:
-        return None
-    row = new_row(conv, marketplace, action, batch, discount_percent)
-    try:
-        listing_id = _review_local(db, row, conv, floor_price, new_like_at=None)
-    except PromotionError as exc:
-        db.rollback()
-        row.state, row.note = "skipped", str(exc)[:300]
-        return row, "", _save_row(db, row)
-    db.commit()
-    return row, listing_id, None
+def _preview_locals(
+    db: Session,
+    ids: list[str],
+    marketplace: str,
+    action: str,
+    batch: str,
+    discount_percent: int | None,
+    floor_prices: dict[str, str],
+) -> tuple[list[tuple[ListingPromotion, str | None]], bool]:
+    """Batch-load conversations, live listings, offer floors, and blocking rows for ``preview()``."""
+    from anteroom.services import cloud_sessions
+    from anteroom.services.marketplace_delist import listings_for
+
+    use_cloud = cloud_sessions.has_active_write_session(marketplace, db)
+    convs = db.query(Conversation).filter(Conversation.id.in_(ids)).all()
+    by_id = {conv.id: conv for conv in convs}
+    ordered = [by_id[conv_id] for conv_id in ids if conv_id in by_id]
+    if not ordered:
+        return [], use_cloud
+
+    known = listings_for(db, ordered)
+    chosen: dict[str, tuple[str | None, str | None]] = {}
+    listing_ids: set[str] = set()
+    for conv in ordered:
+        if conv.status == "sold":
+            listing_id, reason = None, "This item sold. Nothing is shared or offered."
+        else:
+            listing_id, reason = live_entry(known.get(conv.id, {}).get(marketplace) or {}, marketplace)
+        chosen[conv.id] = (listing_id, reason)
+        if listing_id:
+            listing_ids.add(listing_id)
+
+    floors_by_listing: dict[str, MarketplaceOfferFloor] = {}
+    if action in ("offer", "bundle_offer") and listing_ids:
+        for saved in db.query(MarketplaceOfferFloor).filter(
+            MarketplaceOfferFloor.marketplace == marketplace,
+            MarketplaceOfferFloor.listing_id.in_(listing_ids),
+        ):
+            floors_by_listing[saved.listing_id] = saved
+
+    blocked_by_listing = blocking_many(db, marketplace, listing_ids, action)
+
+    prepared: list[tuple[ListingPromotion, str | None]] = []
+    mutated_floors = False
+    for conv in ordered:
+        row = new_row(conv, marketplace, action, batch, discount_percent)
+        listing_id, reason = chosen[conv.id]
+        row.listing_id = listing_id or ""
+        if reason:
+            row.state, row.note = "skipped", reason[:300]
+            prepared.append((row, None))
+            continue
+        assert listing_id is not None
+        if action in ("offer", "bundle_offer"):
+            floor_price = floor_prices.get(conv.id)
+            if floor_price not in (None, ""):
+                # Validate before mutating ORM state so one bad floor skips only this item.
+                try:
+                    cents = money_cents(floor_price)
+                except ValueError:
+                    row.state, row.note = "skipped", "Enter the floor as a price, such as 25 or 25.00."
+                    prepared.append((row, None))
+                    continue
+                existing_floor = floors_by_listing.get(listing_id)
+                if existing_floor is not None:
+                    existing_floor.floor_cents, existing_floor.conversation_id = cents, conv.id
+                else:
+                    floor_row = MarketplaceOfferFloor(
+                        marketplace=marketplace,
+                        listing_id=listing_id,
+                        conversation_id=conv.id,
+                        floor_cents=cents,
+                    )
+                    db.add(floor_row)
+                    floors_by_listing[listing_id] = floor_row
+                mutated_floors = True
+            saved_floor = floors_by_listing.get(listing_id)
+            if saved_floor is None:
+                row.state, row.note = "skipped", "Set the lowest price you accept for this listing before sending offers."
+                prepared.append((row, None))
+                continue
+            row.floor_cents = saved_floor.floor_cents
+        if blocked := blocked_by_listing.get(listing_id):
+            row.state, row.note = "skipped", blocked[:300]
+            prepared.append((row, None))
+            continue
+        prepared.append((row, listing_id))
+
+    if mutated_floors:
+        db.commit()
+    return prepared, use_cloud
 
 
-def _save_row(db: Session, row: ListingPromotion) -> dict:
-    db.add(row)
+def _save_rows(db: Session, rows: list[ListingPromotion]) -> list[dict]:
+    db.add_all(rows)
+    db.flush()
+    # Read serialized dicts before commit() expires ORM instances.
+    saved = [out(row) for row in rows]
     db.commit()
-    return out(row)
+    return saved
 
 
 def _get(db: Session, promotion_id: str) -> ListingPromotion:
