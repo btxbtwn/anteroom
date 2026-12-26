@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1706 — 2026-12-26
+
+- Speed up scheduled draft publishing checks when multiple due drafts are queued or waiting for Chrome to reconnect.
+
 ## 0.1.1705 — 2026-12-26
 
 - Cache parsed listing-rule markdown files and comp-research prompt templates in memory and split long Anthropic system prompts at the static-rules boundary so cross-item prompt caching hits without changing any prompt text.
