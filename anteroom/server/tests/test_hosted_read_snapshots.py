@@ -697,3 +697,176 @@ def test_a_failed_build_holds_no_one(monkeypatch):
             assert await asyncio.wait_for(cache.read('analytics:soon', lambda db: 'figures'), 1) == 'figures'
 
     asyncio.run(run())
+
+
+def test_read_response_returns_etag_304_and_isolates_sellers(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    version = {'alice': (('listings', 'v1'), ()), 'bob': (('listings', 'v1'), ())}
+    builds = []
+    monkeypatch.setattr(snapshots, '_version', lambda owner, _name: version[owner.seller_id])
+    monkeypatch.setattr(snapshots, '_load', lambda owner, read: read(owner))
+
+    def req(if_none_match: str | None = None) -> Request:
+        headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/conversations', 'headers': headers})
+
+    def load(owner):
+        builds.append(owner.seller_id)
+        return [{'id': f'{owner.seller_id}-1', 'v': version[owner.seller_id][0][1]}]
+
+    async def run():
+        with use(context('alice')):
+            first = await cache.read_response(req(), 'inventory', load)
+            assert first.status_code == 200
+            assert first.headers['cache-control'] == 'no-store'
+            etag = first.headers['etag']
+            assert len(builds) == 1
+
+            # Repeat with matching ETag returns 304 and empty body without rebuilding.
+            second = await cache.read_response(req(etag), 'inventory', load)
+            assert second.status_code == 304
+            assert second.body == b''
+            assert second.headers['etag'] == etag
+            assert len(builds) == 1
+
+            # Repeat without If-None-Match reuses pre-serialized JSON bytes.
+            third = await cache.read_response(req(), 'inventory', load)
+            assert third.status_code == 200
+            assert third.body == first.body
+            assert len(builds) == 1
+
+        # Seller Bob with Alice's ETag must never receive 304 or Alice's bytes.
+        with use(context('bob')):
+            bob_resp = await cache.read_response(req(etag), 'inventory', load)
+            assert bob_resp.status_code == 200
+            assert b'bob-1' in bob_resp.body
+            assert bob_resp.headers['etag'] != etag
+
+        # Version bump invalidates Alice's ETag immediately.
+        version['alice'] = (('listings', 'v2'), ())
+        with use(context('alice')):
+            updated = await cache.read_response(req(etag), 'inventory', load)
+            assert updated.status_code == 200
+            assert b'v2' in updated.body
+            assert updated.headers['etag'] != etag
+
+    asyncio.run(run())
+
+
+def test_read_response_changes_etag_when_refresh_seconds_payload_changes_without_version_bump(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    now = [100.0]
+    day_state = ['day-1']
+    builds: list[str] = []
+
+    monkeypatch.setattr(snapshots, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(snapshots, '_version', lambda _owner, _name: (('home', 'v1'), ()))
+    monkeypatch.setattr(snapshots, '_load', lambda owner, fn: fn(owner))
+
+    def load(_owner):
+        builds.append(day_state[0])
+        return {'today': day_state[0]}
+
+    def req(if_none_match: str | None = None) -> Request:
+        raw_headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/home', 'headers': raw_headers})
+
+    async def run():
+        with use(context('alice')):
+            first = await cache.read_response(req(), 'home', load, refresh_seconds=60.0)
+            assert first.status_code == 200
+            assert b'day-1' in first.body
+            etag1 = first.headers['etag']
+            assert len(builds) == 1
+
+            # Within refresh_seconds: 304 without rebuilding.
+            now[0] = 130.0
+            cached_304 = await cache.read_response(req(etag1), 'home', load, refresh_seconds=60.0)
+            assert cached_304.status_code == 304
+            assert cached_304.headers['etag'] == etag1
+            assert len(builds) == 1
+
+            # refresh_seconds expires with the SAME DB version, but time-based payload changed.
+            now[0] = 200.0
+            day_state[0] = 'day-2'
+            refreshed = await cache.read_response(req(etag1), 'home', load, refresh_seconds=60.0)
+            assert refreshed.status_code == 200
+            assert b'day-2' in refreshed.body
+            etag2 = refreshed.headers['etag']
+            assert etag2 != etag1
+            assert len(builds) == 2
+
+            # Subsequent poll with the old ETag still gets 200 + day-2; new ETag gets 304.
+            stale_poll = await cache.read_response(req(etag1), 'home', load, refresh_seconds=60.0)
+            assert stale_poll.status_code == 200
+            assert b'day-2' in stale_poll.body
+            assert stale_poll.headers['etag'] == etag2
+
+            fresh_poll = await cache.read_response(req(etag2), 'home', load, refresh_seconds=60.0)
+            assert fresh_poll.status_code == 304
+            assert fresh_poll.headers['etag'] == etag2
+            assert len(builds) == 2
+
+            # If refresh_seconds expires again and payload is unchanged, returns 304 with etag2.
+            now[0] = 300.0
+            unchanged = await cache.read_response(req(etag2), 'home', load, refresh_seconds=60.0)
+            assert unchanged.status_code == 304
+            assert unchanged.headers['etag'] == etag2
+            assert len(builds) == 3
+
+            # Clearing completed invalidates serialized cache so cold reads rebuild.
+            cache.completed.clear()
+            cold = await cache.read_response(req(), 'home', load, refresh_seconds=60.0)
+            assert cold.status_code == 200
+            assert len(builds) == 4
+
+    asyncio.run(run())
+
+
+def test_read_response_tolerates_lru_eviction_during_version_probe(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    evict_next = [False]
+
+    def version(_owner, _name):
+        if evict_next[0]:
+            # Simulate another seller's build evicting this entry while _version runs.
+            cache.completed.clear()
+            cache.serialized.clear()
+        return (('inventory', 'v1'), ())
+
+    monkeypatch.setattr(snapshots, '_version', version)
+    monkeypatch.setattr(snapshots, '_load', lambda owner, fn: fn(owner))
+
+    def req(if_none_match: str | None = None) -> Request:
+        raw_headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/conversations', 'headers': raw_headers})
+
+    async def run():
+        with use(context('alice')):
+            first = await cache.read_response(req(), 'inventory', lambda _owner: [{'id': '1'}])
+            assert first.status_code == 200
+            etag = first.headers['etag']
+
+            # Eviction mid-version-probe on a 304 fast-path must not raise KeyError.
+            evict_next[0] = True
+            resp_304 = await cache.read_response(req(etag), 'inventory', lambda _owner: [{'id': '1'}])
+            assert resp_304.status_code == 304
+            assert resp_304.headers['etag'] == etag
+
+            # Repopulate and test eviction mid-version-probe on a 200 cached-bytes fast-path.
+            evict_next[0] = False
+            warm = await cache.read_response(req(), 'inventory', lambda _owner: [{'id': '1'}])
+            assert warm.status_code == 200
+
+            evict_next[0] = True
+            resp_200 = await cache.read_response(req(), 'inventory', lambda _owner: [{'id': '1'}])
+            assert resp_200.status_code == 200
+            assert resp_200.body == first.body
+
+    asyncio.run(run())
