@@ -899,7 +899,10 @@ def preview(db: Session, body: PreviewRequest) -> dict:
     from anteroom.services import activity
     from anteroom.services.background_tasks import ACTIVE as ACTIVE_TASK_STATUSES
     from anteroom.services.native_marketplaces import _running as _marketplace_running
+    from anteroom.services.price_markdown import listing_busy as _default_listing_busy
     from anteroom.services.streaming import active_generation
+
+    use_custom_busy = listing_busy is not _default_listing_busy
 
     categories = resolve_categories(db, body.edits)
     extras = resolve_extras(body.edits)
@@ -949,11 +952,15 @@ def preview(db: Session, body: PreviewRequest) -> dict:
             if conv is None:
                 raise ValueError("It is no longer in Anteroom")
             is_busy = (
-                conv_id in active_tasks
-                or conv_id in active_jobs
-                or active_generation(conv_id)
-                or activity.running(conv_id)
-                or any(_marketplace_running(db, rec) for rec in records_by_conv.get(conv_id, {}).values())
+                bool(listing_busy(conv_id, db))
+                if use_custom_busy
+                else (
+                    conv_id in active_tasks
+                    or conv_id in active_jobs
+                    or active_generation(conv_id)
+                    or activity.running(conv_id)
+                    or any(_marketplace_running(db, rec) for rec in records_by_conv.get(conv_id, {}).values())
+                )
             )
             if is_busy:
                 raise ValueError(BUSY)
