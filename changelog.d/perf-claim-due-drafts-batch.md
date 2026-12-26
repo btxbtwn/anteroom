@@ -1,0 +1,1 @@
+- Speed up scheduled draft publishing checks when multiple due drafts are queued or waiting for Chrome to reconnect.
