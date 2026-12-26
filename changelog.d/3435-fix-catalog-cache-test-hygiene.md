@@ -1,1 +1,0 @@
-- Improved reliability of catalog cache automated tests.

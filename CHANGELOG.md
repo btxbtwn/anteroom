@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1709 — 2026-12-26
+
+- Improved reliability of catalog cache automated tests.
+
 ## 0.1.1708 — 2026-12-26
 
 - Cache marketplace category trees and dropdown options on the device with `ETag` revalidation so reloading the listing editor skips re-downloading unchanged catalog data.
