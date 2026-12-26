@@ -1,1 +1,0 @@
-- Speed up batch and single price markdowns by preloading listing data in bulk, avoiding full revision history scans, and committing once with per-item savepoints.

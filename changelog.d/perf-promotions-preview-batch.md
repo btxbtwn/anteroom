@@ -1,1 +1,0 @@
-- Batch promotion previews (`POST /api/promotions/preview`) into fixed database sessions and queries so reviewing many items at once stays fast.

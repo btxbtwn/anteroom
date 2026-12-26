@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1694 — 2026-12-26
+
+- Speed up batch and single price markdowns by preloading listing data in bulk, avoiding full revision history scans, and committing once with per-item savepoints.
+
+## 0.1.1693 — 2026-12-26
+
+- Batch promotion previews (`POST /api/promotions/preview`) into fixed database sessions and queries so reviewing many items at once stays fast.
+
 ## 0.1.1692 — 2026-12-26
 
 - Speed up post-sale stock checks and auto-delist classification by batching remaining-stock database lookups across incoming sales.
