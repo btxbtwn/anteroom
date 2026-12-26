@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1698 — 2026-12-26
+
+- Reduced background database load for seller push notification checks by scoping attention queries to enabled alert types and consolidating delivery lookups.
+
 ## 0.1.1697 — 2026-12-26
 
 - Hosted inventory, Today, analytics, and sales ledger reads now use ETag conditional requests (`304 Not Modified`) and cached serialized JSON so unchanged polls and tab switches skip re-serialization and transfer zero response body.

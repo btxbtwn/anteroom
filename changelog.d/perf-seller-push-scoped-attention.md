@@ -1,1 +1,0 @@
-- Reduced background database load for seller push notification checks by scoping attention queries to enabled alert types and consolidating delivery lookups.
