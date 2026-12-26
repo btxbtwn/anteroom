@@ -1,0 +1,658 @@
+{
+  "server/tests/test_account_move.py": {
+    "py-real-sleep": 1,
+    "py-wall-clock": 6
+  },
+  "server/tests/test_api_usage.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_approved_photos.py": {
+    "py-real-sleep": 1
+  },
+  "server/tests/test_audit_3321_marketplace_guards.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_audit_3321_worker_guards.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_auth_threads.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_auto_relist_cadence_postgres.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_auto_relist_wakeup_migration.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_backend_db_sessions_locks.py": {
+    "py-async-sleep": 5
+  },
+  "server/tests/test_backend_hardening_4a.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_background_lease_locks.py": {
+    "py-real-sleep": 4,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_background_tasks.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_background_worker_shutdown.py": {
+    "py-async-sleep": 2,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_background_worker_wake.py": {
+    "py-async-sleep": 5
+  },
+  "server/tests/test_backups.py": {
+    "py-real-sleep": 1,
+    "py-wall-clock": 2
+  },
+  "server/tests/test_bounded_photo_decode.py": {
+    "py-async-sleep": 1,
+    "py-real-sleep": 1
+  },
+  "server/tests/test_bundles.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_business_assistant.py": {
+    "py-async-sleep": 5,
+    "py-wall-clock": 11
+  },
+  "server/tests/test_category_fields.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_category_tree.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_chat_routes.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_chatgpt_session.py": {
+    "py-async-sleep": 1,
+    "py-wall-clock": 4
+  },
+  "server/tests/test_chrome_sales.py": {
+    "py-wall-clock": 3
+  },
+  "server/tests/test_ci_workflows.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_claude_sessions.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_cloud_marketplace_sessions.py": {
+    "py-wall-clock": 3
+  },
+  "server/tests/test_comp_research.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_conversation_activity.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_conversations_settled.py": {
+    "py-wall-clock": 6
+  },
+  "server/tests/test_depop_cloud_removal_migration.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_device_routes.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_direct_sales_status.py": {
+    "py-real-sleep": 1,
+    "py-wall-clock": 17
+  },
+  "server/tests/test_draft_scheduling_and_auto_relist.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_ebay_listing_defaults.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_ebay_listings.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_ebay_workspace.py": {
+    "py-wall-clock": 6
+  },
+  "server/tests/test_endpoint_loop_checkouts.py": {
+    "py-async-sleep": 1,
+    "py-real-sleep": 1
+  },
+  "server/tests/test_error_email_budget.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_error_email_storage.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_etsy_workspace.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_extension_disconnect_retry.py": {
+    "py-async-sleep": 1,
+    "py-wall-clock": 4
+  },
+  "server/tests/test_extension_duplicate_copy.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_extension_reconnect.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_external_call_deadlines.py": {
+    "py-async-sleep": 2,
+    "py-real-sleep": 1
+  },
+  "server/tests/test_facebook_removed.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_form_loading_performance.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_generation_feedback.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_generation_history.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_home_dashboard.py": {
+    "py-wall-clock": 29
+  },
+  "server/tests/test_hosted_assistant.py": {
+    "py-real-sleep": 3,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_hosted_automation_scheduler.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_hosted_browser_relay.py": {
+    "py-async-sleep": 3
+  },
+  "server/tests/test_hosted_chrome_sales.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_hosted_ebay_offers.py": {
+    "py-async-sleep": 1,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_hosted_edge.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_hosted_marketplace_accounts.py": {
+    "py-real-sleep": 1,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_hosted_marketplaces.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_hosted_promotions.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_hosted_read_snapshots.py": {
+    "py-async-sleep": 6,
+    "py-wall-clock": 2
+  },
+  "server/tests/test_hosted_sale_deletion.py": {
+    "py-real-sleep": 1,
+    "py-wall-clock": 2
+  },
+  "server/tests/test_hosted_sandbox_shutdown.py": {
+    "py-real-sleep": 2
+  },
+  "server/tests/test_hosted_seller_email.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_hosted_suggestions.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_hosted_tasks.py": {
+    "py-async-sleep": 2,
+    "py-wall-clock": 2
+  },
+  "server/tests/test_hosted_usage.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_hosted_workspace.py": {
+    "py-wall-clock": 5
+  },
+  "server/tests/test_idle_egress_budget.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_idle_feed_writes.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_import_reviews.py": {
+    "py-async-sleep": 1,
+    "py-real-sleep": 1
+  },
+  "server/tests/test_inventory_cover_query.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_job_watchdog.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_label_expense_cog.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_listing_check_matches_publish.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_listing_generate.py": {
+    "py-async-sleep": 4,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_listing_promotions.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_listing_read_cost.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_mac_inference.py": {
+    "py-async-sleep": 4
+  },
+  "server/tests/test_marketplace_accounts.py": {
+    "py-async-sleep": 6,
+    "py-real-sleep": 1,
+    "py-wall-clock": 6
+  },
+  "server/tests/test_marketplace_accounts_loop.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_marketplace_connections.py": {
+    "py-wall-clock": 8
+  },
+  "server/tests/test_marketplace_listed_price.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_marketplace_listed_quantity.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_mcp_automation_tools.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_mcp_feedback_tools.py": {
+    "py-real-sleep": 1,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_mcp_finance_tools.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_mcp_generation_reads.py": {
+    "py-async-sleep": 1,
+    "py-real-sleep": 7
+  },
+  "server/tests/test_mcp_generation_tools.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_mcp_http.py": {
+    "py-async-sleep": 1,
+    "py-real-sleep": 3,
+    "py-wall-clock": 3
+  },
+  "server/tests/test_mcp_marketplace_reads.py": {
+    "py-real-sleep": 2,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_mcp_marketplace_tools.py": {
+    "py-wall-clock": 5
+  },
+  "server/tests/test_mcp_photo_tools.py": {
+    "py-async-sleep": 2,
+    "py-wall-clock": 2
+  },
+  "server/tests/test_mcp_sourcing_tools.py": {
+    "py-async-sleep": 1,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_measure_read.py": {
+    "py-real-sleep": 1
+  },
+  "server/tests/test_mercari_cloud_removal_migration.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_native_editor.py": {
+    "py-async-sleep": 1,
+    "py-real-sleep": 1
+  },
+  "server/tests/test_native_field_fill.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_native_marketplaces.py": {
+    "py-async-sleep": 2,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_order_recovery.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_parallel_generation.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_photo_flaw_review.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_photo_roles.py": {
+    "py-wall-clock": 3
+  },
+  "server/tests/test_photo_studio.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_plaid_expenses.py": {
+    "py-wall-clock": 2
+  },
+  "server/tests/test_poshmark_health.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_poshmark_health_migration.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_price_drop.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_price_drop_routes.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_price_floor.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_process_handoff.py": {
+    "py-async-sleep": 6,
+    "py-real-sleep": 2,
+    "py-wall-clock": 2
+  },
+  "server/tests/test_promotion_automations.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_readiness_upload_guards.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_recent_orders.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_refresh_research.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_relay_sales.py": {
+    "py-async-sleep": 1,
+    "py-wall-clock": 1
+  },
+  "server/tests/test_repo_invariants.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_retire_sourcing_migration.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_runtime_leases_and_guards.py": {
+    "py-async-sleep": 3,
+    "py-real-sleep": 5,
+    "py-wall-clock": 3
+  },
+  "server/tests/test_sale_calendar.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_sale_delist_followup.py": {
+    "py-wall-clock": 7
+  },
+  "server/tests/test_sale_list_reads.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_sale_quantity_sync_and_tracker.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_sale_returns.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_sales_ledger.py": {
+    "py-wall-clock": 7
+  },
+  "server/tests/test_saved_choices.py": {
+    "py-async-sleep": 2
+  },
+  "server/tests/test_scheduled_draft_cadence_postgres.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_sell_through.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_seller_changes.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_seller_keys.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_seller_ownership.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_seller_push_settings.py": {
+    "py-wall-clock": 7
+  },
+  "server/tests/test_seller_references.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_seller_sessions.py": {
+    "py-wall-clock": 3
+  },
+  "server/tests/test_shared_http.py": {
+    "py-async-sleep": 1
+  },
+  "server/tests/test_snapshot_egress.py": {
+    "py-wall-clock": 4
+  },
+  "server/tests/test_stock_locations.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_subscriptions.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_task_signals.py": {
+    "py-async-sleep": 3
+  },
+  "server/tests/test_waterfall_and_poshmark_bot.py": {
+    "py-wall-clock": 1
+  },
+  "server/tests/test_worker_pass_egress.py": {
+    "py-wall-clock": 5
+  },
+  "server/tests/test_worker_pressure.py": {
+    "py-async-sleep": 3,
+    "py-real-sleep": 1
+  },
+  "src/api/client.test.ts": {
+    "ts-wait-for": 9
+  },
+  "src/api/itemDetailsEdits.test.ts": {
+    "ts-wait-for": 8
+  },
+  "src/api/listingEdits.test.ts": {
+    "ts-real-timer": 2,
+    "ts-wait-for": 29
+  },
+  "src/api/listingForms.test.ts": {
+    "ts-real-timer": 1,
+    "ts-wait-for": 3
+  },
+  "src/api/listingScreen.test.ts": {
+    "ts-wait-for": 5
+  },
+  "src/api/navigationQueries.test.ts": {
+    "ts-wait-for": 2
+  },
+  "src/api/pageQueries.test.ts": {
+    "ts-real-timer": 1,
+    "ts-wall-clock": 1
+  },
+  "src/api/privateImages.test.ts": {
+    "ts-wait-for": 15
+  },
+  "src/api/requestScheduler.test.ts": {
+    "ts-wait-for": 3
+  },
+  "src/api/transport.test.ts": {
+    "ts-wait-for": 9
+  },
+  "src/app/MacAccountButton.test.tsx": {
+    "ts-real-timer": 2,
+    "ts-wait-for": 2
+  },
+  "src/app/blankDraft.test.ts": {
+    "ts-real-timer": 2
+  },
+  "src/bulkMarketplace.test.ts": {
+    "ts-real-timer": 2
+  },
+  "src/bulkMarketplaceRuns.test.ts": {
+    "ts-wait-for": 2
+  },
+  "src/bulkPhotoUpload.test.ts": {
+    "ts-wait-for": 2
+  },
+  "src/bulkRegenerate.test.ts": {
+    "ts-wait-for": 5
+  },
+  "src/cloud/connectorBridge.test.ts": {
+    "ts-wait-for": 2
+  },
+  "src/cloud/liveUpdates.test.ts": {
+    "ts-wait-for": 3
+  },
+  "src/components/AssistantPage.concurrency.test.tsx": {
+    "ts-real-timer": 1,
+    "ts-test-id": 6
+  },
+  "src/components/BulkMarketplaceRuns.test.tsx": {
+    "ts-wait-for": 1
+  },
+  "src/components/BulkPhotoStudioDialog.test.tsx": {
+    "ts-wait-for": 4
+  },
+  "src/components/BulkUploadDialog.dialog.test.tsx": {
+    "ts-real-timer": 2,
+    "ts-wait-for": 1
+  },
+  "src/components/BulkUploadDialog.sizeTags.test.tsx": {
+    "ts-real-timer": 1,
+    "ts-wait-for": 8
+  },
+  "src/components/BusinessExpenses.test.tsx": {
+    "ts-wait-for": 3
+  },
+  "src/components/ClearListingButton.lifecycle.test.tsx": {
+    "ts-wait-for": 1
+  },
+  "src/components/ComposerPromptEditor.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/ConnectedBanks.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/DeleteListingDialog.test.tsx": {
+    "ts-real-timer": 1,
+    "ts-wait-for": 3
+  },
+  "src/components/DuplicateCompareDialog.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/GenerationFeedback.test.tsx": {
+    "ts-real-timer": 2,
+    "ts-wait-for": 3
+  },
+  "src/components/HomePage.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/InventoryImport.test.tsx": {
+    "ts-wait-for": 3
+  },
+  "src/components/ListingEditErrors.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/ListingSessionQueries.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/MarketplaceSheetEditor.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/MarketplacesSection.effects.test.tsx": {
+    "ts-wall-clock": 1
+  },
+  "src/components/MarketplacesSection.test.tsx": {
+    "ts-wall-clock": 1
+  },
+  "src/components/PhotoEditorDialog.load.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/PhotoEditorDialog.markup.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/PhotoLightbox.load.test.tsx": {
+    "ts-real-timer": 3
+  },
+  "src/components/PhotoTray.bulk.test.tsx": {
+    "ts-wait-for": 2
+  },
+  "src/components/PhotoTray.delete.test.tsx": {
+    "ts-real-timer": 8,
+    "ts-wait-for": 8
+  },
+  "src/components/RegeneratePriceDialog.floor.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/RegenerateReviewDialog.sizeTags.test.tsx": {
+    "ts-real-timer": 1,
+    "ts-wait-for": 1
+  },
+  "src/components/StillListedAlert.more.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/StructuredEditor.test.tsx": {
+    "ts-test-id": 6
+  },
+  "src/components/chat/generationFinalSave.test.tsx": {
+    "ts-wait-for": 8
+  },
+  "src/components/chat/useChatServerState.integration.test.tsx": {
+    "ts-real-timer": 5
+  },
+  "src/components/chat/useChatStream.test.tsx": {
+    "ts-wait-for": 10
+  },
+  "src/components/priceRevisionFence.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/settings/AgentSettings.confirm.test.tsx": {
+    "ts-wait-for": 2
+  },
+  "src/components/settings/AssistantSettings.test.tsx": {
+    "ts-wait-for": 1
+  },
+  "src/components/settings/ConnectionsSettings.confirm.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/settings/ListingQualitySettings.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/settings/ListingRulesSettings.test.tsx": {
+    "ts-wait-for": 4
+  },
+  "src/components/settings/MarketplaceSessionNotice.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/settings/ProvidersSettings.confirm.test.tsx": {
+    "ts-wait-for": 1
+  },
+  "src/components/settings/SettingsRecovery.test.tsx": {
+    "ts-real-timer": 1
+  },
+  "src/components/sidebar/AssistantThreadPanel.test.tsx": {
+    "ts-wait-for": 2
+  },
+  "src/components/sidebar/ListingRow.rename.test.tsx": {
+    "ts-real-timer": 2
+  },
+  "src/importAll.test.ts": {
+    "ts-wait-for": 4
+  },
+  "src/lib/concurrency.test.ts": {
+    "ts-real-timer": 1
+  },
+  "src/lib/marketplaceWaitlist.test.ts": {
+    "ts-real-timer": 1
+  }
+}
