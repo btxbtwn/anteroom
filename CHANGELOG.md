@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1703 — 2026-12-26
+
+- Speed up scheduled and dry-run automations by processing non-regenerate items in 25-item batches with preloaded item data and a single database commit per batch.
+
 ## 0.1.1702 — 2026-12-26
 
 - Speed up multi-photo uploads and photo reordering by batching photo inserts and order updates into constant database round-trips.
