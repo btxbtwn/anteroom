@@ -635,6 +635,10 @@ def _settle_item(
         )
         if not local.get("ok"):
             error = local.get("error")
+        elif local.get("retried") and preloaded is not None and conv_id in preloaded.convs:
+            # Refresh the preloaded Conversation so approval_snapshot hashes the
+            # seller's concurrent title/notes/status updates alongside our save.
+            db.refresh(preloaded.convs[conv_id])
     if error is None and not local.get("revision_id"):
         local["revision_id"] = _current_rev_id()
 

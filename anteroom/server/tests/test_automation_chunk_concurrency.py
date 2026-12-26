@@ -1,0 +1,253 @@
+"""Regression tests for concurrent seller edits during chunked automation runs."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy.orm import sessionmaker
+
+from anteroom.models.automation import AutomationApproval, AutomationRun
+from anteroom.models.conversation import Conversation
+from anteroom.models.marketplace_listing import MarketplaceListing
+from anteroom.repositories.queries import RevisionConflict
+from anteroom.services import automation_scheduler as sched
+from anteroom.services import automations, listing_persistence
+
+NOW = datetime(2026, 10, 26, 16, 0, tzinfo=UTC)
+
+
+def _seed_items_and_run(session_factory, count: int) -> tuple[str, str, list[str]]:
+    db = session_factory()
+    try:
+        conv_ids: list[str] = []
+        for i in range(count):
+            conv = Conversation(title=f"Chunk Item {i:02d}", status="active")
+            db.add(conv)
+            db.commit()
+            db.refresh(conv)
+            listing_persistence.save_revision(
+                db,
+                conv.id,
+                {
+                    "title": f"Chunk Item {i:02d}",
+                    "description": f"Original description {i:02d}",
+                    "price": 50.0,
+                    "department": "Men",
+                    "category_path": "Shirts",
+                    "brand": "Nike",
+                },
+                "test",
+            )
+            db.add(
+                MarketplaceListing(
+                    conversation_id=conv.id,
+                    marketplace="ebay",
+                    state="published",
+                    listing_id=f"100000000{i}",
+                    listing_url=f"https://www.ebay.com/itm/100000000{i}",
+                    created_at=(NOW - timedelta(days=75)).replace(tzinfo=None),
+                )
+            )
+            db.commit()
+            conv_ids.append(conv.id)
+
+        created = automations.create_automation(
+            db,
+            {
+                "name": "Chunk concurrency 60d price drop",
+                "timezone": "UTC",
+                "schedule": {"kind": "daily", "time": "09:00"},
+                "filters": {"min_age_days": 60},
+                "actions": [{"type": "price", "mode": "percent", "value": 10, "floor": 15, "repeat": "step"}],
+                "marketplaces": ["ebay"],
+                "activate": True,
+            },
+            now=NOW,
+        )
+        run = AutomationRun(
+            automation_id=created["id"],
+            scheduled_for=NOW.replace(tzinfo=None),
+            origin="manual",
+            status="running",
+            dry_run=False,
+            attempt_count=1,
+            started_at=NOW.replace(tzinfo=None),
+        )
+        db.add(run)
+        db.commit()
+        return run.id, created["id"], conv_ids
+    finally:
+        db.close()
+
+
+def test_chunked_apply_local_retries_on_concurrent_seller_edit_and_preserves_changes(migrated_engine, monkeypatch):
+    """A seller edit committed after _preload_chunk must never be clobbered by stale preloaded data."""
+    factory = sessionmaker(bind=migrated_engine)
+    monkeypatch.setattr("anteroom.database.SessionLocal", factory)
+
+    # 4 items: item 0 runs via _start_item; items 1..3 run in one _settle_chunk transaction.
+    run_id, auto_id, conv_ids = _seed_items_and_run(factory, 4)
+    chunk_ids = sorted(conv_ids[1:])
+    target_id = chunk_ids[-1]
+    earlier_chunk_ids = chunk_ids[:-1]
+
+    orig_preload = sched._preload_chunk
+    seller_rev_id: str | None = None
+
+    def preload_then_concurrent_edit(db, run, automation, chunk, actions):
+        nonlocal seller_rev_id
+        preloaded, may_enqueue = orig_preload(db, run, automation, chunk, actions)
+        # Simulate a seller saving an edit in a separate session after _preload_chunk
+        # cached rev1, before the chunk settles earlier items and reaches target_id.
+        seller_db = factory()
+        try:
+            _prev_rev, prev_doc = automations._current(seller_db, target_id)
+            assert prev_doc is not None
+            edited = dict(prev_doc)
+            edited["title"] = "Seller Concurrent Title"
+            edited["description"] = "Seller Concurrent Description"
+            saved = listing_persistence.save_revision(seller_db, target_id, edited, "user_form")
+            seller_rev_id = saved.id
+        finally:
+            seller_db.close()
+        return preloaded, may_enqueue
+
+    monkeypatch.setattr(sched, "_preload_chunk", preload_then_concurrent_edit)
+    asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    assert seller_rev_id is not None
+
+    verify_db = factory()
+    try:
+        run = verify_db.get(AutomationRun, run_id)
+        assert run is not None
+        assert run.status == "completed"
+        outcomes = (run.summary or {}).get("items") or []
+        assert len(outcomes) == 4
+        assert all(entry["ok"] and entry["next_price"] == 45.0 for entry in outcomes)
+
+        # Earlier items in the chunk must remain committed (savepoint rollback did not abort the chunk).
+        for cid in earlier_chunk_ids:
+            rev, doc = automations._current(verify_db, cid)
+            assert rev is not None and doc is not None
+            assert doc["price"] == 45.0
+
+        # Target item must keep the seller's concurrent title/description AND apply the price drop on top.
+        final_rev, final_doc = automations._current(verify_db, target_id)
+        assert final_rev is not None and final_doc is not None
+        assert final_rev.parent_revision_id == seller_rev_id
+        assert final_doc["title"] == "Seller Concurrent Title"
+        assert final_doc["description"] == "Seller Concurrent Description"
+        assert final_doc["price"] == 45.0
+
+        # Approval snapshot for target_id must match fresh DB state (Conversation refreshed after retry).
+        approval = (
+            verify_db.query(AutomationApproval)
+            .filter(
+                AutomationApproval.automation_id == auto_id,
+                AutomationApproval.conversation_id == target_id,
+            )
+            .one()
+        )
+        fresh_basis, fresh_targets = automations.approval_snapshot(verify_db, target_id, ["ebay"])
+        assert approval.review_basis == fresh_basis
+        assert approval.targets == fresh_targets
+    finally:
+        verify_db.close()
+
+
+def test_chunked_apply_local_exhausted_conflicts_fail_single_item_without_rolling_back_chunk(migrated_engine, monkeypatch):
+    """Persistent RevisionConflict on one item fails only that item and keeps earlier chunk writes intact."""
+    factory = sessionmaker(bind=migrated_engine)
+    monkeypatch.setattr("anteroom.database.SessionLocal", factory)
+
+    run_id, auto_id, conv_ids = _seed_items_and_run(factory, 4)
+    chunk_ids = sorted(conv_ids[1:])
+    target_id = chunk_ids[-1]
+    earlier_chunk_ids = chunk_ids[:-1]
+
+    orig_save = listing_persistence.save_revision
+    conflict_attempts = 0
+
+    def flaky_save(db, conv_id, *args, **kwargs):
+        nonlocal conflict_attempts
+        if conv_id == target_id:
+            conflict_attempts += 1
+            assert kwargs.get("expected_revision_id") is not None
+            raise RevisionConflict("simulated persistent conflict")
+        return orig_save(db, conv_id, *args, **kwargs)
+
+    monkeypatch.setattr(listing_persistence, "save_revision", flaky_save)
+    asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    assert conflict_attempts == automations._LOCAL_REVISION_RETRIES
+
+    verify_db = factory()
+    try:
+        run = verify_db.get(AutomationRun, run_id)
+        assert run is not None
+        assert run.status == "completed"
+        by_id = {entry["conversation_id"]: entry for entry in (run.summary or {}).get("items") or []}
+        assert by_id[target_id]["ok"] is False
+        assert "changed" in (by_id[target_id]["error"] or "").lower()
+
+        # Earlier items in the same chunk must still be persisted.
+        for cid in earlier_chunk_ids:
+            assert by_id[cid]["ok"] is True
+            _rev, doc = automations._current(verify_db, cid)
+            assert doc is not None and doc["price"] == 45.0
+
+        # Target item's price was not mutated.
+        _rev, target_doc = automations._current(verify_db, target_id)
+        assert target_doc is not None and target_doc["price"] == 50.0
+    finally:
+        verify_db.close()
+
+
+def test_chunked_apply_local_skips_item_marked_sold_concurrently(migrated_engine, monkeypatch):
+    """If an item is edited and marked sold after _preload_chunk, retry stops without mutating it."""
+    factory = sessionmaker(bind=migrated_engine)
+    monkeypatch.setattr("anteroom.database.SessionLocal", factory)
+
+    run_id, auto_id, conv_ids = _seed_items_and_run(factory, 3)
+    chunk_ids = sorted(conv_ids[1:])
+    target_id = chunk_ids[-1]
+    earlier_id = chunk_ids[0]
+
+    orig_preload = sched._preload_chunk
+
+    def preload_then_mark_sold(db, run, automation, chunk, actions):
+        preloaded, may_enqueue = orig_preload(db, run, automation, chunk, actions)
+        seller_db = factory()
+        try:
+            _prev_rev, prev_doc = automations._current(seller_db, target_id)
+            assert prev_doc is not None
+            edited = dict(prev_doc)
+            edited["title"] = "Sold Item Title"
+            listing_persistence.save_revision(seller_db, target_id, edited, "user_form")
+            conv = seller_db.get(Conversation, target_id)
+            assert conv is not None
+            conv.status = "sold"
+            seller_db.commit()
+        finally:
+            seller_db.close()
+        return preloaded, may_enqueue
+
+    monkeypatch.setattr(sched, "_preload_chunk", preload_then_mark_sold)
+    asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    verify_db = factory()
+    try:
+        run = verify_db.get(AutomationRun, run_id)
+        assert run is not None
+        by_id = {entry["conversation_id"]: entry for entry in (run.summary or {}).get("items") or []}
+        assert by_id[earlier_id]["ok"] is True
+        assert by_id[target_id]["ok"] is False
+        assert "sold" in (by_id[target_id]["error"] or "").lower()
+
+        _rev, target_doc = automations._current(verify_db, target_id)
+        assert target_doc is not None
+        assert target_doc["title"] == "Sold Item Title"
+        assert target_doc["price"] == 50.0
+    finally:
+        verify_db.close()
