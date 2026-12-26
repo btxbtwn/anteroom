@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1705 — 2026-12-26
+
+- Cache parsed listing-rule markdown files and comp-research prompt templates in memory and split long Anthropic system prompts at the static-rules boundary so cross-item prompt caching hits without changing any prompt text.
+
+## 0.1.1704 — 2026-12-26
+
+- Reduce hosted server memory use by evicting idle cached seller reads and shutting down stopped background worker thread pools.
+
 ## 0.1.1703 — 2026-12-26
 
 - Speed up scheduled and dry-run automations by processing non-regenerate items in 25-item batches with preloaded item data and a single database commit per batch.

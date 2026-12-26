@@ -1,1 +1,0 @@
-- Cache parsed listing-rule markdown files and comp-research prompt templates in memory and split long Anthropic system prompts at the static-rules boundary so cross-item prompt caching hits without changing any prompt text.
