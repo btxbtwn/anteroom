@@ -54,12 +54,21 @@ class PackageMacosScriptTest(unittest.TestCase):
         certs_idx = names.index("Import signing certificates")
         notary_idx = names.index("Write the notarization key")
         package_idx = names.index("Package app")
-        connector_idx = names.index("Package standalone subscription connector")
         self.assertLess(install_idx, certs_idx)
         self.assertLess(install_idx, notary_idx)
         self.assertLess(notary_idx, package_idx)
         self.assertIn("--prebuilt", package_steps[package_idx]["run"])
-        self.assertIn("--prebuilt", package_steps[connector_idx]["run"])
+
+        connector_steps = workflow["jobs"]["package-connector"]["steps"]
+        connector_names = [step.get("name", "") for step in connector_steps]
+        connector_install_idx = connector_names.index("Install locked Python dependencies")
+        connector_certs_idx = connector_names.index("Import signing certificate")
+        connector_notary_idx = connector_names.index("Write the notarization key")
+        connector_idx = connector_names.index("Package standalone subscription connector")
+        self.assertLess(connector_install_idx, connector_certs_idx)
+        self.assertLess(connector_install_idx, connector_notary_idx)
+        self.assertLess(connector_notary_idx, connector_idx)
+        self.assertIn("--prebuilt", connector_steps[connector_idx]["run"])
 
         for job_name, job in workflow["jobs"].items():
             for step in job.get("steps", []):
