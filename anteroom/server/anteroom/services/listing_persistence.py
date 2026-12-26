@@ -541,27 +541,25 @@ def add_photos(db: Session, conv_id: str, stored: list[dict]) -> list[Photo]:
     from anteroom.services.draft_scheduling import unschedule_on_edit
 
     _actor_uid, _actor_type, actor_label, surface = item_events.resolve_actor()
-    repo = ConversationRepo(db)
-    photos = []
-    for meta in stored:
-        photo = repo.insert_photo(
-            conv_id, meta["original_filename"], meta["stored_filename"], meta["mime_type"], meta["size_bytes"],
-            checksum=meta["checksum"], width=meta["width"], height=meta["height"],
-            uploaded_by=actor_label, upload_surface=surface, taken_at=meta.get("taken_at"),
-        )
-        photos.append(photo)
-        # The next photo's position is one past this one's.
+    photos = ConversationRepo(db).insert_photos(
+        conv_id,
+        stored,
+        uploaded_by=actor_label,
+        upload_surface=surface,
+    )
+    if photos:
         db.flush()
-        item_events.record_event(
-            db,
-            conv_id,
-            "photo_added",
-            payload={
-                "photo_id": photo.id,
-                "original_filename": meta["original_filename"],
-                "taken_at": meta.get("taken_at"),
-            },
-        )
+        for photo, meta in zip(photos, stored, strict=True):
+            item_events.record_event(
+                db,
+                conv_id,
+                "photo_added",
+                payload={
+                    "photo_id": photo.id,
+                    "original_filename": meta["original_filename"],
+                    "taken_at": meta.get("taken_at"),
+                },
+            )
     unschedule_on_edit(db, conv_id, reason="Photos changed after scheduling; review and reschedule before publishing.")
     _recheck_error_flag(db, conv_id)
     db.commit()
