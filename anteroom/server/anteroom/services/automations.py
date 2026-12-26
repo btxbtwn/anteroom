@@ -44,7 +44,7 @@ from anteroom.models.conversation import Conversation, new_id, utcnow
 from anteroom.models.job import Job
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
-from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo
+from anteroom.repositories.queries import ConversationRepo, JobRepo, ListingRepo, RevisionConflict
 from anteroom.services.automation_age import (
     ListedIndex,
     listed_markets,
@@ -487,97 +487,300 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     return items
 
 
-def apply_local(db: Session, conv_id: str, actions: list[dict], *, dry_run: bool) -> dict:
+_LOCAL_REVISION_RETRIES = 3
+
+
+def _ensure_sqlite_outer_transaction(db: Session) -> None:
+    """Start an explicit SQLite transaction before opening a savepoint.
+
+    ``database.make_engine`` leaves pysqlite's legacy transaction handling
+    enabled, so read-only queries before ``apply_local`` do not emit ``BEGIN``.
+    Without an outer transaction, SQLite treats ``SAVEPOINT`` as an implicit
+    outer transaction and commits immediately on ``RELEASE SAVEPOINT``,
+    defeating a later outer rollback (e.g. a failed batched chunk).
+    """
+    conn = db.connection()
+    if conn.dialect.name != "sqlite":
+        return
+    if not getattr(conn.connection, "in_transaction", True):
+        conn.exec_driver_sql("BEGIN")
+
+
+def apply_local(
+    db: Session,
+    conv_id: str,
+    actions: list[dict],
+    *,
+    dry_run: bool,
+    commit: bool = True,
+    current_revision: ListingRevision | None = None,
+    has_preloaded_revision: bool = False,
+    original_price: float | None = None,
+    has_baseline: bool = False,
+) -> dict:
     """Regenerate is not local. Price and field edits are saved as a new revision and do not publish."""
-    revision, listing = _current(db, conv_id)
-    if listing is None:
-        return {"ok": False, "error": "It has no listing yet.", "revision_id": None}
-    updated = copy.deepcopy(listing)
-    notes = []
-    for action in actions:
-        if action["type"] == "update_fields":
-            for key, value in (action.get("fields") or {}).items():
-                if key in FIELD_NAMES and value is not None:
-                    updated[key] = value
-                    notes.append(f"set {key}")
-        elif action["type"] == "price":
-            current = _number(updated.get("price"))
-            if current is None:
-                return {"ok": False, "error": "It has no price.", "revision_id": revision.id if revision else None}
-            original = _original_price(db, conv_id, current, persist=not dry_run)
+    revision: ListingRevision | None = None
+
+    for attempt in range(_LOCAL_REVISION_RETRIES):
+        retried = attempt > 0
+        if has_preloaded_revision and not retried:
+            revision = current_revision
+            listing = revision.listing_json if revision is not None and isinstance(revision.listing_json, dict) else None
+        elif retried:
+            conv_status = db.query(Conversation.status).filter(Conversation.id == conv_id).scalar()
+            if (conv_status or "") == "sold":
+                revision, _ = _reload_current(db, conv_id)
+                return {
+                    "ok": False,
+                    "error": "Sold items are never changed.",
+                    "revision_id": revision.id if revision else None,
+                    "retried": True,
+                }
+            revision, listing = _reload_current(db, conv_id)
+        else:
+            revision, listing = _current(db, conv_id)
+
+        if listing is None or revision is None:
+            return {"ok": False, "error": "It has no listing yet.", "revision_id": None}
+
+        updated = copy.deepcopy(listing)
+        notes: list[str] = []
+        price_error: str | None = None
+        missing_price = False
+
+        if dry_run:
+            for action in actions:
+                if action["type"] == "update_fields":
+                    for key, value in (action.get("fields") or {}).items():
+                        if key in FIELD_NAMES and value is not None:
+                            updated[key] = value
+                            notes.append(f"set {key}")
+                elif action["type"] == "price":
+                    current = _number(updated.get("price"))
+                    if current is None:
+                        missing_price = True
+                        break
+                    original = _original_price(
+                        db,
+                        conv_id,
+                        current,
+                        persist=False,
+                        commit=False,
+                        preloaded=original_price if not retried else None,
+                        has_baseline=has_baseline and not retried,
+                    )
+                    try:
+                        _basis, target = drop_price(
+                            original, current, mode=action["mode"], value=action["value"],
+                            floor=action.get("floor"), floor_percent=action.get("floor_percent"),
+                            repeat=action.get("repeat") or "once",
+                        )
+                    except PriceError as exc:
+                        price_error = str(exc)
+                        break
+                    updated["price"] = target
+                    notes.append(f"price {current:g} -> {target:g} from original {original:g}")
+            if missing_price:
+                return {"ok": False, "error": "It has no price.", "revision_id": revision.id, "retried": retried}
+            if price_error is not None:
+                return {"ok": False, "error": price_error, "revision_id": revision.id, "retried": retried}
+            if updated == listing:
+                return {
+                    "ok": True,
+                    "revision_id": revision.id,
+                    "changed": False,
+                    "notes": notes,
+                    "price": updated.get("price"),
+                    "retried": retried,
+                }
+            # Normalization may make the raw change a no-op. Run the real save in a
+            # savepoint and discard it, so a dry run reports what a real run would do.
+            nested = db.begin_nested()
             try:
-                _basis, target = drop_price(
-                    original, current, mode=action["mode"], value=action["value"],
-                    floor=action.get("floor"), floor_percent=action.get("floor_percent"),
-                    repeat=action.get("repeat") or "once",
+                saved_dry = listing_persistence.save_revision(
+                    db,
+                    conv_id,
+                    updated,
+                    "automation",
+                    revision.id,
+                    expected_revision_id=revision.id,
+                    commit=False,
                 )
-            except PriceError as exc:
-                return {"ok": False, "error": str(exc), "revision_id": revision.id if revision else None}
-            updated["price"] = target
-            notes.append(f"price {current:g} -> {target:g} from original {original:g}")
-    changed = updated != listing
-    if not changed:
-        return {"ok": True, "revision_id": revision.id if revision else None, "changed": changed, "notes": notes, "price": updated.get("price")}
-    if dry_run:
-        # Normalization may make the raw change a no-op. Run the real save in a
-        # savepoint and discard it, so a dry run reports what a real run would do.
-        nested = db.begin_nested()
+                actually_changed = saved_dry.id != revision.id
+            except RevisionConflict:
+                nested.rollback()
+                continue
+            else:
+                nested.rollback()
+            return {
+                "ok": True,
+                "revision_id": revision.id,
+                "changed": actually_changed,
+                "notes": notes,
+                "price": updated.get("price"),
+                "retried": retried,
+            }
+
+        # Run baseline persistence + optimistic save inside a savepoint so a
+        # RevisionConflict rolls back only this item's attempt, never earlier
+        # items in a batched chunk transaction.
+        saved: ListingRevision | None = None
         try:
-            saved = listing_persistence.save_revision(
-                db, conv_id, updated, "automation", revision.id if revision else None, commit=False,
-            )
-            actually_changed = saved.id != (revision.id if revision else None)
-        finally:
-            nested.rollback()
-        return {"ok": True, "revision_id": revision.id if revision else None, "changed": actually_changed,
-                "notes": notes, "price": updated.get("price")}
-    saved = listing_persistence.save_revision(db, conv_id, updated, "automation", revision.id if revision else None)
-    return {"ok": True, "revision_id": saved.id, "changed": saved.id != (revision.id if revision else None),
-            "notes": notes, "price": updated.get("price")}
+            _ensure_sqlite_outer_transaction(db)
+            with db.begin_nested():
+                for action in actions:
+                    if action["type"] == "update_fields":
+                        for key, value in (action.get("fields") or {}).items():
+                            if key in FIELD_NAMES and value is not None:
+                                updated[key] = value
+                                notes.append(f"set {key}")
+                    elif action["type"] == "price":
+                        current = _number(updated.get("price"))
+                        if current is None:
+                            missing_price = True
+                            break
+                        original = _original_price(
+                            db,
+                            conv_id,
+                            current,
+                            persist=True,
+                            commit=False,
+                            preloaded=original_price if not retried else None,
+                            has_baseline=has_baseline and not retried,
+                        )
+                        try:
+                            _basis, target = drop_price(
+                                original, current, mode=action["mode"], value=action["value"],
+                                floor=action.get("floor"), floor_percent=action.get("floor_percent"),
+                                repeat=action.get("repeat") or "once",
+                            )
+                        except PriceError as exc:
+                            price_error = str(exc)
+                            break
+                        updated["price"] = target
+                        notes.append(f"price {current:g} -> {target:g} from original {original:g}")
+                if missing_price:
+                    return {"ok": False, "error": "It has no price.", "revision_id": revision.id, "retried": retried}
+                if price_error is not None:
+                    return {"ok": False, "error": price_error, "revision_id": revision.id, "retried": retried}
+                if updated == listing:
+                    result = {
+                        "ok": True,
+                        "revision_id": revision.id,
+                        "changed": False,
+                        "notes": notes,
+                        "price": updated.get("price"),
+                        "retried": retried,
+                    }
+                else:
+                    saved = listing_persistence.save_revision(
+                        db,
+                        conv_id,
+                        updated,
+                        "automation",
+                        revision.id,
+                        expected_revision_id=revision.id,
+                        commit=False,
+                    )
+                    result = {
+                        "ok": True,
+                        "revision_id": saved.id,
+                        "changed": saved.id != revision.id,
+                        "notes": notes,
+                        "price": updated.get("price"),
+                        "retried": retried,
+                    }
+        except RevisionConflict:
+            continue
+
+        if commit:
+            db.commit()
+            if saved is not None:
+                db.refresh(saved)
+        return result
+
+    return {
+        "ok": False,
+        "error": "This listing changed while the automation was saving it.",
+        "revision_id": revision.id if revision else None,
+        "retried": True,
+    }
 
 
-def log_item_job(db: Session, conv_id: str, revision_id: str | None, payload: dict, *, ok: bool, error: str | None) -> str:
+def log_item_job(
+    db: Session,
+    conv_id: str,
+    revision_id: str | None,
+    payload: dict,
+    *,
+    ok: bool,
+    error: str | None,
+    commit: bool = True,
+) -> str:
     """One terminal job per item. It is not queued, so it never takes the Bridge slot."""
     if payload.get("dry_run"):
         status = "dry_run"
     else:
         status = "completed" if ok else "failed"
-    job = JobRepo(db).create(
+    repo = JobRepo(db)
+    job = repo.create(
         conv_id,
         revision_id or "automation",
         payload,
         status=status,
         current_step="automation",
+        last_error=error[:500] if error and not ok else None,
+        commit=False,
     )
-    if error and not ok:
-        job.last_error = error[:500]
-        db.commit()
-    JobRepo(db).add_event(job.id, "automation_item", "automation", {
-        "automation_id": payload.get("automation_id"),
-        "run_id": payload.get("run_id"),
-        "ok": ok,
-        "error": error,
-        "dry_run": payload.get("dry_run"),
-        "actions": payload.get("actions"),
-        "price": payload.get("price"),
-        "next_price": payload.get("next_price"),
-        "original_price": payload.get("original_price"),
-    })
+    repo.add_event(
+        job.id,
+        "automation_item",
+        "automation",
+        {
+            "automation_id": payload.get("automation_id"),
+            "run_id": payload.get("run_id"),
+            "ok": ok,
+            "error": error,
+            "dry_run": payload.get("dry_run"),
+            "actions": payload.get("actions"),
+            "price": payload.get("price"),
+            "next_price": payload.get("next_price"),
+            "original_price": payload.get("original_price"),
+        },
+        commit=commit,
+        sequence=0,
+    )
     return job.id
 
 
-def record_application(db: Session, automation_id: str, conv_id: str, listed_at: datetime | None, when: datetime) -> None:
-    row = (
-        db.query(AutomationApplication)
-        .filter(AutomationApplication.automation_id == automation_id, AutomationApplication.conversation_id == conv_id)
-        .one_or_none()
-    )
+def record_application(
+    db: Session,
+    automation_id: str,
+    conv_id: str,
+    listed_at: datetime | None,
+    when: datetime,
+    *,
+    commit: bool = True,
+    existing: AutomationApplication | None = None,
+    has_preloaded: bool = False,
+) -> None:
+    if has_preloaded:
+        row = existing
+    else:
+        row = (
+            db.query(AutomationApplication)
+            .filter(AutomationApplication.automation_id == automation_id, AutomationApplication.conversation_id == conv_id)
+            .one_or_none()
+        )
     if row is None:
         row = AutomationApplication(automation_id=automation_id, conversation_id=conv_id)
         db.add(row)
     row.listed_at = _naive(listed_at) if listed_at else None
     row.applied_at = _naive(when)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def actions_for_run(row: Automation) -> list[dict]:
@@ -746,11 +949,46 @@ def _current_revision(db: Session, conv_id: str) -> str | None:
     return row.current_revision_id if row else None
 
 
-def enqueue_approval(db: Session, automation: Automation, run_id: str | None, item: dict, revision_id: str | None,
-                     marketplaces: list[str], action: str = "publish") -> AutomationApproval:
-    token, targets = approval_snapshot(db, item["conversation_id"], marketplaces)
-    pending = db.query(AutomationApproval).filter(AutomationApproval.automation_id == automation.id,
-        AutomationApproval.conversation_id == item["conversation_id"], AutomationApproval.status == "pending").all()
+def enqueue_approval(
+    db: Session,
+    automation: Automation,
+    run_id: str | None,
+    item: dict,
+    revision_id: str | None,
+    marketplaces: list[str],
+    action: str = "publish",
+    *,
+    commit: bool = True,
+    conv: Conversation | None = None,
+    known: dict | None = None,
+    current_revision_id: str | None = None,
+    has_preloaded_revision: bool = False,
+    images: list[tuple] | None = None,
+    videos: list[tuple] | None = None,
+    pending_approvals: list[AutomationApproval] | None = None,
+) -> AutomationApproval:
+    token, targets = approval_snapshot(
+        db,
+        item["conversation_id"],
+        marketplaces,
+        conv=conv,
+        known=known,
+        current_revision_id=current_revision_id,
+        has_preloaded_revision=has_preloaded_revision,
+        images=images,
+        videos=videos,
+    )
+    pending = (
+        pending_approvals
+        if pending_approvals is not None
+        else db.query(AutomationApproval)
+        .filter(
+            AutomationApproval.automation_id == automation.id,
+            AutomationApproval.conversation_id == item["conversation_id"],
+            AutomationApproval.status == "pending",
+        )
+        .all()
+    )
     for previous in pending:
         if (previous.revision_id == revision_id and previous.action == action and previous.marketplaces == marketplaces
                 and previous.review_basis == token):
@@ -761,8 +999,11 @@ def enqueue_approval(db: Session, automation: Automation, run_id: str | None, it
         title=item.get("title"), revision_id=revision_id, marketplaces=list(marketplaces), action=action, targets=targets,
         review_basis=token, status="pending", created_at=_naive(utcnow()))
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(row)
+    else:
+        db.flush()
     return row
 
 
@@ -1646,36 +1887,92 @@ def _current(db: Session, conv_id: str) -> tuple[ListingRevision | None, dict | 
     return revision, revision.listing_json
 
 
-@overload
-def _original_price(db: Session, conv_id: str, current: float, *, persist: bool) -> float: ...
-
-
-@overload
-def _original_price(db: Session, conv_id: str, current: None, *, persist: bool) -> float | None: ...
-
-
-def _original_price(db: Session, conv_id: str, current: float | None, *, persist: bool) -> float | None:
-    row = db.get(ItemPriceBaseline, conv_id)
-    if row is not None:
-        return float(row.original_price)
-    first = (
-        db.query(ListingRevision.inventory_fields)
-        .filter(ListingRevision.conversation_id == conv_id)
-        .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
-        .all()
+def _reload_current(db: Session, conv_id: str) -> tuple[ListingRevision | None, dict | None]:
+    """Read the latest current revision from DB, bypassing stale identity-map rows."""
+    listing = (
+        db.query(Listing)
+        .filter(Listing.conversation_id == conv_id)
+        .populate_existing()
+        .first()
     )
-    original = None
-    for (fields,) in first:
-        if isinstance(fields, dict) and _number(fields.get("price")):
-            original = _number(fields.get("price"))
-            break
-    if original is None:
-        original = current
+    if listing is None or not listing.current_revision_id:
+        return None, None
+    revision = (
+        db.query(ListingRevision)
+        .filter(ListingRevision.id == listing.current_revision_id)
+        .populate_existing()
+        .first()
+    )
+    if revision is None or not isinstance(revision.listing_json, dict):
+        return None, None
+    return revision, revision.listing_json
+
+
+@overload
+def _original_price(
+    db: Session,
+    conv_id: str,
+    current: float,
+    *,
+    persist: bool,
+    commit: bool = True,
+    preloaded: float | None = None,
+    has_baseline: bool = False,
+) -> float: ...
+
+
+@overload
+def _original_price(
+    db: Session,
+    conv_id: str,
+    current: None,
+    *,
+    persist: bool,
+    commit: bool = True,
+    preloaded: float | None = None,
+    has_baseline: bool = False,
+) -> float | None: ...
+
+
+def _original_price(
+    db: Session,
+    conv_id: str,
+    current: float | None,
+    *,
+    persist: bool,
+    commit: bool = True,
+    preloaded: float | None = None,
+    has_baseline: bool = False,
+) -> float | None:
+    if has_baseline and preloaded is not None:
+        return float(preloaded)
+    if preloaded is not None:
+        original: float | None = float(preloaded)
+    else:
+        row = db.get(ItemPriceBaseline, conv_id)
+        if row is not None:
+            return float(row.original_price)
+        first = (
+            db.query(ListingRevision.inventory_fields)
+            .filter(ListingRevision.conversation_id == conv_id)
+            .order_by(ListingRevision.created_at.asc(), ListingRevision.id.asc())
+            .all()
+        )
+        original = None
+        for (fields,) in first:
+            if isinstance(fields, dict) and _number(fields.get("price")):
+                original = _number(fields.get("price"))
+                break
+        if original is None:
+            original = current
     if original is None:
         return None
     if persist:
         db.add(ItemPriceBaseline(conversation_id=conv_id, original_price=original, created_at=_naive(utcnow())))
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     return original
 
 

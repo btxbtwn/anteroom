@@ -488,3 +488,72 @@ def test_sweeping_an_interrupted_background_task_announces_listings(feed_engine)
     with Session(feed_engine) as db:
         assert db.get(BackgroundTask, "task-1").status == "failed"
         assert db.get(Conversation, "coat").status == "draft"
+
+
+def test_savepoint_commit_defers_seller_changes_until_outer_commit(feed_engine):
+    """Releasing a savepoint must not upsert/lock seller_changes until the outer transaction commits."""
+    from sqlalchemy import event
+
+    upserts: list[str] = []
+
+    def record_upsert(_conn, _cursor, statement, *_args):
+        if "INSERT INTO seller_changes" in statement:
+            upserts.append(statement)
+
+    event.listen(feed_engine, "before_cursor_execute", record_upsert)
+    try:
+        with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+            with db.begin_nested():
+                db.add(Conversation(id="sp-coat-1", title="Coat 1"))
+            assert upserts == [], "Releasing a savepoint must not write seller_changes yet"
+            assert db.scalar(select(SellerChange)) is None
+
+            with db.begin_nested():
+                db.add(UserPreference(key="sp-pref", value={"k": 1}))
+            assert upserts == [], "A second savepoint must still defer seller_changes writes"
+            assert db.scalar(select(SellerChange)) is None
+
+            db.commit()
+    finally:
+        event.remove(feed_engine, "before_cursor_execute", record_upsert)
+
+    assert len(upserts) == 1
+    assert feed(feed_engine) == {(ALICE, "listings"), (ALICE, "settings")}
+
+
+def test_savepoint_and_outer_rollbacks_discard_deferred_seller_changes(feed_engine):
+    """Rolled-back savepoints drop only their own topics; outer rollback clears all deferred topics."""
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        with db.begin_nested():
+            db.add(Conversation(id="sp-keep", title="Keep"))
+        try:
+            with db.begin_nested():
+                db.add(UserPreference(key="sp-drop", value={"k": 1}))
+                db.flush()
+                raise RuntimeError("rollback savepoint")
+        except RuntimeError:
+            pass
+        db.commit()
+    assert feed(feed_engine) == {(ALICE, "listings")}
+
+    # A rolled-back savepoint when the outer transaction wrote nothing publishes nothing.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        try:
+            with db.begin_nested():
+                db.add(UserPreference(key="sp-only-drop", value={"k": 2}))
+                db.flush()
+                raise RuntimeError("rollback savepoint")
+        except RuntimeError:
+            pass
+        db.commit()
+    assert feed(feed_engine) == {(ALICE, "listings")}
+
+    # Rolling back the outer transaction clears deferred topics from committed savepoints
+    # so a subsequent commit on the same session does not publish them.
+    with SellerDatabaseSession(bind=feed_engine, user_id=ALICE) as db:
+        with db.begin_nested():
+            db.add(UserPreference(key="sp-outer-drop", value={"k": 3}))
+        db.rollback()
+        db.get(Conversation, "sp-keep")  # read-only transaction
+        db.commit()
+    assert feed(feed_engine) == {(ALICE, "listings")}
