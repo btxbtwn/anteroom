@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1707 — 2026-12-26
+
+- Sped up AI Studio photo saves and reduced storage usage by reusing the saved studio image directly instead of re-downloading, re-encoding, and uploading a duplicate copy.
+
 ## 0.1.1706 — 2026-12-26
 
 - Speed up scheduled draft publishing checks when multiple due drafts are queued or waiting for Chrome to reconnect.
