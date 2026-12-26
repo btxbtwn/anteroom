@@ -86,6 +86,7 @@ def _rewrite(db: Session, label: Any, replacement: str | None) -> dict[str, Any]
     target = _clean(label, "label").casefold()
     repo = ConversationRepo(db)
     changed: list[str] = []
+    pending_updates: list[tuple[Conversation, str]] = []
     for conv, labels in _labelled(db, lock=True):
         if not any(existing.casefold() == target for existing in labels):
             continue
@@ -94,10 +95,13 @@ def _rewrite(db: Session, label: Any, replacement: str | None) -> dict[str, Any]
             value = replacement if existing.casefold() == target else existing
             if value is not None and value.casefold() not in {kept.casefold() for kept in updated}:
                 updated.append(value)
-        # A bulk relabel is bookkeeping, not activity on each item: keep their place in the sidebar.
-        repo.write_notes(conv.id, merge_notes(conv.notes, {"vendooLabels": ", ".join(updated)}),
-                         bump_updated_at=False, commit=False)
+        new_notes = merge_notes(conv.notes, {"vendooLabels": ", ".join(updated)})
+        if new_notes != conv.notes:
+            pending_updates.append((conv, new_notes))
         changed.append(conv.id)
+    # A bulk relabel is bookkeeping, not activity on each item: keep their place in the sidebar.
+    if pending_updates:
+        repo.write_notes_bulk(pending_updates, bump_updated_at=False)
     expenses_changed = 0
     if replacement is not None:
         exp_query = (
