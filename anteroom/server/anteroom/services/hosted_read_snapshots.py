@@ -271,6 +271,38 @@ def _serialize_snapshot(result: Any, response_model: Any = None) -> bytes:
     return json.dumps(jsonable_encoder(result), separators=(',', ':'), ensure_ascii=False).encode('utf-8')
 
 
+def _note_fast_hit(
+    name: str,
+    *,
+    check_seconds: float,
+    queue_seconds: float,
+    pool_start: str,
+    **extra: Any,
+) -> None:
+    kind = family(name)
+    note(
+        snapshot=kind,
+        checks=1,
+        waits=0,
+        stale_peers=0,
+        builds=0,
+        uncached=0,
+        held=0,
+        check_ms=_ms(check_seconds),
+        queue_ms=_ms(queue_seconds),
+        wait_ms=0,
+        held_ms=0,
+        **{f'build_{phase}_ms': 0 for phase in ('total', 'queue', 'connect', 'db', 'assemble', 'recheck')},
+        build_commits=0,
+        rows_le=0,
+        pool_start=pool_start,
+        pool_end=_pool_use(),
+        **({f'inv_{step}_{metric}': 0
+            for step in INVENTORY_STEPS for metric in ('ms', 'orm_calls')} if name == 'inventory' else {}),
+        **extra,
+    )
+
+
 class SellerReadSnapshots:
     def __init__(self):
         self.completed: OrderedDict[tuple[str, str], tuple[Any, Any, float]] = OrderedDict()
@@ -309,8 +341,9 @@ class SellerReadSnapshots:
             and encoded[3] == completed[2]
             and (refresh_seconds is None or now - encoded[3] < refresh_seconds)
         ):
+            pool_start = _pool_use()
             try:
-                version, _queued, _ran = await _in_thread(_version, context, name)
+                version, queued, ran = await _in_thread(_version, context, name)
             except SQLAlchemyError as exc:
                 note_cause(exc)
                 raise HTTPException(503, 'Cloud data is temporarily unavailable', headers={
@@ -323,9 +356,9 @@ class SellerReadSnapshots:
                 if key in self.serialized:
                     self.serialized.move_to_end(key)
                 if if_none_match and _etag_matches(if_none_match, etag):
-                    note(snapshot=family(name), etag_304=1)
+                    _note_fast_hit(name, check_seconds=ran, queue_seconds=queued, pool_start=pool_start, etag_304=1)
                     return Response(status_code=304, headers=headers)
-                note(snapshot=family(name), json_cache_hit=1)
+                _note_fast_hit(name, check_seconds=ran, queue_seconds=queued, pool_start=pool_start, json_cache_hit=1)
                 return Response(content=encoded[2], media_type='application/json', headers=headers)
 
         result = await self.read(name, load, refresh_seconds=refresh_seconds)
