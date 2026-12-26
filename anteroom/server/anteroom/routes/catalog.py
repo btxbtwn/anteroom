@@ -27,6 +27,7 @@ router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 _TREE_CACHE_LOCK = threading.Lock()
 _TreeVersion = tuple[datetime, str | None, str | None]
 _TREE_CACHE: WeakKeyDictionary[Any, dict[str, tuple[_TreeVersion, bytes, str]]] = WeakKeyDictionary()
+_DROPDOWN_CACHE: WeakKeyDictionary[Any, tuple[_TreeVersion, bytes, str]] = WeakKeyDictionary()
 
 
 def _etag_matches(header: str | None, etag: str) -> bool:
@@ -176,27 +177,101 @@ def search(
     return {"query": query, "kind": kind, "marketplace": marketplace, "results": hits}
 
 
+def _depop_dropdown_state(db: Session) -> tuple[_TreeVersion | None, list[str]]:
+    """The Depop tree version (when complete) and its leaf product-type slugs."""
+    from anteroom.services.category_tree import depop_product_types, product_type_slugs
+
+    seeded = bundled_trees(db, "depop")
+    if seeded is not None:
+        tree = seeded.trees["depop"]
+        version = (
+            (tree.updated_at, tree.source, tree.content_hash)
+            if tree.status == "complete" and tree.updated_at is not None
+            else None
+        )
+        return version, product_type_slugs(node.category_id for node in seeded.nodes if node.is_leaf)
+
+    rows = (
+        db.query(
+            CategoryTreeNode.category_id,
+            CategoryTree.status,
+            CategoryTree.updated_at,
+            CategoryTree.source,
+            CategoryTree.content_hash,
+        )
+        .select_from(CategoryTree)
+        .outerjoin(
+            CategoryTreeNode,
+            (CategoryTreeNode.marketplace == CategoryTree.marketplace) & CategoryTreeNode.is_leaf.is_(True),
+        )
+        .filter(CategoryTree.marketplace == "depop")
+        .all()
+    )
+    if rows:
+        status, updated_at, source, content_hash = rows[0][1:]
+        version = (updated_at, source, content_hash) if status == "complete" and updated_at is not None else None
+        return version, product_type_slugs(row[0] for row in rows if row[0] is not None)
+    return None, depop_product_types(db)
+
+
+def _serialize_dropdown_options(db: Session) -> tuple[bytes, str, _TreeVersion | None]:
+    from anteroom.models.listing_values import marketplace_dropdown_forms
+    from anteroom.services.bottoms_sizes import WOMENS_NUMERIC
+
+    with request_phases.measure('db_read_ms'):
+        version, product_types = _depop_dropdown_state(db)
+        db.rollback()
+    with request_phases.measure('encode_ms'):
+        forms = {marketplace: dict(fields) for marketplace, fields in marketplace_dropdown_forms().items()}
+        # General stores the tag. The Vendoo reference was captured on a men's
+        # category and does not cover numeric apparel sizes.
+        general = forms.setdefault("vendoo", {})
+        general["usSize"] = list(dict.fromkeys([*general.get("usSize", []), *WOMENS_NUMERIC]))
+        if product_types:
+            forms.setdefault("depop", {})["productType"] = product_types
+        body = json.dumps(
+            {"forms": forms},
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        etag = f'"{hashlib.sha256(body).hexdigest()[:16]}"'
+    return body, etag, version
+
+
 @router.get("/dropdown-options")
-def dropdown_options(db: Session = Depends(get_db, scope="function")):
+def dropdown_options(
+    if_none_match: str | None = Header(default=None),
+    db: Session = Depends(get_db, scope="function"),
+):
     """Static Vendoo dropdown lists from the skill reference scrape.
 
     Used by the Forms editor when a category schema has not been cached yet, so
     sellers can pick valid condition / style / shipping values without guessing.
     Depop product types come from the category tree: each leaf id's suffix.
     """
-    from anteroom.models.listing_values import marketplace_dropdown_forms
-    from anteroom.services.bottoms_sizes import WOMENS_NUMERIC
-    from anteroom.services.category_tree import depop_product_types
-
-    forms = {marketplace: dict(fields) for marketplace, fields in marketplace_dropdown_forms().items()}
-    # General stores the tag. The Vendoo reference was captured on a men's
-    # category and does not cover numeric apparel sizes.
-    general = forms.setdefault("vendoo", {})
-    general["usSize"] = list(dict.fromkeys([*general.get("usSize", []), *WOMENS_NUMERIC]))
-    product_types = depop_product_types(db)
-    if product_types:
-        forms.setdefault("depop", {})["productType"] = product_types
-    return {"forms": forms}
+    tree = db.get(CategoryTree, "depop")
+    bind = db.get_bind()
+    engine = getattr(bind, "engine", bind)
+    version = (
+        (tree.updated_at, tree.source, tree.content_hash)
+        if tree is not None and tree.status == "complete" and tree.updated_at is not None
+        else None
+    )
+    cached = None
+    if version is not None:
+        with _TREE_CACHE_LOCK:
+            cached = _DROPDOWN_CACHE.get(engine)
+    if cached is not None and cached[0] == version:
+        _, body, etag = cached
+    else:
+        body, etag, version = _serialize_dropdown_options(db)
+        if version is not None:
+            with _TREE_CACHE_LOCK:
+                _DROPDOWN_CACHE[engine] = (version, body, etag)
+    headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+    if _etag_matches(if_none_match, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type="application/json", headers=headers)
 
 
 @router.get("/fields")

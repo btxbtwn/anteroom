@@ -1,0 +1,1 @@
+- Cache marketplace category trees and dropdown options on the device with `ETag` revalidation so reloading the listing editor skips re-downloading unchanged catalog data.
