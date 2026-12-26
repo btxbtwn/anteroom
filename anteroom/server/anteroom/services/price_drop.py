@@ -253,7 +253,11 @@ def apply_price_to_listing(listing: dict, new_price: float) -> dict:
     from anteroom.services.seller_overrides import price_for
     from anteroom.services.vendoo_marketplace_fields import clear_stale_ebay_best_offer_thresholds
 
-    updated = copy.deepcopy(listing)
+    # _native_forms is read-only here; avoid deep-copying large form blobs on every price change.
+    updated = {
+        key: (value if key == "_native_forms" else copy.deepcopy(value))
+        for key, value in listing.items()
+    }
     target = whole_dollars(new_price)
     updated["price"] = target
     specifics = updated.get("poshmark_specifics")

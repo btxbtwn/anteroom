@@ -962,42 +962,13 @@ def seller_subscription_summary(
             "remaining": None if plan.monthly_credits is None else max(0, plan.monthly_credits - used_credits),
             "one_time": plan.credits_one_time,
             "breakdown": {
-                KIND_AI_LISTING: {
-                    "count": by_kind.get(KIND_AI_LISTING, (0, 0))[0],
-                    "credits": by_kind.get(KIND_AI_LISTING, (0, 0))[1],
-                },
-                KIND_AI_LISTING_REFUND: {
-                    "count": by_kind.get(KIND_AI_LISTING_REFUND, (0, 0))[0],
-                    "credits": by_kind.get(KIND_AI_LISTING_REFUND, (0, 0))[1],
-                },
-                KIND_PHOTO_CUTOUT: {
-                    "count": by_kind.get(KIND_PHOTO_CUTOUT, (0, 0))[0],
-                    "credits": by_kind.get(KIND_PHOTO_CUTOUT, (0, 0))[1],
-                },
-                KIND_PHOTO_STUDIO: {
-                    "count": by_kind.get(KIND_PHOTO_STUDIO, (0, 0))[0],
-                    "credits": by_kind.get(KIND_PHOTO_STUDIO, (0, 0))[1],
-                },
-                KIND_PHOTO_REFUND: {
-                    "count": by_kind.get(KIND_PHOTO_REFUND, (0, 0))[0],
-                    "credits": by_kind.get(KIND_PHOTO_REFUND, (0, 0))[1],
-                },
-                KIND_MEASUREMENT_READ: {
-                    "count": by_kind.get(KIND_MEASUREMENT_READ, (0, 0))[0],
-                    "credits": by_kind.get(KIND_MEASUREMENT_READ, (0, 0))[1],
-                },
-                KIND_MEASUREMENT_REFUND: {
-                    "count": by_kind.get(KIND_MEASUREMENT_REFUND, (0, 0))[0],
-                    "credits": by_kind.get(KIND_MEASUREMENT_REFUND, (0, 0))[1],
-                },
-                KIND_COMPS_REFRESH: {
-                    "count": by_kind.get(KIND_COMPS_REFRESH, (0, 0))[0],
-                    "credits": by_kind.get(KIND_COMPS_REFRESH, (0, 0))[1],
-                },
-                KIND_COMPS_REFUND: {
-                    "count": by_kind.get(KIND_COMPS_REFUND, (0, 0))[0],
-                    "credits": by_kind.get(KIND_COMPS_REFUND, (0, 0))[1],
-                },
+                kind: {"count": by_kind.get(kind, (0, 0))[0], "credits": by_kind.get(kind, (0, 0))[1]}
+                for kind in (
+                    KIND_AI_LISTING, KIND_AI_LISTING_REFUND,
+                    KIND_PHOTO_CUTOUT, KIND_PHOTO_STUDIO, KIND_PHOTO_REFUND,
+                    KIND_MEASUREMENT_READ, KIND_MEASUREMENT_REFUND,
+                    KIND_COMPS_REFRESH, KIND_COMPS_REFUND,
+                )
             },
         },
         "listed_items": {

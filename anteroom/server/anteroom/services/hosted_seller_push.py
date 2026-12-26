@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -15,11 +14,12 @@ from anteroom.models.conversation import Conversation, utcnow
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_promotion import MarketplaceOfferFloor
 from anteroom.models.marketplace_listing import MarketplaceListing
-from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
+from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.models.push_notification import SellerPushDelivery, SellerPushPreference
 from anteroom.services import home_dashboard, marketplace_delist
 from anteroom.services.apns_sender import APNsSender, PushMessage, PushSendResult
 from anteroom.services.hosted_context import for_seller
+from anteroom.services.marketplace_connections import NAMES as MARKET_NAMES
 from anteroom.services.push_preferences import (
     SellerPushPreferences,
     account_can_receive_push,
@@ -31,6 +31,7 @@ from anteroom.services.seller_push_deliveries import (
     settle_delivery,
 )
 from anteroom.services.seller_push_devices import device_tokens, remove_invalid_tokens
+from anteroom.services.seller_sale_alerts import sale_sync_events, sale_sync_status
 from anteroom.services.service_context import use
 
 log = logging.getLogger(__name__)
@@ -38,7 +39,6 @@ POLL_SECONDS = 60
 CHECK_INTERVAL = timedelta(minutes=3)
 SETTLE_INTERVAL = timedelta(minutes=5)
 SALE_WINDOW = timedelta(days=2)
-MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 ATTENTION_COPY = {
     "still_listed": ("Sold item still listed", "Review this listing to prevent a second sale."),
     "expired_session": ("Marketplace needs to reconnect", "Sign in again in Settings → Connections."),
@@ -103,17 +103,6 @@ def _target(
     return tuple(pairs)
 
 
-def _sale_sync_status(events: list[SaleSyncEvent]) -> str | None:
-    success = {"delist": "delisted", "adjust_quantity": "quantity updated", "mercari_relist": "relisted"}
-    outcomes = {"failed": "needs review", "skipped": "skipped", "pending": "pending", "retrying": "retrying"}
-    return " · ".join(
-        f"{MARKET_NAMES.get(event.target_marketplace, 'Marketplace')} "
-        + (success.get(event.action, "updated") if event.status == "succeeded"
-           else outcomes.get(event.status, "pending"))
-        for event in events
-    ) or None
-
-
 def _sale_alerts(
     db: Session, owner: str, now: datetime, sale_started: datetime,
 ) -> list[PushAlert]:
@@ -134,12 +123,7 @@ def _sale_alerts(
     ).order_by(MarketplaceSale.received_at, MarketplaceSale.id).limit(100)))
     if not sales:
         return []
-    events: dict[str, list[SaleSyncEvent]] = defaultdict(list)
-    for event in db.scalars(select(SaleSyncEvent).where(
-        SaleSyncEvent.user_id == owner,
-        SaleSyncEvent.sale_id.in_([sale.id for sale in sales]),
-    ).order_by(SaleSyncEvent.target_marketplace, SaleSyncEvent.action)):
-        events[event.sale_id].append(event)
+    events = sale_sync_events(db, owner, [sale.id for sale in sales])
     sales = [
         sale for sale in sales
         if _clock(sale.received_at) <= now - SETTLE_INTERVAL
@@ -155,7 +139,7 @@ def _sale_alerts(
     for sale in sales:
         item = items.get(sale.conversation_id or "")
         market = MARKET_NAMES[sale.marketplace]
-        status = _sale_sync_status(events[sale.id])
+        status = sale_sync_status(events[sale.id])
         item_title = (item.title if item else None) or "Your item"
         body = f"{item_title} sold on {market}"
         if status:
@@ -171,22 +155,30 @@ def _sale_alerts(
 
 
 def _open_attention_alerts(
-    db: Session, owner: str, kinds: set[str], now: datetime,
+    db: Session,
+    owner: str,
+    kinds: set[str],
+    now: datetime,
+    *,
+    open_deliveries: list[tuple[str, str, str]] | None = None,
 ) -> tuple[list[PushAlert], set[tuple[str, str]]]:
     if not kinds:
         return [], set()
-    rows = home_dashboard.attention_inbox(db, now=now).get("needs_attention") or []
+    rows = home_dashboard.attention_inbox(db, now=now, kinds=kinds).get("needs_attention") or []
     active = {
         (str(row["kind"]), str(row["key"]))
         for row in rows
         if row["kind"] in kinds
     }
-    delivered = list(db.scalars(select(SellerPushDelivery).where(
-        SellerPushDelivery.user_id == owner,
-        SellerPushDelivery.kind.in_(kinds),
-        SellerPushDelivery.cleared_at.is_(None),
-    )))
-    known = {(row.kind, row.dedup_key) for row in delivered}
+    if open_deliveries is not None:
+        known = {(kind, dedup_key) for _delivery_id, kind, dedup_key in open_deliveries if kind in kinds}
+    else:
+        delivered = list(db.scalars(select(SellerPushDelivery).where(
+            SellerPushDelivery.user_id == owner,
+            SellerPushDelivery.kind.in_(kinds),
+            SellerPushDelivery.cleared_at.is_(None),
+        )))
+        known = {(row.kind, row.dedup_key) for row in delivered}
     alerts = []
     for row in rows:
         kind, key = str(row["kind"]), str(row["key"])
@@ -222,7 +214,12 @@ def _cents(raw: object) -> int:
     return int((value * 100).quantize(Decimal("1"))) if value.is_finite() else 0
 
 
-def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[tuple[str, str]]]:
+def _price_floor_alerts(
+    db: Session,
+    owner: str,
+    *,
+    open_deliveries: list[tuple[str, str, str]] | None = None,
+) -> tuple[list[PushAlert], set[tuple[str, str]]]:
     floors = list(db.scalars(select(MarketplaceOfferFloor).where(
         MarketplaceOfferFloor.user_id == owner,
         MarketplaceOfferFloor.conversation_id.isnot(None),
@@ -296,15 +293,18 @@ def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[t
     active = {("price_floor_hit", f"price-floor:{conv_id}") for conv_id in hits}
     if not active:
         return [], set()
-    known = set(db.scalars(select(SellerPushDelivery.dedup_key).where(
-        SellerPushDelivery.user_id == owner,
-        SellerPushDelivery.kind == "price_floor_hit",
-        SellerPushDelivery.cleared_at.is_(None),
-    )))
+    if open_deliveries is not None:
+        known_keys = {dedup_key for _delivery_id, kind, dedup_key in open_deliveries if kind == "price_floor_hit"}
+    else:
+        known_keys = set(db.scalars(select(SellerPushDelivery.dedup_key).where(
+            SellerPushDelivery.user_id == owner,
+            SellerPushDelivery.kind == "price_floor_hit",
+            SellerPushDelivery.cleared_at.is_(None),
+        )))
     alerts = []
     for conv_id in sorted(hits):
         key = f"price-floor:{conv_id}"
-        if key in known:
+        if key in known_keys:
             continue
         title = titles.get(conv_id, "Untitled listing")
         alerts.append(PushAlert(
@@ -318,14 +318,26 @@ def _price_floor_alerts(db: Session, owner: str) -> tuple[list[PushAlert], set[t
 
 
 def _clear_resolved(
-    db: Session, owner: str, active: set[tuple[str, str]], now: datetime,
+    db: Session,
+    owner: str,
+    active: set[tuple[str, str]],
+    now: datetime,
+    *,
+    open_deliveries: list[tuple[str, str, str]] | None = None,
 ) -> None:
-    open_rows = list(db.scalars(select(SellerPushDelivery).where(
-        SellerPushDelivery.user_id == owner,
-        SellerPushDelivery.kind.in_(CLEARABLE_KINDS),
-        SellerPushDelivery.cleared_at.is_(None),
-    )))
-    cleared = [row.id for row in open_rows if (row.kind, row.dedup_key) not in active]
+    if open_deliveries is not None:
+        cleared = [
+            delivery_id
+            for delivery_id, kind, dedup_key in open_deliveries
+            if (kind, dedup_key) not in active
+        ]
+    else:
+        open_rows = list(db.scalars(select(SellerPushDelivery).where(
+            SellerPushDelivery.user_id == owner,
+            SellerPushDelivery.kind.in_(CLEARABLE_KINDS),
+            SellerPushDelivery.cleared_at.is_(None),
+        )))
+        cleared = [row.id for row in open_rows if (row.kind, row.dedup_key) not in active]
     if cleared:
         db.execute(update(SellerPushDelivery).where(
             SellerPushDelivery.user_id == owner,
@@ -345,6 +357,7 @@ def _collect(db: Session, owner: str, now: datetime) -> SellerPushCheck | None:
         return None
     values = SellerPushPreferences.model_validate(row, from_attributes=True)
     revision = row.updated_at
+    sales_started_at = row.sales_started_at
     active_modes = {kind for kind, enabled in values.kinds.items() if enabled}
     db.execute(update(SellerPushPreference).where(SellerPushPreference.user_id == owner).values(
         next_check_at=now + CHECK_INTERVAL if active_modes else None,
@@ -354,16 +367,30 @@ def _collect(db: Session, owner: str, now: datetime) -> SellerPushCheck | None:
     if not active_modes:
         return None
 
+    open_deliveries: list[tuple[str, str, str]] = [
+        (str(delivery_id), str(kind), str(dedup_key))
+        for delivery_id, kind, dedup_key in db.execute(select(
+            SellerPushDelivery.id,
+            SellerPushDelivery.kind,
+            SellerPushDelivery.dedup_key,
+        ).where(
+            SellerPushDelivery.user_id == owner,
+            SellerPushDelivery.kind.in_(CLEARABLE_KINDS),
+            SellerPushDelivery.cleared_at.is_(None),
+        )).all()
+    ]
     attention_alerts, attention_active = _open_attention_alerts(
-        db, owner, active_modes & ATTENTION_KINDS, now,
+        db, owner, active_modes & ATTENTION_KINDS, now, open_deliveries=open_deliveries,
     )
     price_alerts, price_active = (
-        _price_floor_alerts(db, owner) if "price_floor_hit" in active_modes else ([], set())
+        _price_floor_alerts(db, owner, open_deliveries=open_deliveries)
+        if "price_floor_hit" in active_modes
+        else ([], set())
     )
-    sales = _sale_alerts(db, owner, now, row.sales_started_at) if (
-        "item_sold" in active_modes and row.sales_started_at is not None
+    sales = _sale_alerts(db, owner, now, sales_started_at) if (
+        "item_sold" in active_modes and sales_started_at is not None
     ) else []
-    _clear_resolved(db, owner, attention_active | price_active, now)
+    _clear_resolved(db, owner, attention_active | price_active, now, open_deliveries=open_deliveries)
     db.commit()
     return SellerPushCheck(
         values,
@@ -422,7 +449,7 @@ async def check_owner(owner: str, sender: APNsSender, now: datetime) -> None:
         tokens, delivery_id = reserved
         outcome = PushDispatchOutcome(False, "unconfirmed")
         try:
-            outcome = await dispatch_to_devices(sender, tokens, alert.message(), delivery_id)
+            outcome = await dispatch_to_devices(sender, tokens, alert.message())
         finally:
             await asyncio.to_thread(in_session, _settle_dispatch, owner, delivery_id, outcome)
         if not outcome.accepted:

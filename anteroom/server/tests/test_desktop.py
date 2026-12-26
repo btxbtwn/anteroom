@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
@@ -10,6 +11,14 @@ from unittest.mock import MagicMock, call, patch
 from anteroom import desktop
 from anteroom.routes import desktop as desktop_routes
 from anteroom.services import mac_workspace
+
+
+def _menu_module():
+    return SimpleNamespace(
+        Menu=lambda title, items=None: SimpleNamespace(title=title, items=items or []),
+        MenuAction=lambda title, function: SimpleNamespace(title=title, function=function),
+        MenuSeparator=lambda: SimpleNamespace(kind="separator"),
+    )
 
 
 class StudioWindowChromeTest(unittest.TestCase):
@@ -119,12 +128,7 @@ class StudioWindowChromeTest(unittest.TestCase):
         window.load_url.assert_called_once_with(desktop.APP_URL)
 
     def test_studio_app_menu_includes_update_actions(self):
-        menu_mod = SimpleNamespace(
-            Menu=lambda title, items=None: SimpleNamespace(title=title, items=items or []),
-            MenuAction=lambda title, function: SimpleNamespace(title=title, function=function),
-            MenuSeparator=lambda: SimpleNamespace(kind="separator"),
-        )
-        with patch.dict(sys.modules, {"webview": SimpleNamespace(), "webview.menu": menu_mod}):
+        with patch.dict(sys.modules, {"webview": SimpleNamespace(), "webview.menu": _menu_module()}):
             # Force re-import path inside studio_app_menu via ImportError-safe stub
             menus = desktop.studio_app_menu()
         titles = [menu.title for menu in menus]
@@ -414,7 +418,7 @@ class ConnectChromeRouteTest(unittest.IsolatedAsyncioTestCase):
     async def test_connect_chrome_opens_everyday_chrome(self):
         with patch.object(
             desktop_routes,
-            "relaunch_studio_chrome",
+            "launch_studio_chrome",
             return_value={"ok": True, "visible": True},
         ) as launch, patch(
             "anteroom.services.chrome_bridge.extension_reload_token_if_needed",
@@ -424,7 +428,7 @@ class ConnectChromeRouteTest(unittest.IsolatedAsyncioTestCase):
             return_value=True,
         ) as wait:
             result = await desktop_routes.connect_chrome()
-        launch.assert_called_once_with(visible=True)
+        launch.assert_called_once_with()
         wait.assert_awaited_once()
         self.assertTrue(result["ok"])
         self.assertTrue(result["connected"])
@@ -434,7 +438,7 @@ class ConnectChromeRouteTest(unittest.IsolatedAsyncioTestCase):
     async def test_connect_chrome_reloads_stale_worker(self):
         with patch.object(
             desktop_routes,
-            "relaunch_studio_chrome",
+            "launch_studio_chrome",
             return_value={"ok": True, "visible": True},
         ), patch(
             "anteroom.services.chrome_bridge.extension_reload_token_if_needed",
@@ -572,12 +576,17 @@ class AccountWorkspaceTest(unittest.TestCase):
         mac_workspace.WORKSPACE_FILE.write_text("{not json", encoding="utf-8")
         self.assertEqual(desktop.saved_workspace_url(), desktop.APP_URL)
 
-    def test_a_choice_made_while_starting_opens_after_boot(self):
-        window = MagicMock()
+    @contextmanager
+    def _boot_environment(self):
         with patch.object(desktop, "_window", None), patch.object(desktop, "_pending_url", None), \
              patch.object(desktop, "ensure_frontend"), patch.object(desktop, "start_owned_server"), \
              patch.object(desktop, "reap_orphaned_bridges"), patch.object(desktop, "is_frozen", return_value=True), \
              patch.dict(sys.modules, {"anteroom.services.keychain": SimpleNamespace(warm_keychain=lambda: None)}):
+            yield
+
+    def test_a_choice_made_while_starting_opens_after_boot(self):
+        window = MagicMock()
+        with self._boot_environment():
             desktop.open_in_window(desktop.ACCOUNT_URL)
             window.load_url.assert_not_called()
             desktop._boot_window(window)
@@ -588,20 +597,12 @@ class AccountWorkspaceTest(unittest.TestCase):
     def test_boot_reopens_the_saved_workspace(self):
         desktop.remember_workspace(desktop.HOSTED_URL)
         window = MagicMock()
-        with patch.object(desktop, "_window", None), patch.object(desktop, "_pending_url", None), \
-             patch.object(desktop, "ensure_frontend"), patch.object(desktop, "start_owned_server"), \
-             patch.object(desktop, "reap_orphaned_bridges"), patch.object(desktop, "is_frozen", return_value=True), \
-             patch.dict(sys.modules, {"anteroom.services.keychain": SimpleNamespace(warm_keychain=lambda: None)}):
+        with self._boot_environment():
             desktop._boot_window(window)
         window.load_url.assert_called_once_with(desktop.ACCOUNT_URL)
 
     def test_account_menu_switches_the_window(self):
-        menu_mod = SimpleNamespace(
-            Menu=lambda title, items=None: SimpleNamespace(title=title, items=items or []),
-            MenuAction=lambda title, function: SimpleNamespace(title=title, function=function),
-            MenuSeparator=lambda: SimpleNamespace(kind="separator"),
-        )
-        with patch.dict(sys.modules, {"webview": SimpleNamespace(), "webview.menu": menu_mod}):
+        with patch.dict(sys.modules, {"webview": SimpleNamespace(), "webview.menu": _menu_module()}):
             menus = desktop.studio_app_menu()
         account = next(menu for menu in menus if menu.title == "Account")
         actions = {item.title: item.function for item in account.items}

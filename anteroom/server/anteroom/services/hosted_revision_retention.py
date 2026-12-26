@@ -80,11 +80,6 @@ def _step_with_outcome(engine: Engine, owner: str, after: str) -> tuple[str | No
         return identity, deleted, failed
 
 
-def _step(engine: Engine, owner: str, after: str) -> str | None:
-    identity, _deleted, _failed = _step_with_outcome(engine, owner, after)
-    return identity
-
-
 async def sweep_once(
     engine: Engine,
     *,

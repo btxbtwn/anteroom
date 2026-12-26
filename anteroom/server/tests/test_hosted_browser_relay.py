@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.services import browser_bridge, hosted_browser_relay
 from anteroom.services.extension_connection import MARKETPLACE_ACTIONS, MARKETPLACE_REGIONS, current_extension, extension_manager
@@ -739,41 +738,35 @@ def test_browser_bridge_reraises_task_cancellation_without_error_alert(monkeypat
 
 
 def test_idle_relay_registry_evicts_stale_relays_but_keeps_active_ones(monkeypatch):
-    import time as _time
-
-    relay_mod = __import__('anteroom.services.hosted_browser_relay', fromlist=['x'])
     monkeypatch.setattr('anteroom.services.device_routes.remote_fresh', lambda *_args: False)
-    relay_mod._relays.clear()
+    hosted_browser_relay._relays.clear()
     try:
-        fresh = relay_mod.relay_for('fresh-owner')
-        fresh._seen_at = _time.monotonic()
+        fresh = hosted_browser_relay.relay_for('fresh-owner')
+        fresh._seen_at = time.monotonic()
         fresh._capabilities = frozenset({'marketplace.promotions'})
-        stale = relay_mod.relay_for('stale-owner')
-        stale._seen_at = _time.monotonic() - relay_mod.SEEN_FOR_S - 1
+        stale = hosted_browser_relay.relay_for('stale-owner')
+        stale._seen_at = time.monotonic() - hosted_browser_relay.SEEN_FOR_S - 1
         stale._capabilities = frozenset({'marketplace.promotions'})
-        stale.created_at = _time.monotonic() - 3600
-        waiting = relay_mod.relay_for('waiting-owner')
-        waiting._seen_at = _time.monotonic() - relay_mod.SEEN_FOR_S - 1
+        stale.created_at = time.monotonic() - 3600
+        waiting = hosted_browser_relay.relay_for('waiting-owner')
+        waiting._seen_at = time.monotonic() - hosted_browser_relay.SEEN_FOR_S - 1
         waiting._capabilities = frozenset({'marketplace.promotions'})
         waiting._outbox.append({'type': 'marketplace.promote'})
-        assert 'stale-owner' in relay_mod._relays
-        ready = relay_mod.ready_sellers(relay_mod.MARKETPLACE_PROMOTIONS)
-        assert 'stale-owner' not in relay_mod._relays
-        assert 'fresh-owner' in relay_mod._relays
-        assert 'waiting-owner' in relay_mod._relays
+        assert 'stale-owner' in hosted_browser_relay._relays
+        ready = hosted_browser_relay.ready_sellers(hosted_browser_relay.MARKETPLACE_PROMOTIONS)
+        assert 'stale-owner' not in hosted_browser_relay._relays
+        assert 'fresh-owner' in hosted_browser_relay._relays
+        assert 'waiting-owner' in hosted_browser_relay._relays
         assert ready == ['fresh-owner']
     finally:
-        relay_mod._relays.clear()
+        hosted_browser_relay._relays.clear()
 
 
 def test_prune_keeps_a_relay_that_reconnects_during_the_remote_lookup(monkeypatch):
-    import time as _time
-
-    relay_mod = __import__('anteroom.services.hosted_browser_relay', fromlist=['x'])
-    relay_mod._relays.clear()
+    hosted_browser_relay._relays.clear()
     try:
-        relay = relay_mod.relay_for('reconnecting-owner')
-        relay._seen_at = _time.monotonic() - relay_mod.SEEN_FOR_S - 1
+        relay = hosted_browser_relay.relay_for('reconnecting-owner')
+        relay._seen_at = time.monotonic() - hosted_browser_relay.SEEN_FOR_S - 1
         relay._capabilities = frozenset({'marketplace.promotions'})
 
         def reconnect_during_lookup(_owner, _device):
@@ -781,8 +774,8 @@ def test_prune_keeps_a_relay_that_reconnects_during_the_remote_lookup(monkeypatc
             return False
 
         monkeypatch.setattr('anteroom.services.device_routes.remote_fresh', reconnect_during_lookup)
-        assert relay_mod.prune_stale_relays() == 0
-        assert relay_mod._relays.get('reconnecting-owner') is relay
+        assert hosted_browser_relay.prune_stale_relays() == 0
+        assert hosted_browser_relay._relays.get('reconnecting-owner') is relay
         assert relay._outbox and relay._outbox[0]['message_id'] == 'queued-1'
     finally:
-        relay_mod._relays.clear()
+        hosted_browser_relay._relays.clear()

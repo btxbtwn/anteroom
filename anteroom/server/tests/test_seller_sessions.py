@@ -308,6 +308,7 @@ def test_browser_leaving_before_the_page_loads_is_not_a_server_error(jwks, tmp_p
              "query_string": b"", "headers": [(b"host", b"myanteroom.com")], "app": app,
              "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 443)}
     anyio.run(app, scope, receive, send)
+    assert sent == []
     assert not [r for r in caplog.records if r.name == "anteroom.http" and r.levelname == "ERROR"]
 
 

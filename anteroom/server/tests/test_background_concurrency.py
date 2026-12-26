@@ -67,11 +67,18 @@ def test_worker_failure_logs_location_without_private_exception_text(monkeypatch
     assert 'private database credential' not in caplog.text
 
 
-def test_seller_stop_ends_the_task_without_reporting_a_failure(monkeypatch, caplog, heartbeat_loop):
-    finished, sleep = [], asyncio.sleep
+@pytest.fixture
+def fast_heartbeat(monkeypatch):
+    sleep = asyncio.sleep
 
     async def quick_heartbeat(seconds):
         await sleep(.01 if seconds == 20 else seconds)
+
+    monkeypatch.setattr(background_worker.asyncio, 'sleep', quick_heartbeat)
+
+
+def test_seller_stop_ends_the_task_without_reporting_a_failure(monkeypatch, caplog, heartbeat_loop, fast_heartbeat):
+    finished = []
 
     async def wait_for_provider(*_args):
         await asyncio.Event().wait()
@@ -79,7 +86,6 @@ def test_seller_stop_ends_the_task_without_reporting_a_failure(monkeypatch, capl
     def stopped(*_args):
         raise background_worker.queue.TaskStopped()
 
-    monkeypatch.setattr(background_worker.asyncio, 'sleep', quick_heartbeat)
     monkeypatch.setattr(background_worker, '_execute', wait_for_provider)
     monkeypatch.setattr(background_worker.queue, 'renew', stopped)
     monkeypatch.setattr(background_worker.queue, 'finish', lambda *args, **kwargs: finished.append(args))
@@ -91,17 +97,13 @@ def test_seller_stop_ends_the_task_without_reporting_a_failure(monkeypatch, capl
     assert 'stopped by the seller' in caplog.text
 
 
-def test_lease_renewal_survives_blocking_draft_work_and_preserves_seller_context(monkeypatch, heartbeat_loop):
+def test_lease_renewal_survives_blocking_draft_work_and_preserves_seller_context(monkeypatch, heartbeat_loop, fast_heartbeat):
     from anteroom.services.service_context import current
 
     blocked, release, renewed = threading.Event(), threading.Event(), threading.Event()
     owners = {'draft-a': str(uuid.uuid4()), 'draft-b': str(uuid.uuid4())}
     seen = []
     started = []
-    sleep = asyncio.sleep
-
-    async def quick_heartbeat(seconds):
-        await sleep(.01 if seconds == 20 else seconds)
 
     async def execute(task_id, _token):
         started.append(task_id)
@@ -122,7 +124,6 @@ def test_lease_renewal_survives_blocking_draft_work_and_preserves_seller_context
                                                             heartbeat_loop=heartbeat_loop)
                                for identity, owner in owners.items()))
 
-    monkeypatch.setattr(background_worker.asyncio, 'sleep', quick_heartbeat)
     monkeypatch.setattr(background_worker, '_execute', execute)
     monkeypatch.setattr(background_worker.queue, 'renew', renew)
     monkeypatch.setattr(background_worker.queue, 'finish', lambda *_args, **_kwargs: None)
@@ -139,12 +140,8 @@ def test_lease_renewal_survives_blocking_draft_work_and_preserves_seller_context
                         for identity, token, owner in seen)
 
 
-def test_lease_renewal_continues_until_completion_is_persisted(monkeypatch, heartbeat_loop):
+def test_lease_renewal_continues_until_completion_is_persisted(monkeypatch, heartbeat_loop, fast_heartbeat):
     finishing, release, renewed = threading.Event(), threading.Event(), threading.Event()
-    sleep = asyncio.sleep
-
-    async def quick_heartbeat(seconds):
-        await sleep(.01 if seconds == 20 else seconds)
 
     async def execute(*_args):
         return False
@@ -153,7 +150,6 @@ def test_lease_renewal_continues_until_completion_is_persisted(monkeypatch, hear
         finishing.set()
         release.wait(timeout=5)
 
-    monkeypatch.setattr(background_worker.asyncio, 'sleep', quick_heartbeat)
     monkeypatch.setattr(background_worker, '_execute', execute)
     monkeypatch.setattr(background_worker.queue, 'renew', lambda *_args: renewed.set())
     monkeypatch.setattr(background_worker.queue, 'finish', finish)
@@ -168,13 +164,9 @@ def test_lease_renewal_continues_until_completion_is_persisted(monkeypatch, hear
             work.result(timeout=2)
 
 
-def test_revoked_heartbeat_stops_work_without_failing_task_again(monkeypatch, caplog, heartbeat_loop):
+def test_revoked_heartbeat_stops_work_without_failing_task_again(monkeypatch, caplog, heartbeat_loop, fast_heartbeat):
     stopped = threading.Event()
     finished = []
-    sleep = asyncio.sleep
-
-    async def quick_heartbeat(seconds):
-        await sleep(.01 if seconds == 20 else seconds)
 
     async def execute(*_args):
         try:
@@ -185,7 +177,6 @@ def test_revoked_heartbeat_stops_work_without_failing_task_again(monkeypatch, ca
     def renew(*_args):
         raise background_worker.queue.TaskLeaseExpired()
 
-    monkeypatch.setattr(background_worker.asyncio, 'sleep', quick_heartbeat)
     monkeypatch.setattr(background_worker, '_execute', execute)
     monkeypatch.setattr(background_worker.queue, 'renew', renew)
     monkeypatch.setattr(background_worker.queue, 'finish', lambda *args, **kwargs: finished.append(kwargs))

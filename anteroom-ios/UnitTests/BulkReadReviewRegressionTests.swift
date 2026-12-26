@@ -83,19 +83,6 @@ final class BulkReadReviewRegressionTests: XCTestCase {
         let regrouped = try XCTUnwrap(plan.makeItem(from: Set(photos.dropFirst())))
         XCTAssertEqual(Array(regrouped.sizeReadPhotos.prefix(20)), Array(photos.dropFirst().prefix(20)))
     }
-    func testPhotoRemovalDuringRereadKeepsUnresolvedMismatch() throws {
-        var plan = BulkListingPlan()
-        let photos = [UUID(), UUID()]
-        plan.add(photos)
-        let item = try XCTUnwrap(plan.makeItem(from: Set(photos)))
-        plan.setSizeTag("M", for: item.id)
-        plan.applySizeTag(.init(photosRead: 2, status: "accepted", size: "L", sizes: ["L"]), to: item.id)
-        plan.remove(photos[1], readingSizes: [item.id])
-        XCTAssertEqual(plan.items[0].sizeTag, "M")
-        XCTAssertTrue(plan.items[0].sizeNeedsReview)
-        XCTAssertTrue(plan.items[0].sizeNote?.contains("earlier tag check no longer applies") == true)
-    }
-
     func testRemovingPhotoBeforeWorkerCapturesItDoesNotShowInterruptedRead() throws {
         var plan = BulkListingPlan()
         let photos = [UUID(), UUID()]

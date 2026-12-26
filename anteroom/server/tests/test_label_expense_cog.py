@@ -12,7 +12,6 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session, sessionmaker
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.database import get_db
@@ -398,6 +397,41 @@ def test_listing_sheet_reads_label_pools_once(isolated_app, monkeypatch):
         monkeypatch.setattr(label_costs, "compute_label_pools_for_keys", counting)
         listing_sheet.for_listings(db, "ebay", [f"sheet-{index}" for index in range(3)])
         assert len(calls) == 1
+
+
+def test_scoped_label_pool_skips_unrelated_lots_while_preserving_overlaps(isolated_app, monkeypatch):
+    _client, engine, _config = isolated_app
+
+    with Session(engine) as db:
+        for label_name, cents in (("LotA", 4000), ("LotB", 6000), ("LotUnrelated", 9000)):
+            db.add(BusinessExpense(
+                incurred_date=date(2026, 3, 1), amount_cents=cents, category="inventory_purchases",
+                accounting_type="inventory_purchase", vendor="Wholesale", description="", notes="", label=label_name,
+            ))
+        _seed_item(db, "a-only", "Item A", labels="LotA")
+        _seed_item(db, "a-and-b", "Item AB", labels="LotA, LotB")
+        _seed_item(db, "b-only", "Item B", labels="LotB")
+        _seed_item(db, "u-1", "Unrelated 1", labels="LotUnrelated")
+        _seed_item(db, "u-2", "Unrelated 2", labels="LotUnrelated")
+        db.commit()
+
+        queried_paid_ids: set[str] = set()
+        real_read_paid = label_costs.read_paid_lines
+
+        def spy_read_paid(session, conv_ids):
+            queried_paid_ids.update(conv_ids)
+            return real_read_paid(session, conv_ids)
+
+        monkeypatch.setattr(label_costs, "read_paid_lines", spy_read_paid)
+
+        scoped = label_costs.compute_label_pools_for_keys(db, {"lota"})
+        # Unrelated lot items were never loaded for paid-line queries during the scoped lookup.
+        assert queried_paid_ids == {"a-only", "a-and-b", "b-only"}
+
+        full = label_costs.load_label_cost_snapshot(db)
+        # Transitive overlap (LotA <-> LotB) matches the full snapshot identically.
+        for item_id in ("a-only", "a-and-b", "b-only"):
+            assert scoped.item_info(item_id) == full.item_info(item_id)
 
 
 def test_csv_import_keys_for_unlabelled_expenses_match_pre_label_imports():

@@ -100,9 +100,11 @@ async def hosted_profit_report(request: Request, start: date, end: date,
                                before: AwareDatetime | None = None) -> list[profit_and_loss.CurrencyReport]:
     after = after.astimezone(UTC) if after else None
     before = before.astimezone(UTC) if before else None
-    return await request.app.state.seller_reads.read(
-        f"profit:{start}:{end}:{mode}:{after}:{before}",
-        lambda db: _profit_report(db, start, end, mode, after, before, release=True))
+    return await request.app.state.seller_reads.read_response(
+        request, f"profit:{start}:{end}:{mode}:{after}:{before}",
+        lambda db: _profit_report(db, start, end, mode, after, before, release=True),
+        response_model=list[profit_and_loss.CurrencyReport],
+    )
 
 
 @router.get("/profit-and-loss.csv")
@@ -137,9 +139,11 @@ def get_tax_report(start: date, end: date, mode: tax_report.AccountingMode = "ac
 async def hosted_tax_report(request: Request, start: date, end: date,
                             mode: tax_report.AccountingMode = "accrual",
                             k1099: str | None = None) -> tax_report.TaxReport:
-    return await request.app.state.seller_reads.read(
-        f"tax:{start}:{end}:{mode}:{k1099 or ''}",
-        lambda db: _tax_report(db, start, end, mode, k1099, release=True))
+    return await request.app.state.seller_reads.read_response(
+        request, f"tax:{start}:{end}:{mode}:{k1099 or ''}",
+        lambda db: _tax_report(db, start, end, mode, k1099, release=True),
+        response_model=tax_report.TaxReport,
+    )
 
 
 @router.get("/tax-report.csv")

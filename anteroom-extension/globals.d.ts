@@ -13,10 +13,6 @@ declare var hydrateBridgeConfig: ((...args: any[]) => any) | undefined;
 declare var pinnedBridgeConfig: ((...args: any[]) => any) | undefined;
 declare var currentBridgeConfig: ((...args: any[]) => any) | undefined;
 
-interface Window {
-  firebase?: any;
-}
-
 interface Error {
   invalidSession?: boolean;
   marketplace_message?: string;
@@ -28,28 +24,3 @@ interface Error {
   rejected?: boolean;
   draft_gone?: boolean;
 }
-
-declare var AnteroomCloudMarketplaceProtocol: any;
-declare var AnteroomBridgeConfig: any;
-declare var AnteroomCloudApprovals: any;
-declare var AnteroomCloudConnection: any;
-declare var AnteroomCloudMarketplaceActions: any;
-declare var AnteroomCloudMarketplaceForms: any;
-declare var AnteroomDepopNative: any;
-declare var AnteroomDirectCheck: any;
-declare var AnteroomMarketplaceCatalog: any;
-declare var AnteroomMarketplaceDelete: any;
-declare var AnteroomMarketplaceFetch: any;
-declare var AnteroomMarketplaceImport: any;
-declare var AnteroomMarketplaceLikes: any;
-declare var AnteroomMarketplaceNetwork: any;
-declare var AnteroomMarketplaceOrderHistory: any;
-declare var AnteroomMarketplacePromotions: any;
-declare var AnteroomMarketplaceSales: any;
-declare var AnteroomMarketplaceSessions: any;
-declare var AnteroomMarketplaceTabs: any;
-declare var AnteroomMercariNative: any;
-declare var AnteroomNativeForms: any;
-declare var AnteroomNativeMarketplaces: any;
-declare var AnteroomPoshmarkNative: any;
-declare var AnteroomVendooApi: any;

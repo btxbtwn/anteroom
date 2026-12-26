@@ -73,7 +73,9 @@ def test_prefetch_schema_failure_keeps_each_category_without_per_listing_reads(m
     choices = size_audit.prefetch_ebay_size_choices(db, listings)
     assert choices == {"one": [], "two": []}
     db.rollback.assert_called_once()
-    with size_audit.with_ebay_size_choices(choices):
+    from anteroom.services.listing_generate import using_ebay_size_choices
+
+    with using_ebay_size_choices(choices):
         assert [listing_generate.ebay_size_choices(listing) for listing in listings] == [[], []]
     load_fields.assert_not_called()
 

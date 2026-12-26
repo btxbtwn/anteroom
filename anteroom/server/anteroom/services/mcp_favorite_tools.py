@@ -11,37 +11,29 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from anteroom.repositories.queries import ConversationRepo
+from anteroom.services.mcp_schema import IDEMPOTENT_WRITE_ANNOTATIONS, prop, tool_def
 
 MAX_FAVORITE_IDS = 100
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "set_favorite",
-        "title": "Star or unstar items",
-        "description": (
+    tool_def(
+        "set_favorite",
+        "Star or unstar items",
+        (
             "Star (favorite) or unstar one or many items in the seller's Anteroom inventory, "
             "so they show under the Favorites filter. Saved in Anteroom only: it never "
             "changes a marketplace listing and does not count as an edit."
         ),
-        "annotations": {
-            "readOnlyHint": False,
-            "destructiveHint": False,
-            "idempotentHint": True,
-            "openWorldHint": False,
+        {
+            "conversation_ids": prop(
+                "array", "Listing / conversation IDs to change.",
+                items=prop("string"), min_items=1, max_items=MAX_FAVORITE_IDS,
+            ),
+            "favorite": prop("boolean", "true stars the items, false unstars them."),
         },
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_ids": {
-                    "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_FAVORITE_IDS,
-                    "description": "Listing / conversation IDs to change.",
-                },
-                "favorite": {"type": "boolean", "description": "true stars the items, false unstars them."},
-            },
-            "required": ["conversation_ids", "favorite"],
-            "additionalProperties": False,
-        },
-    },
+        required=["conversation_ids", "favorite"],
+        annotations=IDEMPOTENT_WRITE_ANNOTATIONS,
+    ),
 ]
 
 PERMISSIONS: dict[str, tuple[str, str]] = {"set_favorite": ("listings", "write")}

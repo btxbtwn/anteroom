@@ -37,10 +37,6 @@ html.desktop-app .sidebar {
   padding-left: 0;
 }
 
-.sidebar-collapse {
-  color: var(--color-ink-muted);
-}
-
 .sidebar-icon-btn {
   display: inline-flex;
   align-items: center;

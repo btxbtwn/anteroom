@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from anteroom.services.inventory_analytics import (
     AnalyticsItem,
@@ -19,16 +19,9 @@ from anteroom.services.inventory_analytics import (
     _ranked_groups,
     _sales_stats,
 )
+from anteroom.services.sales_ledger import resolve_zone
 
 MAX_WEEKS = 52
-
-
-def _zone(tz_name: str | None) -> ZoneInfo:
-    raw = (tz_name or "").strip() or "UTC"
-    try:
-        return ZoneInfo(raw)
-    except (ZoneInfoNotFoundError, ValueError):
-        return ZoneInfo("UTC")
 
 
 def _day_bounds_utc(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
@@ -50,7 +43,7 @@ def sales_overview(
     No ``start`` means all time."""
     if start is not None and start > end:
         raise ValueError("start must be on or before end")
-    tz = _zone(tz_name)
+    tz = resolve_zone(tz_name)
     _, last = _day_bounds_utc(end, tz)
     first = _day_bounds_utc(start, tz)[0] if start is not None else None
     sold = [row for row in rows if row.status == "sold" and (marketplace is None or row.marketplace == marketplace)]

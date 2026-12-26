@@ -91,25 +91,22 @@ final class PushNotificationManager {
         }
         if let loaded { apply(settings: loaded) }
         let granted = await permissionGranted()
-        if storedToken != nil {
-            if !granted || (loaded != nil && !serverEnabled) {
-                _ = await unregisterStoredToken(api: api)
-                return
-            }
-        }
-        guard loaded != nil, serverEnabled, granted else { return }
-        if PushNotificationPolicy.shouldRefreshRemoteRegistration(
-            preferencesEnabled: serverEnabled, permissionGranted: granted
+        if PushNotificationPolicy.shouldUnregister(
+            preferencesEnabled: loaded == nil ? nil : serverEnabled, permissionGranted: granted, hasToken: storedToken != nil
         ) {
-            UIApplication.shared.registerForRemoteNotifications()
+            _ = await unregisterStoredToken(api: api)
+            return
         }
+        // Refresh even a stored token in case APNs rotated or removed it.
+        guard loaded != nil, PushNotificationPolicy.canRegister(
+            preferencesEnabled: serverEnabled, permissionGranted: granted
+        ) else { return }
+        UIApplication.shared.registerForRemoteNotifications()
     }
 
     func didRegister(deviceToken: Data) {
         let token = PushDeviceToken.normalized(PushDeviceToken.hex(from: deviceToken))
-        guard serverEnabled, let token, PushNotificationPolicy.shouldSendToken(
-            preferencesEnabled: serverEnabled, permissionGranted: true, token: token
-        ) else { return }
+        guard serverEnabled, let token else { return }
         UserDefaults.standard.set(token, forKey: Self.tokenKey)
         tokenTask?.cancel()
         tokenTask = Task { [weak self] in
@@ -152,7 +149,6 @@ final class PushNotificationManager {
                     status = 0
                 }
                 guard confirmed || (status != nil && PushNotificationPolicy.tokenCleanupSucceeded(errorStatus: status)) else {
-                    UIApplication.shared.unregisterForRemoteNotifications()
                     lastError = "Could not remove this iPhone from push notifications. Check your connection, then sign out again."
                     return false
                 }

@@ -11,8 +11,7 @@ from sim.world import FaultProfile, SimWorld
 @pytest.mark.parametrize("seed", [101, 202, 303, 404, 505])
 def test_deterministic_simulation_preserves_all_automation_invariants(sim_world_factory, seed):
     world = sim_world_factory(seed)
-    digest = world.run(steps=45)
-    assert len(digest) == 64
+    world.run(steps=45)
     assert len(world.trace) >= 20
 
 

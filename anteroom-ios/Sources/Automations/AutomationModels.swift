@@ -681,8 +681,14 @@ struct PromotionAutomation: Decodable, Identifiable, Sendable {
     let marketplace: String
     let action: String
     let scope: String
-    let conversationIDs: [String]
-    let excludedIDs: [String]
+    private(set) var conversationIDs: [String]
+    private(set) var excludedIDs: [String]
+
+    mutating func recordListings(_ body: PromotionAutomationBody) {
+        conversationIDs = body.conversationIDs
+        excludedIDs = body.excludedIDs
+    }
+
     let minDaysListed: Int
     let shareOrder: String?
     let speed: String?

@@ -26,7 +26,6 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, aliased
 
 from anteroom.database import json_value
-from anteroom.domain.marketplaces import DIRECT_MARKETPLACES
 from anteroom.models.bundle import BundleComponent
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.listing import Listing, ListingRevision
@@ -40,19 +39,18 @@ from anteroom.services.vendoo_import import parse_notes
 
 _VENDOO_STATUSES = ("draft", "active", "sold")
 _SCHEDULED_STATUSES = ("scheduled", "publishing")
-_MARKETS = DIRECT_MARKETPLACES
 
 
-def _live_listing_condition():
+def _live_listing_condition(listing=MarketplaceListing):
     """The repository's live-listing predicate, with its Depop product-link guard."""
     return and_(
-        MarketplaceListing.state.in_(LIVE_STATES),
+        listing.state.in_(LIVE_STATES),
         or_(
-            MarketplaceListing.marketplace != "depop",
-            MarketplaceListing.state != "published",
+            listing.marketplace != "depop",
+            listing.state != "published",
             and_(
-                MarketplaceListing.listing_url.isnot(None),
-                MarketplaceListing.listing_url != "",
+                listing.listing_url.isnot(None),
+                listing.listing_url != "",
             ),
         ),
     )
@@ -264,18 +262,12 @@ def _fallback_ids(
     return set(db.scalars(query).all())
 
 
-def _text_expressions(json_sql: _JsonSql, listing_joined: bool):
-    if listing_joined:
-        inv = ListingRevision.inventory_fields
-        doc_title = inv["title"].as_string()
-        doc_sku = inv["sku"].as_string()
-        doc_brand = inv["brand"].as_string()
-        revision_labels = ListingRevision.listing_json["labels"].as_string()
-    else:
-        doc_title = literal(None, type_=Text)
-        doc_sku = literal(None, type_=Text)
-        doc_brand = literal(None, type_=Text)
-        revision_labels = literal(None, type_=Text)
+def _text_expressions(json_sql: _JsonSql):
+    inv = ListingRevision.inventory_fields
+    doc_title = inv["title"].as_string()
+    doc_sku = inv["sku"].as_string()
+    doc_brand = inv["brand"].as_string()
+    revision_labels = ListingRevision.listing_json["labels"].as_string()
     title = func.coalesce(
         func.nullif(doc_title, ""),
         func.nullif(Conversation.title, ""),
@@ -296,21 +288,18 @@ def _text_expressions(json_sql: _JsonSql, listing_joined: bool):
         ),
         else_=literal(""),
     )
-    if listing_joined:
-        # Revision-only labels are delegated to the exact Python item_labels matcher;
-        # this preserves punctuation like "A,B" and "[Odd]" instead of stripping JSON syntax.
-        revision_label_fallback = func.coalesce(
-            case(
-                (func.coalesce(notes_has_labels, False), literal(False)),
-                else_=and_(
-                    revision_labels.isnot(None),
-                    revision_labels.not_in(("", "[]", "null")),
-                ),
+    # Revision-only labels are delegated to the exact Python item_labels matcher;
+    # this preserves punctuation like "A,B" and "[Odd]" instead of stripping JSON syntax.
+    revision_label_fallback = func.coalesce(
+        case(
+            (func.coalesce(notes_has_labels, False), literal(False)),
+            else_=and_(
+                revision_labels.isnot(None),
+                revision_labels.not_in(("", "[]", "null")),
             ),
-            False,
-        )
-    else:
-        revision_label_fallback = literal(False)
+        ),
+        False,
+    )
     seller_notes = func.coalesce(json_sql.text(Conversation.notes, "sellerNotes"), literal(""))
     haystack = cast(title, Text)
     for part in (sku, brand, labels, seller_notes):
@@ -327,7 +316,7 @@ def _text_fallback_ids(
     unsent_ids: set[str] | None,
 ) -> set[str]:
     """Rows with non-ASCII text: SQL lower cannot reproduce Python casefold expansions."""
-    _haystack, non_ascii, revision_label_fallback = _text_expressions(json_sql, True)
+    _haystack, non_ascii, revision_label_fallback = _text_expressions(json_sql)
     query = (
         select(Conversation.id)
         .select_from(Conversation)
@@ -418,7 +407,7 @@ def _unsent_ids_for_shop(
         .join(live, and_(
             live.conversation_id == Conversation.id,
             live.user_id == Conversation.user_id,
-            _live_listing_condition_live(live),
+            _live_listing_condition(live),
         ))
         .outerjoin(current_rev, and_(
             current_rev.id == Listing.current_revision_id,
@@ -469,20 +458,6 @@ def _unsent_ids_for_shop(
     )
 
 
-def _live_listing_condition_live(listing_alias):
-    return and_(
-        listing_alias.state.in_(LIVE_STATES),
-        or_(
-            listing_alias.marketplace != "depop",
-            listing_alias.state != "published",
-            and_(
-                listing_alias.listing_url.isnot(None),
-                listing_alias.listing_url != "",
-            ),
-        ),
-    )
-
-
 def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]:
     conv_ids = [conv.id for conv in convs]
     if not conv_ids:
@@ -494,34 +469,31 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
     fields_by_conv: dict[str, dict[str, Any]] = {}
     holds_by_conv: dict[str, str] = {}
     readiness_by_conv: dict[str, tuple[bool, str | None, Any, str | None, int | None]] = {}
-    if conv_ids:
-        listing_rows = db.execute(
-            select(
-                Listing.conversation_id,
-                Listing.current_revision_id,
-                Listing.ready_to_list,
-                Listing.scheduled_status,
-                Listing.scheduled_publish_at,
-                Listing.validation_status,
-                Listing.validation_errors,
-                ListingRevision.inventory_fields,
-                json_value(ListingRevision.listing_json, "condition"),
-                json_value(ListingRevision.listing_json, "labels"),
-                Listing.draft_hold_reason,
-            )
-            .select_from(Conversation)
-            .outerjoin(Listing, and_(
-                Listing.conversation_id == Conversation.id,
-                Listing.user_id == Conversation.user_id,
-            ))
-            .outerjoin(ListingRevision, and_(
-                ListingRevision.id == Listing.current_revision_id,
-                ListingRevision.user_id == Conversation.user_id,
-            ))
-            .where(Conversation.id.in_(conv_ids))
-        ).all()
-    else:
-        listing_rows = []
+    listing_rows = db.execute(
+        select(
+            Listing.conversation_id,
+            Listing.current_revision_id,
+            Listing.ready_to_list,
+            Listing.scheduled_status,
+            Listing.scheduled_publish_at,
+            Listing.validation_status,
+            Listing.validation_errors,
+            ListingRevision.inventory_fields,
+            json_value(ListingRevision.listing_json, "condition"),
+            json_value(ListingRevision.listing_json, "labels"),
+            Listing.draft_hold_reason,
+        )
+        .select_from(Conversation)
+        .outerjoin(Listing, and_(
+            Listing.conversation_id == Conversation.id,
+            Listing.user_id == Conversation.user_id,
+        ))
+        .outerjoin(ListingRevision, and_(
+            ListingRevision.id == Listing.current_revision_id,
+            ListingRevision.user_id == Conversation.user_id,
+        ))
+        .where(Conversation.id.in_(conv_ids))
+    ).all()
     for (
         conv_id,
         rev_id,
@@ -556,7 +528,7 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
             if doc_labels is not None:
                 doc["labels"] = doc_labels
             fields_by_conv[conv_id] = doc
-    direct_summaries = MarketplaceListingRepo(db).summaries(conv_ids) if conv_ids else {}
+    direct_summaries = MarketplaceListingRepo(db).summaries(conv_ids)
     notes_by_conv = {conv.id: parse_notes(conv.notes) for conv in convs}
     own_statuses = item_status.statuses(db, list(notes_by_conv.items()), whole_shop=False)
     unsent_ids = pending_edit_ids(
@@ -567,13 +539,12 @@ def _load_page_context(db: Session, convs: list[Conversation]) -> dict[str, Any]
         preloaded_live_revisions=_live_revisions_map(db, conv_ids),
     )
     photo_counts: dict[str, int] = {}
-    if conv_ids:
-        for conv_id, count in db.execute(
-            select(Photo.conversation_id, func.count(Photo.id))
-            .where(Photo.marketplace.is_(None), Photo.conversation_id.in_(conv_ids))
-            .group_by(Photo.conversation_id)
-        ).all():
-            photo_counts[conv_id] = int(count)
+    for conv_id, count in db.execute(
+        select(Photo.conversation_id, func.count(Photo.id))
+        .where(Photo.marketplace.is_(None), Photo.conversation_id.in_(conv_ids))
+        .group_by(Photo.conversation_id)
+    ).all():
+        photo_counts[conv_id] = int(count)
     return {
         "revisions": revisions_by_conv,
         "fields": fields_by_conv,
@@ -731,7 +702,7 @@ def search(
         if structural_fallback:
             predicates.extend(_fallback_conditions(include_marketplace=bool(marketplace_filter)))
         if query_text:
-            _haystack, non_ascii, revision_label_fallback = _text_expressions(json_sql, True)
+            _haystack, non_ascii, revision_label_fallback = _text_expressions(json_sql)
             predicates.append(func.coalesce(non_ascii, False))
             predicates.append(revision_label_fallback)
         return predicates
@@ -761,7 +732,7 @@ def search(
     if marketplace_filter:
         filters.append(_marketplace_live_expression(json_sql, marketplace_filter))
     if query_text:
-        haystack, non_ascii, _revision_label_fallback = _text_expressions(json_sql, listing_joined)
+        haystack, non_ascii, _revision_label_fallback = _text_expressions(json_sql)
         filters.append(~func.coalesce(non_ascii, False))
         filters.append(
             func.lower(haystack).contains(query_text, autoescape=True)

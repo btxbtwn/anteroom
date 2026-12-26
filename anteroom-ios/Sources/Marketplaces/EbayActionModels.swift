@@ -104,20 +104,20 @@ struct EbayOfferListings: Decodable, Sendable {
 /// Dates the eBay forms use (MarketingPanel.tsx): local "yyyy-MM-ddTHH:mm"
 /// typed in, ISO 8601 in UTC sent.
 enum EbayActionDates {
-    static func local(_ date: Date, timeZone: TimeZone = .current) -> String {
+    static func formatter(dayOnly: Bool = false, timeZone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
-        return formatter.string(from: date)
+        formatter.timeZone = dayOnly ? TimeZone(identifier: "UTC") : timeZone
+        formatter.dateFormat = dayOnly ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH:mm"
+        return formatter
+    }
+
+    static func local(_ date: Date, timeZone: TimeZone = .current) -> String {
+        formatter(timeZone: timeZone).string(from: date)
     }
 
     static func day(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        formatter(dayOnly: true).string(from: date)
     }
 
     /// `days` from now, as a local date and time.
@@ -129,10 +129,7 @@ enum EbayActionDates {
 
     /// A local date and time as eBay takes it: "2026-11-03T15:00:00.000Z".
     static func iso(_ local: String, timeZone: TimeZone = .current) throws -> String {
-        let reader = DateFormatter()
-        reader.locale = Locale(identifier: "en_US_POSIX")
-        reader.timeZone = timeZone
-        reader.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        let reader = formatter(timeZone: timeZone)
         guard let date = reader.date(from: String(local.prefix(16))) else { throw BadDate() }
         let writer = ISO8601DateFormatter()
         writer.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

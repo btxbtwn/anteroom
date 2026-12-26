@@ -5,7 +5,7 @@ from alembic import command
 from sqlalchemy import MetaData, Table, inspect, select
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+from test_seller_ownership import migration_config
 from anteroom.models.conversation import Conversation
 from anteroom.services.sales_ledger import delete_seller_sale
 

@@ -319,6 +319,10 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
       controlsInViewerOnTouch
     />)}
   </>;
+  const untickedStrip = (unticked.length > 0 || otherVideos.length > 0) && <div className="space-y-1">
+    <p className="text-xs text-muted-foreground">Not on {name}. Add one back with +.</p>
+    <PhotoStrip>{untickedTiles}</PhotoStrip>
+  </div>;
   const viewers = <>
     {previewIndex >= 0 && <PhotoLightbox
       urls={all.map((photo) => photo.url)}
@@ -365,10 +369,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
         </PhotoStrip>
         {videoId && library && !video && <p role="alert" className="text-xs text-destructive-foreground">The selected video is missing. Add another video or remove it.</p>}
         {fileInput}
-        {(unticked.length > 0 || otherVideos.length > 0) && <div className="space-y-1">
-          <p className="text-xs text-muted-foreground">Not on {name}. Add one back with +.</p>
-          <PhotoStrip>{untickedTiles}</PhotoStrip>
-        </div>}
+        {untickedStrip}
         {reset}
         {error && <p role="alert" className="text-xs text-destructive-foreground">{error}</p>}
         {viewers}
@@ -403,10 +404,7 @@ export function MarketplaceMedia({ convId, marketplace, listing, disabled, onCha
           {sortedThumbs}
           {addTile}
         </PhotoStrip>
-        {(unticked.length > 0 || otherVideos.length > 0) && <div className="space-y-1">
-          <p className="text-xs text-muted-foreground">Not on {name}. Add one back with +.</p>
-          <PhotoStrip>{untickedTiles}</PhotoStrip>
-        </div>}
+        {untickedStrip}
         <p className="text-xs text-muted-foreground">
           {limit ? `${name} takes up to ${limit} photos. ` : ""}
           {videoRules ? videoRuleText(videoRules) : ""}

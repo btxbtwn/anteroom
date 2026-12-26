@@ -4,7 +4,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import select, text
 
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+from test_seller_ownership import migration_config
 from anteroom.database import Base
 from anteroom.models.listing_promotion import ListingPromotion
 

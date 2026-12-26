@@ -15,7 +15,7 @@ def test_qa_bridge_stamp_uses_the_isolated_api_port():
 
 def test_bridge_reload_only_syncs_files_and_messages_the_connected_worker():
     with (patch("anteroom.services.chrome_bridge.sync_bundled_extension") as sync,
-          patch("anteroom.services.chrome_bridge.relaunch_studio_chrome") as launch,
+          patch("anteroom.services.chrome_bridge.launch_studio_chrome") as launch,
           patch("anteroom.services.extension_connection.extension_manager", SimpleNamespace(connected=True, version="test", reload_generation=None, build="old")),
           patch("anteroom.services.extension_connection.extension_reload_token_if_needed", return_value="reload-token"),
           patch("anteroom.services.extension_connection.request_extension_reload", new_callable=AsyncMock, return_value=True) as reload):
@@ -29,7 +29,7 @@ def test_bridge_reload_only_syncs_files_and_messages_the_connected_worker():
 
 def test_bridge_reload_never_opens_chrome_when_disconnected():
     with (patch("anteroom.services.chrome_bridge.sync_bundled_extension"),
-          patch("anteroom.services.chrome_bridge.relaunch_studio_chrome") as launch,
+          patch("anteroom.services.chrome_bridge.launch_studio_chrome") as launch,
           patch("anteroom.services.extension_connection.extension_manager", SimpleNamespace(connected=False))):
         response = TestClient(app).post("/api/extension/reload")
     assert response.status_code == 409

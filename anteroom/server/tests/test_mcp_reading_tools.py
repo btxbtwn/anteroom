@@ -11,9 +11,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_mcp_photo_tools import storage  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
+from test_hosted_drafts import BOB, cloud  # noqa: F401
+from test_mcp_photo_tools import _call, _hosted_token, _rpc, storage  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.database import SessionLocal
@@ -66,22 +65,6 @@ def model(monkeypatch):
         monkeypatch.setattr(listing_provider, "managed_task_provider", lambda _task: None)
         return provider
     return use
-
-
-def _rpc(client, method, params=None, extra_headers=None):
-    return client.post("/api/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
-                       headers=extra_headers or {})
-
-
-def _call(client, name, arguments, extra_headers=None):
-    resp = _rpc(client, "tools/call", {"name": name, "arguments": arguments}, extra_headers)
-    assert resp.status_code == 200, resp.text
-    result = resp.json()["result"]
-    assert [item["type"] for item in result["content"]] == ["text"], result
-    text = result["content"][0]["text"]
-    if result["isError"]:
-        return {"error": text}, True
-    return json.loads(text), False
 
 
 def _jpeg() -> str:
@@ -457,13 +440,6 @@ def test_readings_settled_side_by_side_keep_each_others_fields():
 # ---------------------------------------------------------------------------
 # Hosted
 # ---------------------------------------------------------------------------
-
-
-def _hosted_token(client, keys, seller):
-    made = client.post("/api/settings/mcp-tokens", headers=headers(keys, seller),
-                       json={"name": "Reader", "permissions": {"listings": "write"}})
-    assert made.status_code == 201, made.text
-    return {"Authorization": f"Bearer {made.json()['token']}"}
 
 
 def test_hosted_reads_the_sellers_own_photos_and_saves_to_their_item_details(  # noqa: F811

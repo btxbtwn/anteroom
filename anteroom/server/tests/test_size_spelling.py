@@ -190,7 +190,9 @@ def test_tag_size_abbreviations_map_across_all_four_marketplaces(tag, expected_l
     assert depop_row["value"] == expected_letter
 
     mercari_row = next(r for r in mercari_form.form(listing)["fields"] if r["path"] == "mercari_specifics.nativeSizeId")
-    assert shared_answer(listing, mercari_row, "mercari", "mercari_specifics.nativeSizeId") is not None
+    mercari_id = shared_answer(listing, mercari_row, "mercari", "mercari_specifics.nativeSizeId")
+    label = next(label for label, value in mercari_row["option_values"].items() if value == mercari_id)
+    assert label.split()[0] == expected_letter
 
     from anteroom.services.native_category_match import native_rows
 
@@ -198,4 +200,7 @@ def test_tag_size_abbreviations_map_across_all_four_marketplaces(tag, expected_l
                     if "Tees" in r.get("path", "") or "Shirts" in r.get("path", ""))
     posh_listing = {**listing, "direct_category_ids": {**listing["direct_category_ids"], "poshmark": posh_cat}}
     posh_row = next(r for r in poshmark_form.form(posh_listing)["fields"] if r["path"] == "poshmark_specifics.inventoryRows")
-    assert shared_answer(posh_listing, posh_row, "poshmark", "poshmark_specifics.inventoryRows") is not None
+    inventory, = shared_answer(posh_listing, posh_row, "poshmark", "poshmark_specifics.inventoryRows")
+    group = next(group for group in posh_row["inventory_groups"] if group["id"] == inventory["sizeSetId"])
+    size = next(size for size in group["sizes"] if size["id"] == inventory["sizeId"])
+    assert size["label"] == expected_letter

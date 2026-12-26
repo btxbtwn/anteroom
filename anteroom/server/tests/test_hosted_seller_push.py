@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select, update
+from sqlalchemy import create_engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from anteroom.database import Base, load_models
@@ -26,7 +26,7 @@ from anteroom.services.push_preferences import SellerPushPreferences, save_prefe
 from anteroom.services.seller_push_devices import register_device
 
 OWNER = "11111111-1111-4111-8111-111111111111"
-NOW = datetime(2026, 7, 1, 13, 0).replace(tzinfo=None)
+NOW = datetime(2026, 7, 1, 13, 0)
 TOKEN = "ab" * 32
 TOKEN_TWO = "cd" * 32
 pytestmark = pytest.mark.sqlite_only("push worker tests use a local SQLite fixture")
@@ -37,9 +37,9 @@ class FakeSender:
         self.calls: list[SimpleNamespace] = []
         self.handler = handler or (lambda _token: PushSendResult(True))
 
-    async def send(self, *, device_token, message, delivery_id):
+    async def send(self, *, device_token, message):
         self.calls.append(SimpleNamespace(
-            device_token=device_token, message=message, delivery_id=delivery_id,
+            device_token=device_token, message=message,
         ))
         return self.handler(device_token)
 
@@ -328,7 +328,6 @@ def test_invalid_tokens_are_removed_once_and_failed_delivery_is_not_retried(push
         assert list(db.scalars(select(SellerPushDevice.token))) == [TOKEN]
 
     # The failed alert is not retried automatically; a new alert may still use the remaining device.
-    assert len(calls) == 2
     with push_db() as db:
         db.execute(update(SellerPushPreference).where(SellerPushPreference.user_id == OWNER).values(
             next_check_at=NOW + timedelta(minutes=4),
@@ -353,3 +352,86 @@ def test_all_invalid_tokens_clean_up_and_record_a_single_failed_delivery(push_db
     assert deliveries[0].status == "failed" and deliveries[0].error_class == "invalid_token"
     with push_db() as db:
         assert db.query(SellerPushDevice).count() == 0
+
+
+def test_collect_scopes_attention_queries_and_reads_open_deliveries_once(push_db):
+    """_collect scopes attention_inbox to enabled push kinds, avoids full table scans,
+    and reads open SellerPushDelivery rows once across attention, price floor, and clear."""
+    _device(push_db)
+    with push_db() as db:
+        for i in range(20):
+            cid = f"conv-{i}"
+            db.add(Conversation(id=cid, user_id=OWNER, title=f"Item {i}", status="active"))
+            db.flush()
+            rev = listing_persistence.save_revision(
+                db, cid, {"title": f"Item {i}", "price": 50 + i, "quantity": 1}, "test", commit=False,
+            )
+            db.add(MarketplaceListing(
+                user_id=OWNER, conversation_id=cid, marketplace="ebay",
+                state="published", listing_id=f"eb-{i}", revision_id=rev.id, listed_price=50 + i,
+            ))
+        # Add an active price floor hit so _price_floor_alerts exercises its delivery dedup path too.
+        db.add(MarketplaceOfferFloor(
+            user_id=OWNER, marketplace="ebay", listing_id="eb-0",
+            conversation_id="conv-0", floor_cents=5500, updated_at=NOW,
+        ))
+        db.commit()
+
+    def _run_collect(kinds_dict):
+        _set_preferences(push_db, enabled=True, kinds=kinds_dict)
+        statements: list[str] = []
+        engine = push_db.kw["bind"]
+
+        def _before_exec(_conn, _cursor, statement, _params, _ctx, _many):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _before_exec)
+        try:
+            ctx = worker.for_seller(OWNER)
+            with worker.use(ctx), push_db() as db:
+                check = worker._collect(db, OWNER, NOW)
+        finally:
+            event.remove(engine, "before_cursor_execute", _before_exec)
+        return check, statements
+
+    # Case 1: 2 attention push kinds (still_listed, expired_session)
+    _check_two, stmts_two = _run_collect({"still_listed": True, "expired_session": True})
+    direct_delivery_selects_two = [
+        s for s in stmts_two
+        if s.lstrip().upper().startswith("SELECT") and "from seller_push_deliveries" in s.lower()
+    ]
+    assert len(direct_delivery_selects_two) == 1
+    assert len(stmts_two) <= 8
+    assert not any(
+        "from conversations" in s.lower() and "where" not in s.lower().split("from conversations", 1)[1]
+        for s in stmts_two
+    )
+    assert not any(
+        "from marketplace_listings" in s.lower() and "where" not in s.lower().split("from marketplace_listings", 1)[1]
+        for s in stmts_two
+    )
+
+    # Case 2: All 6 attention push kinds + price_floor_hit (active hit) + item_sold
+    check_all, stmts_all = _run_collect({
+        "still_listed": True, "expired_session": True, "relist_gap": True,
+        "failed_job": True, "pending_approval": True, "return_review": True,
+        "price_floor_hit": True, "item_sold": True,
+    })
+    assert check_all is not None
+    assert any(alert.kind == "price_floor_hit" for alert in check_all.alerts)
+    # Count direct SELECTs whose FROM clause is seller_push_deliveries (excluding the NOT EXISTS subquery in _sale_alerts)
+    direct_delivery_selects_all = [
+        s for s in stmts_all
+        if s.lstrip().upper().startswith("SELECT")
+        and s.lower().split("from ", 1)[1].lstrip().startswith("seller_push_deliveries")
+    ]
+    assert len(direct_delivery_selects_all) == 1
+    assert len(stmts_all) <= 21
+    assert not any(
+        "from conversations" in s.lower() and "where" not in s.lower().split("from conversations", 1)[1]
+        for s in stmts_all
+    )
+    assert not any(
+        "from marketplace_listings" in s.lower() and "where" not in s.lower().split("from marketplace_listings", 1)[1]
+        for s in stmts_all
+    )

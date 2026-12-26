@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chatQueue,
   editChatMessage,
@@ -14,9 +14,17 @@ import {
   takeNextChatMessage,
 } from "./chatQueueStore";
 
+const FIXED_NOW = new Date("2026-12-25T12:00:00.000Z");
+
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(FIXED_NOW);
   sessionStorage.clear();
   resetChatQueuesForTest();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("chat queue store", () => {

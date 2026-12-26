@@ -18,8 +18,6 @@ from anteroom.database import Base
 from anteroom.models.conversation import new_id, utcnow
 from anteroom.models.ownership import SellerOwned
 
-CONNECTION_STATUSES = ("active", "disconnected", "revoked")
-
 
 class MarketplaceConnection(SellerOwned, Base):
     """One verified marketplace account bound to this seller.

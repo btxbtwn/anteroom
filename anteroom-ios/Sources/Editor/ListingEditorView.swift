@@ -15,6 +15,7 @@ struct ListingEditorView: View {
     @State private var showingTemplates = false
     @State private var showingDraftRecovery = false
     @State private var showingListEverywhere = false
+    @State private var marketplaceRefresh = 0
     @State private var showingMarketplaces = false
     @State private var tab = "general"
     @State private var confirmGenerate = false
@@ -125,9 +126,9 @@ struct ListingEditorView: View {
                         }
                         GeneralListingFields(form: $model.form, options: model.options, api: model.api, listingID: model.listingID, focusPath: focusPath)
                     } else {
-                        MarketplaceActionBar(editor: model, marketplace: tab, onFill: { fill($0, proxy: proxy) },
+                        MarketplaceActionBar(editor: model, marketplace: tab, onFill: fill,
                                              onManage: { showingMarketplaces = true }, onChange: onSaved)
-                            .id("\(tab)-\(model.revisionID ?? "")")
+                            .id("\(tab)-\(model.revisionID ?? "")-\(marketplaceRefresh)")
                         MarketplaceFormView(model: model, marketplace: tab)
                     }
                 }
@@ -247,6 +248,7 @@ struct ListingEditorView: View {
             ListingHistoryView(api: model.api, listingID: model.listingID)
         }
         .sheet(isPresented: $showingMarketplaces, onDismiss: {
+            marketplaceRefresh += 1
             // Listing, updating, delisting, a sale or a schedule change the tabs'
             // readiness, the status and schedule shown here, and the inventory row.
             Task {
@@ -266,7 +268,10 @@ struct ListingEditorView: View {
                 showingMarketplaces = false
             }
         }
-        .sheet(isPresented: $showingListEverywhere, onDismiss: onSaved) {
+        .sheet(isPresented: $showingListEverywhere, onDismiss: {
+            marketplaceRefresh += 1
+            onSaved()
+        }) {
             ListEverywhereSheet(model: model) { marketplace, field in
                 showingListEverywhere = false
                 tab = marketplace
@@ -381,7 +386,7 @@ struct ListingEditorView: View {
 
     /// Shows a field a marketplace still needs: on this tab when its form has
     /// it, else on General, where the shared fields live.
-    private func fill(_ path: String, proxy: ScrollViewProxy) {
+    private func fill(_ path: String) {
         if tab != "general", model.forms[tab]?.fields.contains(where: { $0.path == path }) != true,
            FieldAnchor.general.contains(path) {
             tab = "general"

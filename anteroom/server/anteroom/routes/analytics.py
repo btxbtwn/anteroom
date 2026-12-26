@@ -311,9 +311,11 @@ async def get_hosted_analytics(
     timezone: str = Query("UTC", max_length=100),
 ):
     # A range like the last 30 days moves with the clock, not only with changes.
-    return await request.app.state.seller_reads.read(
-        f"analytics:{span}:{start}:{end}:{timezone}", lambda db: _analytics(db, span, start, end, timezone, release=True),
-        refresh_seconds=60)
+    return await request.app.state.seller_reads.read_response(
+        request, f"analytics:{span}:{start}:{end}:{timezone}",
+        lambda db: _analytics(db, span, start, end, timezone, release=True),
+        refresh_seconds=60,
+    )
 
 
 @hosted_router.get("/overview", response_model=OverviewResponse)
@@ -327,8 +329,10 @@ async def get_hosted_overview(
 ):
     _check_overview(start, end, marketplace)
     response.headers["Cache-Control"] = "no-store"
-    return await request.app.state.seller_reads.read(
-        f"overview:{start}:{end}:{marketplace}:{timezone}", lambda db: _overview(db, start, end, marketplace, timezone))
+    return await request.app.state.seller_reads.read_response(
+        request, f"overview:{start}:{end}:{marketplace}:{timezone}",
+        lambda db: _overview(db, start, end, marketplace, timezone),
+    )
 
 
 @router.get("/generation-timings")

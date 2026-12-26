@@ -6,7 +6,6 @@ from datetime import timedelta
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
 from test_hosted_marketplaces import _fake_vault
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.models.conversation import utcnow
 from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferRule

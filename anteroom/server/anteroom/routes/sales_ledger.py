@@ -49,8 +49,9 @@ async def hosted_records(request: Request, response: Response, start: date, end:
     if conversation_id is not None:
         return await in_seller_session(request, load)
     # The kind of each answer stays in the name; the search text is never logged.
-    return await request.app.state.seller_reads.read(
-        f"ledger:{start}:{end}:{marketplace}:{page}:{attention}:{sort}:{timezone}:{q}", load)
+    return await request.app.state.seller_reads.read_response(
+        request, f"ledger:{start}:{end}:{marketplace}:{page}:{attention}:{sort}:{timezone}:{q}", load,
+    )
 
 
 @router.get("/export/sales.csv")

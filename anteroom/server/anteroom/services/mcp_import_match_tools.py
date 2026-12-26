@@ -20,11 +20,12 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from anteroom.services import import_reviews
+from anteroom.services.mcp_marketplace_tools import NAMES as _NAMES
+from anteroom.services.mcp_photo_tools import results_with_placeholder
 from anteroom.services.mcp_schema import WRITE_ANNOTATIONS, prop, tool_def
 
 _LINK_PLACEHOLDER = "_anteroom_import_link"
 
-_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 _REVIEW_ID = prop("string", "The review ID from get_import_matches.")
 
 TOOLS: list[dict[str, Any]] = [
@@ -115,13 +116,7 @@ HANDLERS = {
 
 def pending_links(body: Any) -> list[dict[str, Any]]:
     """The tool results in a response that still have to link a listing."""
-    found = []
-    for response in body if isinstance(body, list) else [body]:
-        result = response.get("result") if isinstance(response, dict) else None
-        content = result.get("content") if isinstance(result, dict) else None
-        if isinstance(content, list) and any(isinstance(item, dict) and _LINK_PLACEHOLDER in item for item in content):
-            found.append(result)
-    return found
+    return results_with_placeholder(body, _LINK_PLACEHOLDER)
 
 
 def _remaining(deadline: float) -> float:

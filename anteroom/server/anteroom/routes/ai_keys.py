@@ -9,6 +9,7 @@ from fastapi.responses import HTMLResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from anteroom.providers.base import normalize_api_key
 from anteroom.services.ai_key_catalog import KEY_PROVIDERS, key_provider
 
 router = APIRouter()
@@ -98,9 +99,7 @@ def set_ai_key(provider_id: str, config: AIKeyConfig):
     from anteroom.services.keychain import set_ai_key as save_key
 
     _spec(provider_id)
-    key = config.api_key.strip().strip('"').strip("'")
-    if key.lower().startswith("bearer "):
-        key = key[7:].strip()
+    key = normalize_api_key(config.api_key)
     if not key:
         raise HTTPException(400, "API key is required")
     save_key(provider_id, key)

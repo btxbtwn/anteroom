@@ -119,16 +119,32 @@ function summarizeMissingFields(
   return `Saved to the listing JSON:\n${lines.map((line) => `- ${line}`).join("\n")}`;
 }
 
-function stripJsonPayloads(text: string): string {
-  let visible = text.replace(/```(?:json)?\s*[\s\S]*?(```|$)/gi, "\n");
-  visible = visible.replace(/\n\s*\[[\s\S]*$/, "\n").replace(/\n\s*\{[\s\S]*$/, "\n").trim();
-  if (/^[[{]/.test(visible)) return "";
-  return visible;
-}
+// Match JSON starts, including partial listing and patch streams, without
+// treating Markdown links or bracketed notes as the start of a payload.
+const JSON_START = /^(?:\{\s*(?:"|\}|$)|\[\s*(?:\{|\]|"|\[|$))/;
 
 function looksLikeJsonStream(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.startsWith("[") || trimmed.startsWith("{") || /```json/i.test(text);
+  return JSON_START.test(text.trimStart()) || /^```json\b/i.test(text.trimStart());
+}
+
+function stripJsonPayloads(text: string): string {
+  const parts = text.split(/(```[\s\S]*?(?:```|$))/);
+  let visible = "";
+  for (const part of parts) {
+    if (part.startsWith("```")) {
+      const body = part.slice(3).replace(/```$/, "").trim();
+      visible += /^json\b/i.test(body) || JSON_START.test(body) ? "\n" : part;
+      continue;
+    }
+    const lines = part.split("\n");
+    const start = lines.findIndex(line => JSON_START.test(line.trimStart()));
+    if (start < 0) visible += part;
+    else {
+      visible += lines.slice(0, start).join("\n");
+      break;
+    }
+  }
+  return visible.trim();
 }
 
 export function assistantDisplayText(text: string): string {

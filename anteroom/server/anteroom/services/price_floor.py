@@ -113,7 +113,7 @@ class PriceFloorReader:
         rows = []
         for statement in statements:
             rows.extend(db.execute(statement))
-        rows.sort(key=lambda row: (row[4] or datetime.min.replace(tzinfo=UTC), row[0], row[1]))
+        rows.sort(key=lambda row: (row[4], row[0], row[1]))
         for item_id, marketplace, raw_old, raw_new, created_at in rows:
             key = (item_id, marketplace)
             old_price = _positive_price(raw_old)

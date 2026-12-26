@@ -101,7 +101,8 @@ def test_fractional_and_numeric_sizes_are_idempotent_in_readiness_fixes():
         listing = {"title": title, "brand": brand, "size": size, "price": 40}
         assert apply_send_readiness_fixes(listing) is True
         assert listing["title"].count(size) == 1, listing["title"]
-        assert listing["title"] != title or title.count(size) == 1
+        expected = "Classic Blazer Navy Wool" if size == "44" else "Classic Dress Shirt White Cotton"
+        assert listing["title"] == f"{brand} {size} {expected}"
         before = listing["title"]
         apply_send_readiness_fixes(listing)
         assert listing["title"] == before
@@ -326,11 +327,11 @@ def test_chest_size_parses_mixed_fraction_and_ignores_full_chest_labels():
     assert width["ebay_specifics"]["Chest Size"] == "52 in"
 
 
-@pytest.mark.parametrize("general_size,title,ebay_size", [
-    ("16 1/2-34", "Tommy Hilfiger 16.5 34 Classic Dress Shirt White Cotton", "16.5"),
-    ("44", "Juilliard 44 Classic Dress Shirt Navy Cotton", "44"),
+@pytest.mark.parametrize("general_size,title", [
+    pytest.param("16 1/2-34", "Tommy Hilfiger 16.5 34 Classic Dress Shirt White Cotton", id="16 1/2-34-Tommy Hilfiger 16.5 34 Classic Dress Shirt White Cotton-16.5"),
+    pytest.param("44", "Juilliard 44 Classic Dress Shirt Navy Cotton", id="44-Juilliard 44 Classic Dress Shirt Navy Cotton-44"),
 ])
-def test_blank_required_marketplace_sizes_block_send(general_size, title, ebay_size):
+def test_blank_required_marketplace_sizes_block_send(general_size, title):
     listing = _listing(
         title=title,
         size=general_size,

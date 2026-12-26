@@ -152,7 +152,7 @@ function whole(value: string, low: number, high: number): number | null {
   return number >= low && number <= high ? number : null;
 }
 
-function parseWaterfall(steps: WaterfallStepDraft[]): { steps: WaterfallStep[] } | { error: string } {
+function parseWaterfall(steps: WaterfallStepDraft[], marketplace: PromotionMarketplace): { steps: WaterfallStep[] } | { error: string } {
   const parsed: WaterfallStep[] = [];
   for (let i = 0; i < steps.length; i++) {
     const raw = steps[i]!;
@@ -169,6 +169,7 @@ function parseWaterfall(steps: WaterfallStepDraft[]): { steps: WaterfallStep[] }
     parsed.push({
       discount_percent: discount,
       delay_minutes: delay,
+      ...(marketplace === "poshmark" && raw.shippingLabel.trim() ? { shipping_label: raw.shippingLabel.trim() } : {}),
     });
   }
   return { steps: parsed };
@@ -253,7 +254,7 @@ export function bodyFromPromotionForm(
 
   let waterfallSteps: WaterfallStep[] | null = null;
   if (form.waterfallSteps.length) {
-    const parsed = parseWaterfall(form.waterfallSteps);
+    const parsed = parseWaterfall(form.waterfallSteps, form.marketplace);
     if ("error" in parsed) return parsed;
     waterfallSteps = parsed.steps;
   }
@@ -299,14 +300,16 @@ export function withListing(form: PromotionAutomationForm, conversationId: strin
   return { ...form, excludedIds: include ? drop(form.excludedIds) : [...drop(form.excludedIds), conversationId] };
 }
 
-export function describeWaterfall(steps: readonly WaterfallStep[] | null | undefined): string {
+export function describeWaterfall(steps: readonly WaterfallStep[] | null | undefined, defaultShipping?: string | null): string {
   if (!steps || !steps.length) return "";
   return steps
     .map((step) => {
       const delay = step.delay_minutes >= 60 && step.delay_minutes % 60 === 0
         ? `${step.delay_minutes / 60}h`
         : `${step.delay_minutes}m`;
-      return `${step.discount_percent}% after ${delay}`;
+      const label = step.shipping_label || defaultShipping;
+      const shipping = label ? `, shipping discount “${label}”` : "";
+      return `${step.discount_percent}% after ${delay}${shipping}`;
     })
     .join(" → ");
 }
@@ -331,9 +334,9 @@ export function describePromotionAutomation(row: PromotionAutomation): string {
     if (cfg.unsubscribe_live_shows) parts.push("unsubscribe Live Shows");
     return `Poshmark automatic follows at ${row.times.join(", ")} (${row.timezone}) · ${parts.join(" · ") || "default caps"}`;
   }
-  const waterfallText = describeWaterfall(row.waterfall_steps);
+  const waterfallText = describeWaterfall(row.waterfall_steps, row.shipping_label);
   const discountText = waterfallText ? `Offer sequence (${waterfallText})` : `${row.discount_percent}% off`;
-  const shipping = row.marketplace === "poshmark" ? ` · ${row.shipping_label ? `shipping discount “${row.shipping_label}”` : "no shipping discount"}` : "";
+  const shipping = row.marketplace === "poshmark" && !waterfallText ? ` · ${row.shipping_label ? `shipping discount “${row.shipping_label}”` : "no shipping discount"}` : "";
   if (row.action === "bundle_offer") {
     return `Private bundle offers · ${discountText} on ${scope}${excluded}${age} · waits ${row.bundle_pause_minutes ?? 5}m after like activity · `
       + `${row.bundle_min_items ?? 1}+ items · ${describePromotionMinimum(row)}${shipping}`;

@@ -171,7 +171,6 @@ def test_internal_invoke_reaches_only_that_sellers_mac(monkeypatch, subscription
             response = await task
             assert response.status_code == 200
             assert response.json() == {'ok': True, 'result': 7, 'model': 'l'}
-            task.cancel()
 
     asyncio.run(run())
 
@@ -373,5 +372,5 @@ def test_expired_device_route_cache_entries_are_swept_without_reuse(monkeypatch)
     key = ('m', 1, 'owner', 'chrome')
     device_routes._route_cache[key] = (90.0, device_routes.DeviceRoute('m', 'http://127.0.0.1:8080', True))
     device_routes._last_route_sweep = 0.0
-    assert device_routes.prune_route_cache() == 1
+    device_routes._cached_owned_route(('other', 1, 'owner', 'chrome'))
     assert device_routes._route_cache == {}

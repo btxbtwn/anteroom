@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -20,7 +20,6 @@ from anteroom.services import home_dashboard, inventory_analytics, sales_ledger,
 from anteroom.services.seller_email_content import AlertCard
 from anteroom.services.seller_email_preferences import SellerEmailPreferences
 
-WEEKDAY_LABELS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _UNRESOLVED_PROMOTION_STATES = ("preview", "sending", "unknown", "failed")
 _CANCELLED_ORDER_STATES = frozenset({"cancelled", "cancellation_pending"})
 _REQUIRED_SALE_FIELDS = ("item_revenue", "shipping_credit", "fees", "shipping_cost", "item_cost")
@@ -57,42 +56,6 @@ def due_day(preferences: SellerEmailPreferences, now: datetime) -> date | None:
 
 def week_key(day: date) -> str:
     return f"weekly:{day.isoformat()}"
-
-
-def _day_start(day: date, tz: ZoneInfo) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=tz).astimezone(UTC)
-
-
-def _day_bounds(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
-    start = _day_start(day, tz)
-    end = _day_start(day + timedelta(days=1), tz)
-    return start, end
-
-
-def _period_window(period: str, today: date) -> tuple[date, date]:
-    if period == "weekly":
-        start = today - timedelta(days=today.weekday())
-        return start, start + timedelta(days=6)
-    if period == "monthly":
-        start = today.replace(day=1)
-        end = (start.replace(year=start.year + 1, month=1) if start.month == 12
-               else start.replace(month=start.month + 1, day=1)) - timedelta(days=1)
-        return start, end
-    if period == "quarterly":
-        first_month = ((today.month - 1) // 3) * 3 + 1
-        start = today.replace(month=first_month, day=1)
-        next_month = first_month + 3
-        end = (start.replace(year=start.year + 1, month=1, day=1) if next_month > 12
-               else start.replace(month=next_month, day=1)) - timedelta(days=1)
-        return start, end
-    start = today.replace(month=1, day=1)
-    return start, today.replace(month=12, day=31)
-
-
-def _utc(value: datetime | None) -> datetime | None:
-    if not isinstance(value, datetime):
-        return None
-    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _cents(raw: object) -> int:
@@ -161,9 +124,9 @@ def _goal_lines(
     for goal in goals:
         if goal.period not in GOAL_PERIODS:
             continue
-        start_day, end_day = _period_window(goal.period, local_today)
-        start_utc, _ = _day_bounds(start_day, tz)
-        _, end_utc = _day_bounds(end_day, tz)
+        start_day, end_day = home_dashboard.period_window(goal.period, local_today)
+        start_utc, _ = home_dashboard._day_bounds_utc(start_day, tz)
+        _, end_utc = home_dashboard._day_bounds_utc(end_day, tz)
         min_start = start_utc if min_start is None else min(min_start, start_utc)
         max_end = end_utc if max_end is None else max(max_end, end_utc)
     direct_listed_rows = []
@@ -199,8 +162,8 @@ def _goal_lines(
             current, target = f"{progress['current']:g}", f"{progress['target']:g}"
         note = f" ({progress['note']})" if progress.get("note") else ""
         lines.append(f"- {progress['label']}: {current} of {target} ({progress['pace']}){note}")
-        if progress.get("current") is None or progress.get("note"):
-            notes.append(progress.get("note") or f"{progress['label']} has incomplete data.")
+        if progress.get("note"):
+            notes.append(progress["note"])
     return lines, notes
 
 
@@ -231,7 +194,7 @@ def _sales_summary_lines(current: dict, previous: dict, include_prices: bool) ->
     return lines
 
 
-def build(db: Session, owner: str, now: datetime, preferences: SellerEmailPreferences) -> WeeklyReview:
+def build(db: Session, now: datetime, preferences: SellerEmailPreferences) -> WeeklyReview:
     """Build the deterministic weekly review and its email cards."""
     tz = _zone(preferences)
     clock = _as_utc(now)
@@ -249,9 +212,10 @@ def build(db: Session, owner: str, now: datetime, preferences: SellerEmailPrefer
     stale_days = user_settings.get_stale_listing_days()
     stale = []
     for row in active:
-        listed_at = _utc(row.listed_at)
-        if listed_at is not None and (clock - listed_at).days >= stale_days:
-            stale.append((row, (clock - listed_at).days))
+        if isinstance(row.listed_at, datetime):
+            age = (clock - _as_utc(row.listed_at)).days
+            if age >= stale_days:
+                stale.append((row, age))
     stale.sort(key=lambda item: item[1], reverse=True)
     sold_count = sum(1 for row in rows if row.status == "sold" and row.sold_at is not None)
     sell_through = round((sold_count / (sold_count + len(active))) * 100.0, 1) if sold_count + len(active) else 0.0

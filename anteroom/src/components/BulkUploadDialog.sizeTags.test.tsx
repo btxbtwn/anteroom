@@ -35,7 +35,7 @@ async function settle(check: () => void) {
   });
 }
 
-async function openDialog(onConfirm = vi.fn(), dialogGroups = groups) {
+async function openDialog(onConfirm = vi.fn(), dialogGroups = groups, runtime = desktopRuntime) {
   vi.spyOn(api.conversations, "list").mockResolvedValue([]);
   vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
   vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
@@ -44,7 +44,7 @@ async function openDialog(onConfirm = vi.fn(), dialogGroups = groups) {
   document.body.append(host);
   const root = createRoot(host);
   await act(async () => root.render(
-    <WorkspaceRuntimeProvider value={desktopRuntime}>
+    <WorkspaceRuntimeProvider value={runtime}>
       <QueryClientProvider client={client}>
         <BulkUploadDialog groups={dialogGroups} onCancel={vi.fn()} onConfirm={onConfirm} />
       </QueryClientProvider>
@@ -123,22 +123,7 @@ it("clears a tag size when its photos change and ignores a reading of the earlie
   const read = vi.spyOn(api.sizeTags, "read")
     .mockResolvedValueOnce(tagReads.Shorts!).mockResolvedValueOnce(tagReads.Jeans!).mockResolvedValueOnce(tagReads.Tee!);
   const twoPhotos = groups.map((group) => ({ ...group, files: [...group.files, new File(["y"], `${group.folder}-2.jpg`, { type: "image/jpeg" })] }));
-  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
-  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
-  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => root.render(
-    <WorkspaceRuntimeProvider value={desktopRuntime}>
-      <QueryClientProvider client={client}>
-        <BulkUploadDialog groups={twoPhotos} onCancel={vi.fn()} onConfirm={vi.fn()} />
-      </QueryClientProvider>
-    </WorkspaceRuntimeProvider>,
-  ));
-  const size = (title: string) => document.querySelector<HTMLInputElement>(`[aria-label="Size for ${title}"]`)!;
-  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name)!;
+  const { root, size, button } = await openDialog(vi.fn(), twoPhotos);
   try {
     await act(async () => button("Read size tags").click());
     await settle(() => expect(size("Shorts").value).toBe("0"));
@@ -308,52 +293,7 @@ it("never shows the provider or model in reading notes", async () => {
 });
 
 it("paces hosted uploads without limiting concurrent model reads, cancels queued reads on photo removal, and aborts on unmount", async () => {
-  const { installHostedApiSession } = await import("../api/transport");
-  const requests: FakeDialogXhr[] = [];
-  class FakeDialogXhr {
-    url = "";
-    status = 0;
-    statusText = "";
-    responseText = "";
-    readyState = 0;
-    aborted = false;
-    sentFiles: string[] = [];
-    private uploadLoadend: (() => void) | null = null;
-    upload = {
-      addEventListener: (event: string, cb: () => void) => {
-        if (event === "loadend") this.uploadLoadend = cb;
-      },
-    };
-    onreadystatechange: (() => void) | null = null;
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    ontimeout: (() => void) | null = null;
-    onabort: (() => void) | null = null;
-    constructor() { requests.push(this); }
-    open(_method: string, url: string) { this.url = url; }
-    setRequestHeader() {}
-    getAllResponseHeaders() { return "Content-Type: application/json\r\n"; }
-    send(body: FormData) {
-      this.sentFiles = body.getAll("files").map((entry) => (entry as File).name);
-    }
-    finishUpload() { this.uploadLoadend?.(); }
-    respond(status: number, body: unknown) {
-      this.status = status;
-      this.responseText = JSON.stringify(body);
-      this.readyState = 4;
-      this.onreadystatechange?.();
-      this.onload?.();
-    }
-    abort() { this.aborted = true; this.onabort?.(); }
-  }
-
-  vi.stubGlobal("XMLHttpRequest", FakeDialogXhr);
-  const uninstall = installHostedApiSession({
-    seller: "seller-1",
-    origin: "https://anteroom.example",
-    accessToken: async () => "token",
-    unauthorized: vi.fn(),
-  });
+  const { requests, uninstall } = await hostedUploads();
   const threeGroups = ["Item 1", "Item 2", "Item 3"].map((folder) => ({
     folder,
     files: [
@@ -362,23 +302,8 @@ it("paces hosted uploads without limiting concurrent model reads, cancels queued
     ],
   }));
   const hostedRuntime = { ...desktopRuntime, hosted: true };
-  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
-  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
-  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
   try {
-    await act(async () => root.render(
-      <WorkspaceRuntimeProvider value={hostedRuntime}>
-        <QueryClientProvider client={client}>
-          <BulkUploadDialog groups={threeGroups} onCancel={vi.fn()} onConfirm={vi.fn()} />
-        </QueryClientProvider>
-      </WorkspaceRuntimeProvider>,
-    ));
-    const size = (title: string) => document.querySelector<HTMLInputElement>(`[aria-label="Size for ${title}"]`)!;
-    const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name)!;
+    const { root, size, button } = await openDialog(vi.fn(), threeGroups, hostedRuntime);
 
     // Start a hosted size-tag batch of 3 items: only Item 1 starts uploading initially.
     await act(async () => button("Read size tags").click());
@@ -443,54 +368,7 @@ it("paces hosted uploads without limiting concurrent model reads, cancels queued
 });
 
 it("cancels a queued measurement read when photos are reordered so the old order is not uploaded", async () => {
-  const { installHostedApiSession } = await import("../api/transport");
-  const requests: Array<{
-    sentFiles: string[];
-    finishUpload: () => void;
-    respond: (status: number, body: unknown) => void;
-  }> = [];
-  class FakeReorderXhr {
-    status = 0;
-    statusText = "";
-    responseText = "";
-    readyState = 0;
-    sentFiles: string[] = [];
-    private uploadLoadend: (() => void) | null = null;
-    upload = {
-      addEventListener: (event: string, cb: () => void) => {
-        if (event === "loadend") this.uploadLoadend = cb;
-      },
-    };
-    onreadystatechange: (() => void) | null = null;
-    onload: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    ontimeout: (() => void) | null = null;
-    onabort: (() => void) | null = null;
-    constructor() { requests.push(this); }
-    open() {}
-    setRequestHeader() {}
-    getAllResponseHeaders() { return "Content-Type: application/json\r\n"; }
-    send(body: FormData) {
-      this.sentFiles = body.getAll("files").map((entry) => (entry as File).name);
-    }
-    finishUpload() { this.uploadLoadend?.(); }
-    respond(status: number, body: unknown) {
-      this.status = status;
-      this.responseText = JSON.stringify(body);
-      this.readyState = 4;
-      this.onreadystatechange?.();
-      this.onload?.();
-    }
-    abort() { this.onabort?.(); }
-  }
-
-  vi.stubGlobal("XMLHttpRequest", FakeReorderXhr);
-  const uninstall = installHostedApiSession({
-    seller: "seller-1",
-    origin: "https://anteroom.example",
-    accessToken: async () => "token",
-    unauthorized: vi.fn(),
-  });
+  const { requests, uninstall } = await hostedUploads();
   const twoGroups = ["Item 1", "Item 2"].map((folder) => ({
     folder,
     files: [
@@ -499,22 +377,8 @@ it("cancels a queued measurement read when photos are reordered so the old order
     ],
   }));
   const hostedRuntime = { ...desktopRuntime, hosted: true };
-  vi.spyOn(api.conversations, "list").mockResolvedValue([]);
-  vi.spyOn(api.settings, "ui").mockResolvedValue({ recent_vendoo_labels: [], hidden_vendoo_labels: [], label_colors: {} } as never);
-  vi.spyOn(api.businessExpenses, "labelCosts").mockResolvedValue({ pools: [], available_labels: [] });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
   try {
-    await act(async () => root.render(
-      <WorkspaceRuntimeProvider value={hostedRuntime}>
-        <QueryClientProvider client={client}>
-          <BulkUploadDialog groups={twoGroups} onCancel={vi.fn()} onConfirm={vi.fn()} />
-        </QueryClientProvider>
-      </WorkspaceRuntimeProvider>,
-    ));
-    const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name)!;
+    const { root, button } = await openDialog(vi.fn(), twoGroups, hostedRuntime);
 
     await act(async () => button("Read measurements").click());
     await vi.waitFor(() => expect(requests).toHaveLength(1));
@@ -558,3 +422,53 @@ it("cancels a queued measurement read when photos are reordered so the old order
     vi.unstubAllGlobals();
   }
 });
+
+async function hostedUploads() {
+  const { installHostedApiSession } = await import("../api/transport");
+  const requests: FakeDialogXhr[] = [];
+  class FakeDialogXhr {
+    url = "";
+    status = 0;
+    statusText = "";
+    responseText = "";
+    readyState = 0;
+    aborted = false;
+    sentFiles: string[] = [];
+    private uploadLoadend: (() => void) | null = null;
+    upload = {
+      addEventListener: (event: string, cb: () => void) => {
+        if (event === "loadend") this.uploadLoadend = cb;
+      },
+    };
+    onreadystatechange: (() => void) | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    constructor() { requests.push(this); }
+    open(_method: string, url: string) { this.url = url; }
+    setRequestHeader() {}
+    getAllResponseHeaders() { return "Content-Type: application/json\r\n"; }
+    send(body: FormData) {
+      this.sentFiles = body.getAll("files").map((entry) => (entry as File).name);
+    }
+    finishUpload() { this.uploadLoadend?.(); }
+    respond(status: number, body: unknown) {
+      this.status = status;
+      this.responseText = JSON.stringify(body);
+      this.readyState = 4;
+      this.onreadystatechange?.();
+      this.onload?.();
+    }
+    abort() { this.aborted = true; this.onabort?.(); }
+  }
+
+  vi.stubGlobal("XMLHttpRequest", FakeDialogXhr);
+  const uninstall = installHostedApiSession({
+    seller: "seller-1",
+    origin: "https://anteroom.example",
+    accessToken: async () => "token",
+    unauthorized: vi.fn(),
+  });
+  return { requests, uninstall };
+}

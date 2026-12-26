@@ -6,10 +6,14 @@ from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
+import hashlib
+import json
 from time import monotonic, perf_counter
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
+from fastapi.encoders import jsonable_encoder
+from pydantic import TypeAdapter
 from sqlalchemy import event, select
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -19,6 +23,7 @@ from anteroom.services.background_tasks import ACTIVE
 from anteroom.services.error_alerts import note_cause
 from anteroom.services.request_timing import note
 from anteroom.services.service_context import current
+from anteroom.version import app_version as _app_version
 
 
 # The topics each snapshot reads; a change to any other topic keeps it.
@@ -230,12 +235,149 @@ def _load(context, read):
     return result
 
 
+_TYPE_ADAPTERS: dict[Any, TypeAdapter[Any]] = {}
+
+
+def _snapshot_etag(seller_id: str, name: str, version: Any, payload: bytes) -> str:
+    payload_hash = hashlib.sha256(payload).hexdigest()[:24]
+    raw = f'{_app_version()}:{seller_id}:{name}:{version!r}:{payload_hash}'.encode()
+    return f'"{hashlib.sha256(raw).hexdigest()[:24]}"'
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    target = etag.strip()
+    if target.startswith('W/'):
+        target = target[2:].strip()
+    for candidate in if_none_match.split(','):
+        tag = candidate.strip()
+        if tag == '*':
+            return True
+        if tag.startswith('W/'):
+            tag = tag[2:].strip()
+        if tag == target:
+            return True
+    return False
+
+
+def _serialize_snapshot(result: Any, response_model: Any = None) -> bytes:
+    if response_model is not None:
+        adapter = _TYPE_ADAPTERS.get(response_model)
+        if adapter is None:
+            adapter = TypeAdapter(response_model)
+            _TYPE_ADAPTERS[response_model] = adapter
+        return adapter.dump_json(adapter.validate_python(result))
+    return json.dumps(jsonable_encoder(result), separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+
+
+def _note_fast_hit(
+    name: str,
+    *,
+    check_seconds: float,
+    queue_seconds: float,
+    pool_start: str,
+    **extra: Any,
+) -> None:
+    kind = family(name)
+    note(
+        snapshot=kind,
+        checks=1,
+        waits=0,
+        stale_peers=0,
+        builds=0,
+        uncached=0,
+        held=0,
+        check_ms=_ms(check_seconds),
+        queue_ms=_ms(queue_seconds),
+        wait_ms=0,
+        held_ms=0,
+        **{f'build_{phase}_ms': 0 for phase in ('total', 'queue', 'connect', 'db', 'assemble', 'recheck')},
+        build_commits=0,
+        rows_le=0,
+        pool_start=pool_start,
+        pool_end=_pool_use(),
+        **({f'inv_{step}_{metric}': 0
+            for step in INVENTORY_STEPS for metric in ('ms', 'orm_calls')} if name == 'inventory' else {}),
+        **extra,
+    )
+
+
 class SellerReadSnapshots:
     def __init__(self):
         self.completed: OrderedDict[tuple[str, str], tuple[Any, Any, float]] = OrderedDict()
+        self.serialized: OrderedDict[tuple[str, str], tuple[Any, str, bytes, float]] = OrderedDict()
         self.pending: dict[tuple[str, str], asyncio.Task] = {}
         # When each seller's snapshot last started a build, cached or not.
         self.built: OrderedDict[tuple[str, str], float] = OrderedDict()
+
+    async def read_response(
+        self,
+        request: Request,
+        name: str,
+        load: Callable,
+        *,
+        refresh_seconds: float | None = None,
+        response_model: Any = None,
+    ) -> Response:
+        """Serve a cached snapshot with ETag/304 revalidation and cached JSON bytes."""
+        context = current()
+        if context is None:
+            raise HTTPException(401, 'A verified seller session is required')
+        key = context.seller_id, name
+        if_none_match = request.headers.get('if-none-match')
+
+        # Fast path: only probe version before read() when we already have a
+        # live, serialized snapshot tied to the current `completed` entry.
+        # Cold reads (or after `completed.clear()`) go straight to `self.read()`
+        # so they never issue an extra `_version` query or bypass a rebuild.
+        completed = self.completed.get(key)
+        encoded = self.serialized.get(key)
+        now = monotonic()
+        if (
+            completed is not None
+            and encoded is not None
+            and encoded[0] == completed[0]
+            and encoded[3] == completed[2]
+            and (refresh_seconds is None or now - encoded[3] < refresh_seconds)
+        ):
+            pool_start = _pool_use()
+            try:
+                version, queued, ran = await _in_thread(_version, context, name)
+            except SQLAlchemyError as exc:
+                note_cause(exc)
+                raise HTTPException(503, 'Cloud data is temporarily unavailable', headers={
+                    'Retry-After': '5', 'X-Anteroom-Reason': 'database_unavailable'}) from None
+            if version == encoded[0]:
+                etag = encoded[1]
+                headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
+                if key in self.completed:
+                    self.completed.move_to_end(key)
+                if key in self.serialized:
+                    self.serialized.move_to_end(key)
+                if if_none_match and _etag_matches(if_none_match, etag):
+                    _note_fast_hit(name, check_seconds=ran, queue_seconds=queued, pool_start=pool_start, etag_304=1)
+                    return Response(status_code=304, headers=headers)
+                _note_fast_hit(name, check_seconds=ran, queue_seconds=queued, pool_start=pool_start, json_cache_hit=1)
+                return Response(content=encoded[2], media_type='application/json', headers=headers)
+
+        result = await self.read(name, load, refresh_seconds=refresh_seconds)
+        payload = _serialize_snapshot(result, response_model=response_model)
+        completed = self.completed.get(key)
+        if completed is not None:
+            cached_version, _cached_result, cached_ts = completed
+            etag = _snapshot_etag(context.seller_id, name, cached_version, payload)
+            self.serialized[key] = (cached_version, etag, payload, cached_ts)
+            self.serialized.move_to_end(key)
+            while len(self.serialized) > 128:
+                self.serialized.popitem(last=False)
+        else:
+            etag = _snapshot_etag(context.seller_id, name, None, payload)
+        headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
+        if if_none_match and _etag_matches(if_none_match, etag):
+            note(snapshot=family(name), etag_304=1)
+            return Response(status_code=304, headers=headers)
+        return Response(content=payload, media_type='application/json', headers=headers)
 
     async def read(self, name: str, load: Callable, *, refresh_seconds: float | None = None):
         requested_at = perf_counter()

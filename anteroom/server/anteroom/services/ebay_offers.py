@@ -717,8 +717,31 @@ def _policy_step_for_listing(db: Session, seller: str, listing_id: str, steps: l
     return int(nxt["discount_percent"]), int(nxt["step"])
 
 
-def _enabled_rules(db: Session, seller: str) -> list[str]:
-    return [rule.id for rule in db.query(EbayOfferRule).filter_by(account_id=seller, enabled=True).all()]
+def _policy_item_step(
+    db: Session,
+    seller: str,
+    approval: str | None,
+    listing_id: str,
+    discount: int,
+    steps: list[dict] | None,
+) -> tuple[bool, int | None, int | None]:
+    """Re-verify the policy approval and resolve any waterfall step in one session."""
+    current = _policy(db, seller)
+    if current is None or current[0] != approval:
+        return False, None, None
+    if not steps:
+        return True, discount, None
+    step_discount, step_num = _policy_step_for_listing(db, seller, listing_id, steps)
+    return True, step_discount, step_num
+
+
+def _enabled_rules(db: Session, seller: str) -> list[tuple[str, str]]:
+    return [
+        (rule_id, listing_id)
+        for rule_id, listing_id in db.query(EbayOfferRule.id, EbayOfferRule.listing_id)
+        .filter_by(account_id=seller, enabled=True)
+        .all()
+    ]
 
 
 def _rule_target(db: Session, rule_id: str, eligible: set[str]) -> tuple[str | None, str, int, int | None] | None:
@@ -755,17 +778,14 @@ async def run_automation() -> None:
                     break
                 if item["listingId"] not in eligible:
                     continue
-                current = await in_worker_session(_policy, seller)
-                if current is None or current[0] != approval:
+                policy_active, step_discount_opt, step_num = await in_worker_session(
+                    _policy_item_step, seller, approval, item["listingId"], discount, policy_steps,
+                )
+                if not policy_active:
                     break
-                step_discount, step_num = discount, None
-                if policy_steps:
-                    step_discount_opt, step_num_opt = await in_worker_session(
-                        _policy_step_for_listing, seller, item["listingId"], policy_steps,
-                    )
-                    if step_num_opt == -1 or step_discount_opt is None:
-                        continue
-                    step_discount, step_num = step_discount_opt, step_num_opt
+                if step_num == -1 or step_discount_opt is None:
+                    continue
+                step_discount = step_discount_opt
                 result = await preview(
                     [{"conversation_id": item["conversationId"], "minimum_price": minimum}],
                     step_discount,
@@ -784,16 +804,18 @@ async def run_automation() -> None:
                         ):
                             break
             return
-        rule_ids = await in_worker_session(_enabled_rules, seller)
-        if not rule_ids:
+        enabled_rules = await in_worker_session(_enabled_rules, seller)
+        if not enabled_rules:
             return
         # One eligibility read for the sweep; recheck immediately before each send.
         eligible = await ebay_api.eligible_items()
         if not eligible:
             return
-        for rule_id in rule_ids:
+        for rule_id, listing_id in enabled_rules:
             if process_handoff.draining():
                 break
+            if listing_id not in eligible:
+                continue
             try:
                 target = await in_worker_session(_rule_target, rule_id, eligible)
                 if target is None:

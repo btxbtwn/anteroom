@@ -12,7 +12,7 @@ from anteroom.main import app
 from anteroom.services import hidden_fields
 
 
-class HiddenFieldsServiceTest(unittest.TestCase):
+class _DataDirTest(unittest.TestCase):
     def setUp(self) -> None:
         self._data = os.environ.get("ANTEROOM_DATA_DIR")
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -25,6 +25,8 @@ class HiddenFieldsServiceTest(unittest.TestCase):
         else:
             os.environ["ANTEROOM_DATA_DIR"] = self._data
 
+
+class HiddenFieldsServiceTest(_DataDirTest):
     def test_hide_always_and_on_one_listing(self):
         always = hidden_fields.hide_field("Etsy", "Custom Property", "always", label="Custom Property")
         self.assertEqual(always["always"], [{"marketplace": "etsy", "field": "custom property", "label": "Custom Property"}])
@@ -108,19 +110,10 @@ class HiddenFieldsServiceTest(unittest.TestCase):
         self.assertEqual(len(hidden_fields.hidden_fields("conv-2")["listing"]), 1)
 
 
-class HiddenFieldsRouteTest(unittest.TestCase):
+class HiddenFieldsRouteTest(_DataDirTest):
     def setUp(self) -> None:
-        self._data = os.environ.get("ANTEROOM_DATA_DIR")
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        os.environ["ANTEROOM_DATA_DIR"] = self.tmp.name
+        super().setUp()
         self.client = TestClient(app)
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-        if self._data is None:
-            os.environ.pop("ANTEROOM_DATA_DIR", None)
-        else:
-            os.environ["ANTEROOM_DATA_DIR"] = self._data
 
     def test_get_put_delete_hidden_fields(self):
         empty = self.client.get("/api/settings/hidden-fields")

@@ -32,21 +32,8 @@ DEPOP_CATEGORY_OPTIONAL_KEYS = (
     "sizeGrouping",
     "material",
 )
-DEPOP_OPTIONAL_DNA_KEYS = frozenset({
-    "sizeGrouping",  # Regular sizing — omit / Does Not Apply
-})
-DEPOP_OPTIONAL_EVIDENCE_KEYS = frozenset({"material"})
 # Keys a model sometimes copies from Depop's shipping form. No code reads them.
 DEPOP_UNREAD_KEYS = ("nationalShipping", "shippingmethod", "shippingMethod")
-DEPOP_OPTIONAL_MUST_FILL_LOOKUPS = frozenset({
-    "source",
-    "age",
-    "style",
-    "occasion",
-    "parcel size",
-    "size grouping",
-    "material",
-})
 
 # Native Depop option values / form labels whose spelling differs from the
 # canonical label stored in Anteroom. Keyed by depop_fields field name.
@@ -73,13 +60,11 @@ def canonical_depop_option(value: Any, field: str, allowed=None) -> str | None:
     if alias is not None:
         return alias
     return canonical_option(text, labels)
-DEPOP_OPTIONAL_DNA_LOOKUPS = frozenset({
-    "size grouping",
-})
+
+
 # Last-resort pads when listing text yields fewer than 3 style cues.
 DEPOP_STYLE_FALLBACKS = ("Casual", "Minimalist", "Indie")
 DEPOP_OCCASION_FALLBACKS = ("Casual", "Going out", "Vacation")
-DEPOP_DEFAULT_OCCASIONS = DEPOP_OCCASION_FALLBACKS
 DEPOP_OCCASION_EBAY_ALIASES = {
     "workwear": "Work", "activewear": "Workout", "formal": "Special Occasion",
     "party/cocktail": "Party", "everyday": "Casual", "travel": "Vacation",
@@ -208,6 +193,14 @@ def _pad_depop_tags(values: list[str], defaults: tuple[str, ...], *, limit: int 
     return kept[:limit]
 
 
+def _tag_inputs(listing: dict, ebay: dict | None, exclude) -> tuple[dict, str, set[str]]:
+    if not isinstance(ebay, dict):
+        raw = listing.get("ebay_specifics")
+        ebay = raw if isinstance(raw, dict) else {}
+    blocked = {str(item) for item in (exclude or ()) if item}
+    return ebay, ebay_season_haystack(listing, ebay), blocked
+
+
 def infer_depop_styles(
     listing: dict | None = None,
     *,
@@ -217,11 +210,7 @@ def infer_depop_styles(
 ) -> list[str]:
     """Pick up to ``limit`` Depop styles from listing text (never a fixed Casual/Retro/Boho trio)."""
     listing = listing if isinstance(listing, dict) else {}
-    if not isinstance(ebay, dict):
-        raw = listing.get("ebay_specifics")
-        ebay = raw if isinstance(raw, dict) else {}
-    hay = ebay_season_haystack(listing, ebay)
-    blocked = {str(item) for item in (exclude or ()) if item}
+    ebay, hay, blocked = _tag_inputs(listing, ebay, exclude)
     scores: dict[str, int] = {name: 0 for name in VALID_DEPOP_STYLE}
 
     # Exact Depop label in the haystack is a strong signal.
@@ -284,11 +273,7 @@ def infer_depop_occasions(
 ) -> list[str]:
     """Pick up to ``limit`` Depop occasions from listing text and known dropdown options."""
     listing = listing if isinstance(listing, dict) else {}
-    if not isinstance(ebay, dict):
-        raw = listing.get("ebay_specifics")
-        ebay = raw if isinstance(raw, dict) else {}
-    hay = ebay_season_haystack(listing, ebay)
-    blocked = {str(item) for item in (exclude or ()) if item}
+    ebay, hay, blocked = _tag_inputs(listing, ebay, exclude)
     seeded: list[str] = []
     for part in as_list(ebay.get("occasion")):
         hit = _map_ebay_occasion_to_depop(str(part))
@@ -625,7 +610,7 @@ def replace_depop_other_size(listing: dict) -> bool:
     updated = {**depop, "size": mapped}
     updated.pop("nativeSizeId", None)
     listing["depop_specifics"] = updated
-    from anteroom.services.seller_overrides import _write_locks, fold_key, locked_paths
+    from anteroom.services.seller_overrides import write_locks, fold_key, locked_paths
 
     locks = locked_paths(listing)
     drop = {
@@ -633,7 +618,7 @@ def replace_depop_other_size(listing: dict) -> bool:
         if path.startswith("depop_specifics.") and fold_key(path.rsplit(".", 1)[-1]) == "size"
     }
     if drop:
-        _write_locks(listing, locks - drop)
+        write_locks(listing, locks - drop)
     return True
 
 
@@ -772,8 +757,7 @@ def invalid_depop_size(listing: dict) -> dict[str, str] | None:
     native_forms = listing.get("_native_forms")
     if isinstance(native_forms, dict) and isinstance(native_forms.get("depop"), dict) and isinstance(native_forms["depop"].get("fields"), list):
         return None
-    category = next((row for row in depop_form.catalog().get("categories") or [] if row.get("id") == category_id), None)
-    options = list(next((row["options"] for row in (category or {}).get("fields") or [] if row.get("id") == "variants"), []) or [])
+    options = depop_form.size_options(category_id)
     if not options:
         return None
     specifics = listing.get("depop_specifics")

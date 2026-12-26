@@ -88,6 +88,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.13"
+          enable-cache: true
+          cache-dependency-glob: anteroom/uv.lock
       - name: Install dependencies and build frontend
         # Install locked Python packages, npm dependencies, and build the
         # frontend before signing certificates or the notarization key touch disk.
@@ -205,13 +207,6 @@ jobs:
           NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
         run: ./scripts/package-macos-app.sh --prebuilt
-      - name: Package standalone subscription connector
-        working-directory: anteroom
-        env:
-          PYTHON: ${{ github.workspace }}/anteroom/.venv/bin/python
-          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
-          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
-        run: ./scripts/package-connector.sh --prebuilt
       - name: Exercise the packaged app on sandbox data
         # Both signed copies run under the hardened runtime: the Developer ID
         # one, and the one signed with the older certificate (or, on pull
@@ -298,10 +293,8 @@ jobs:
         run: |
           set -euo pipefail
           APP="release/Anteroom.app"
-          DETAIL="$(codesign -dv "$APP" 2>&1)"
-          echo "$DETAIL"
-          if [[ "$DETAIL" == *"not signed at all"* ]]; then
-            echo "Packaged app is unsigned." >&2
+          if ! DETAIL="$(codesign -dv "$APP" 2>&1)"; then
+            echo "Could not verify packaged app signature: $DETAIL" >&2
             exit 1
           fi
           if [[ "$DETAIL" == *"Signature=adhoc"* ]]; then
@@ -310,7 +303,7 @@ jobs:
           fi
           PYTHON_FW="$APP/Contents/Frameworks/Python.framework/Versions/3.12/Python"
           if [[ -f "$PYTHON_FW" ]]; then
-            APP_TEAM="$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)"
+            APP_TEAM="$(printf '%s\n' "$DETAIL" | sed -n 's/^TeamIdentifier=//p' | head -1)"
             PY_TEAM="$(codesign -dv "$PYTHON_FW" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)"
             echo "App TeamIdentifier=${APP_TEAM:-none}"
             echo "Python TeamIdentifier=${PY_TEAM:-none}"
@@ -343,7 +336,6 @@ jobs:
               echo "OK: the bridge copy satisfies what installs through 0.1.947 require"
             fi
             xcrun stapler validate "$APP"
-            xcrun stapler validate "release/Anteroom Connector.app"
           fi
       - name: Keep the release files for publishing
         if: github.ref == 'refs/heads/main'
@@ -353,7 +345,6 @@ jobs:
           path: |
             anteroom/release/Anteroom-macos.zip
             anteroom/release/List-This-Studio-macos.zip
-            anteroom/release/Anteroom-Connector-macos.zip
             anteroom/release/build_info.json
             anteroom/release/bridge/Anteroom-macos.zip
             anteroom/release/bridge/build_info.json
@@ -365,9 +356,122 @@ jobs:
           rm -rf "$RUNNER_TEMP/notary"
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
+  package-connector:
+    name: Package standalone connector
+    needs: pending-notes
+    runs-on: macos-15
+    if: github.event_name != 'push' || needs.pending-notes.outputs.pending != 'true'
+    environment: ${{ github.event_name != 'pull_request' && 'release' || '' }}
+    permissions:
+      contents: read
+    env:
+      MACOS_REQUIRE_NOTARIZATION: ${{ github.event_name != 'pull_request' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.13"
+          enable-cache: true
+          cache-dependency-glob: anteroom/uv.lock
+      - name: Install locked Python dependencies
+        working-directory: anteroom
+        env:
+          PYTHON: ${{ github.workspace }}/anteroom/.venv/bin/python
+        run: |
+          python -m venv .venv
+          ./scripts/install-locked.sh "$PYTHON" package
+      - name: Import signing certificate
+        env:
+          CERT_P12_BASE64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          identities() {
+            security find-identity -p codesigning "$KEYCHAIN" | awk '/^ *[0-9]+\) [0-9A-F]{40} /{print $2}' | sort -u
+          }
+          if [[ -z "$CERT_P12_BASE64" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+              echo "MACOS_SIGNING_CERT_P12_BASE64 is required to preserve Keychain access across releases." >&2
+              exit 1
+            fi
+            CERT_PASSWORD="$(openssl rand -hex 16)"
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+              -subj "/CN=Anteroom Test Signing/" \
+              -addext "extendedKeyUsage=codeSigning" \
+              -addext "keyUsage=digitalSignature" \
+              -keyout "$RUNNER_TEMP/signing.key" -out "$RUNNER_TEMP/signing.crt"
+            openssl pkcs12 -export -inkey "$RUNNER_TEMP/signing.key" \
+              -in "$RUNNER_TEMP/signing.crt" -out "$RUNNER_TEMP/signing.p12" \
+              -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -passout "pass:$CERT_PASSWORD"
+            rm -f "$RUNNER_TEMP/signing.key" "$RUNNER_TEMP/signing.crt"
+          else
+            echo "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          fi
+          before="$(identities)"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm -f "$RUNNER_TEMP/signing.p12"
+          after="$(identities)"
+          IDENTITY="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep . || true)"
+          if [[ "$(printf '%s\n' "$IDENTITY" | grep -c .)" != "1" ]]; then
+            echo "MACOS_SIGNING_CERT_P12_BASE64 must hold exactly one code-signing certificate with its private key." >&2
+            exit 1
+          fi
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          security find-identity -p codesigning "$KEYCHAIN"
+          echo "MACOS_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+      - name: Write the notarization key
+        if: github.event_name != 'pull_request'
+        env:
+          NOTARY_API_KEY_P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+        run: |
+          if [[ -z "$NOTARY_API_KEY_P8" ]]; then
+            echo "::error title=No notarization key::Add NOTARY_API_KEY_P8, NOTARY_API_KEY_ID and NOTARY_API_ISSUER_ID to the release environment, then re-run this workflow."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/notary"
+          printf '%s\n' "$NOTARY_API_KEY_P8" > "$RUNNER_TEMP/notary/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/notary/AuthKey.p8"
+          echo "NOTARY_API_KEY_PATH=$RUNNER_TEMP/notary/AuthKey.p8" >> "$GITHUB_ENV"
+      - name: Package standalone subscription connector
+        working-directory: anteroom
+        env:
+          PYTHON: ${{ github.workspace }}/anteroom/.venv/bin/python
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: ./scripts/package-connector.sh --prebuilt
+      - name: Validate connector notarization ticket
+        if: github.event_name != 'pull_request'
+        working-directory: anteroom
+        run: xcrun stapler validate "release/Anteroom Connector.app"
+      - name: Keep the connector release file for publishing
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-macos-connector-release
+          path: anteroom/release/Anteroom-Connector-macos.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/notary"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+
   publish:
     name: Publish GitHub release
-    needs: package
+    needs: [package, package-connector]
     # Only main publishes; this is the one job that can write to the repository.
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -383,6 +487,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: studio-macos-release
+          path: anteroom/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: studio-macos-connector-release
           path: anteroom/release
       - name: Publish GitHub release
         working-directory: anteroom

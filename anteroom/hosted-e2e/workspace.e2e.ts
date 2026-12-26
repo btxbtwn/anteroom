@@ -1,14 +1,27 @@
 import { randomUUID } from "node:crypto";
-import { test, expect } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { showStatusTab } from "../e2e/fixtures";
 
 const api = `http://127.0.0.1:${process.env.ANTEROOM_PORT || "4341"}`;
 const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2L8AAAAASUVORK5CYII=", "base64");
 
+async function authHeaders(request: APIRequestContext, seller = "alice") {
+  const login = await request.post(`${api}/local/auth/v1/token?grant_type=password`, {
+    data: { email: `${seller}@sandbox.test`, password: "sandbox" },
+  });
+  const session = await login.json();
+  return { Authorization: `Bearer ${session.access_token}` };
+}
+
+async function signIn(page: Page) {
+  await page.goto("/?sign-in");
+  await page.getByLabel("Email address").fill("alice@sandbox.test");
+  await page.getByLabel("Password").fill("sandbox");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+
 test("a signed-in seller opens a hosted draft and other sellers cannot see its photos", async ({ page, request }, info) => {
-  const login = await request.post(`${api}/local/auth/v1/token?grant_type=password`, { data: { email: "alice@sandbox.test", password: "sandbox" } });
-  const alice = await login.json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const title = `Hosted sandbox ${info.project.name} ${Date.now()}`;
   const created = await request.post(`${api}/api/drafts`, { headers, data: { title } });
   expect(created.status()).toBe(201);
@@ -17,19 +30,16 @@ test("a signed-in seller opens a hosted draft and other sellers cannot see its p
   expect(uploaded.status()).toBe(201);
   const photo = await uploaded.json();
   expect((await request.get(`${api}/api/drafts/${draft.id}/photos/${photo.id}`, { headers })).status()).toBe(200);
-  const bob = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, { data: { email: "bob@sandbox.test", password: "sandbox" } })).json();
-  expect((await request.get(`${api}/api/drafts/${draft.id}`, { headers: { Authorization: `Bearer ${bob.access_token}` } })).status()).toBe(404);
-  expect((await request.get(`${api}/api/drafts/${draft.id}/photos/${photo.id}`, { headers: { Authorization: `Bearer ${bob.access_token}` } })).status()).toBe(404);
+  const bob = await authHeaders(request, "bob");
+  expect((await request.get(`${api}/api/drafts/${draft.id}`, { headers: bob })).status()).toBe(404);
+  expect((await request.get(`${api}/api/drafts/${draft.id}/photos/${photo.id}`, { headers: bob })).status()).toBe(404);
   expect((await request.get(`${api}/api/drafts`)).status()).toBe(401);
   expect((await request.post(`${api}/api/conversations/${draft.id}/vendoo-api/list`, { headers, data: { marketplaces: ["ebay"], confirm: true } })).status()).toBe(403);
   const suggestionsRequests: string[] = [];
   page.on("request", (req) => {
     if (new URL(req.url()).pathname === "/api/suggestions") suggestionsRequests.push(req.url());
   });
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("heading", { name: "Today", exact: true })).toBeVisible();
   if (info.project.name === "phone") {
     await page.getByRole("button", { name: "Open navigation" }).click();
@@ -47,8 +57,7 @@ test("a signed-in seller opens a hosted draft and other sellers cannot see its p
 test("generation uses the hosted draft worker and the fake provider", async ({ request }, info) => {
   test.skip(info.project.name === "phone", "The same hosted worker serves both layouts");
   test.setTimeout(180_000);
-  const alice = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, { data: { email: "alice@sandbox.test", password: "sandbox" } })).json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const draft = await (await request.post(`${api}/api/drafts`, { headers, data: { title: "Hosted generation" } })).json();
   expect((await request.post(`${api}/api/drafts/${draft.id}/photos`, { headers, data: pixel })).status()).toBe(201);
   const generated = await request.post(`${api}/api/conversations/${draft.id}/generate`, { headers, timeout: 150_000 });
@@ -70,10 +79,7 @@ test("a web deployment offers a reload without reloading the seller's tab", asyn
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...await response.json(), version: "999.0.0" } });
   });
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await expect(page.getByText("Web update available", { exact: true })).toBeVisible({ timeout: 30_000 });
   expect(navigations).toBe(1);
   const reloaded = page.waitForEvent("request", request => request.isNavigationRequest() && request.frame() === page.mainFrame());
@@ -85,17 +91,11 @@ test("a web deployment offers a reload without reloading the seller's tab", asyn
 test("generation waits for all four photos and saves the listing from the editor", async ({ page, request }, info) => {
   test.skip(info.project.name === "phone", "Upload state and generation use the same editor in both layouts");
   test.setTimeout(180_000);
-  const alice = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, {
-    data: { email: "alice@sandbox.test", password: "sandbox" },
-  })).json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const title = `Four-photo draft ${Date.now()}`;
   const draft = await (await request.post(`${api}/api/drafts`, { headers, data: { title } })).json();
   expect((await request.post(`${api}/api/drafts/${draft.id}/photos`, { headers, data: pixel })).status()).toBe(201);
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await showStatusTab(page, "Draft");
   await page.getByRole("list", { name: "Listings" }).getByRole("link", { name: title, exact: true }).click();
 
@@ -127,10 +127,7 @@ test("generation waits for all four photos and saves the listing from the editor
 test("two editors generate while a third saves without preloading unused marketplace forms", async ({ page, context, request }, info) => {
   test.skip(info.project.name === "phone", "Multiple independent browser tabs exercise the shared hosted API");
   test.setTimeout(240_000);
-  const alice = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, {
-    data: { email: "alice@sandbox.test", password: "sandbox" },
-  })).json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const drafts: { id: string }[] = [];
   for (let index = 0; index < 3; index++) {
     const created = await request.post(`${api}/api/drafts`, { headers, data: { title: `Concurrent editor ${index} ${Date.now()}` } });
@@ -143,10 +140,7 @@ test("two editors generate while a third saves without preloading unused marketp
       }
     }
   }
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
   const editors = [page, await context.newPage(), await context.newPage()];
   const failures: string[] = [];
@@ -211,19 +205,13 @@ test("two editors generate while a third saves without preloading unused marketp
 test("typing before the initial details arrive preserves the pending edit and untouched fields", async ({ page, request }, info) => {
   test.skip(info.project.name === "phone", "The same details autosave serves both layouts");
   test.setTimeout(60_000);
-  const alice = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, {
-    data: { email: "alice@sandbox.test", password: "sandbox" },
-  })).json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const draft = await (await request.post(`${api}/api/drafts`, { headers, data: {
     title: "Delayed details", notes: JSON.stringify({ sellerNotes: "Original notes", sku: "KEEP-123", knownFlaws: "Keep this mark" }),
   } })).json();
   const otherTitle = `Other details draft ${Date.now()}`;
   await request.post(`${api}/api/drafts`, { headers, data: { title: otherTitle } });
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
   let release!: () => void;
   const delayed = new Promise<void>(resolve => { release = resolve; });
@@ -257,10 +245,7 @@ test("typing before the initial details arrive preserves the pending edit and un
 
 test("a sold listing offers no photo upload, which hosted accepts on drafts only", async ({ page, request }, info) => {
   test.skip(info.project.name === "phone", "The same photo tray serves both layouts");
-  const alice = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, {
-    data: { email: "alice@sandbox.test", password: "sandbox" },
-  })).json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const draft = await (await request.post(`${api}/api/drafts`, { headers, data: { title: `Sold photos ${Date.now()}` } })).json();
   expect((await request.post(`${api}/api/drafts/${draft.id}/photos`, { headers, data: pixel })).status()).toBe(201);
   expect((await request.post(`${api}/api/conversations/${draft.id}/marketplace-listings/sold`, { headers, data: {
@@ -272,10 +257,7 @@ test("a sold listing offers no photo upload, which hosted accepts on drafts only
     await request.get(`${api}/api/conversations`, { headers });
     return (await (await request.get(`${api}/api/conversations/${draft.id}`, { headers })).json()).status;
   }, { timeout: 15_000 }).toBe("sold");
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
   await page.goto(`/?listing=${draft.id}`);
   const tray = page.locator("[data-photo-tray]");
@@ -286,18 +268,12 @@ test("a sold listing offers no photo upload, which hosted accepts on drafts only
 
 test("a listing the server briefly cannot answer keeps loading and fills in its saved details once it is back, without an error or a Retry tap", async ({ page, request }, info) => {
   test.setTimeout(60_000);
-  const alice = await (await request.post(`${api}/local/auth/v1/token?grant_type=password`, {
-    data: { email: "alice@sandbox.test", password: "sandbox" },
-  })).json();
-  const headers = { Authorization: `Bearer ${alice.access_token}` };
+  const headers = await authHeaders(request);
   const draft = await (await request.post(`${api}/api/drafts`, { headers, data: {
     title: `Unavailable details ${info.project.name} ${Date.now()}`,
     notes: JSON.stringify({ vendooLabels: "A23", sellerNotes: "Saved notes" }),
   } })).json();
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
   // The hosted API answers this way when its database connections run out.
   let unavailable = true;
@@ -342,10 +318,7 @@ test("the Mac window hands its account session to the native AI worker and clear
       } } },
     });
   });
-  await page.goto("/?sign-in");
-  await page.getByLabel("Email address").fill("alice@sandbox.test");
-  await page.getByLabel("Password").fill("sandbox");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await signIn(page);
   const current = () => calls.at(-1);
   await expect.poll(current).toMatchObject({ hasToken: true, owner: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   // The worker receives auth before workspace startup finishes. Wait for the

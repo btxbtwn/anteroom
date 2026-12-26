@@ -3,7 +3,7 @@ from __future__ import annotations
 from anteroom.services import model_usage
 
 from anteroom.providers.base import (
-    BaseProvider,
+    parse_json_response,
     collect_stream_text,
     iter_sse_json,
     photo_analysis_messages,
@@ -369,7 +369,7 @@ async def fetch_chatgpt_models(*, force: bool = False) -> list[str]:
     return list(slugs)
 
 
-class ChatGPTCodexProvider(BaseProvider):
+class ChatGPTCodexProvider:
     name = "chatgpt"
     base_url = OPENAI_BASE_URL
 
@@ -413,7 +413,7 @@ class ChatGPTCodexProvider(BaseProvider):
                         raise
             if not content:
                 raise RuntimeError("ChatGPT returned an empty listing response")
-            return self._parse_json_response(content)
+            return parse_json_response(content)
         except Exception as e:
             return {"error": str(e), "evidence": {}}
 

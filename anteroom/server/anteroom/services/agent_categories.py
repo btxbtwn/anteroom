@@ -29,7 +29,6 @@ from anteroom.services.seller_overrides import is_locked
 log = logging.getLogger("anteroom.agent_categories")
 
 MARKETS = ("ebay", "poshmark", "mercari", "depop")
-_DIRECT = ("ebay", "poshmark", "mercari", "depop")
 # Etsy follows a general category change only; its list is read live.
 _ALL = (*MARKETS, "etsy")
 _LABELS = {
@@ -255,10 +254,7 @@ def _take_choice(requested: dict, path: str, value: Any) -> None:
         if key in {f"marketplace_categories.{market}", f"direct_category_ids.{market}_path"}:
             requested["paths"][market] = text
             return
-    if key == "direct_category_ids.ebay_path":
-        requested["paths"]["ebay"] = text
-        return
-    for market in _DIRECT:
+    for market in MARKETS:
         if key == f"direct_category_ids.{market}":
             requested["ids"][market] = text
             return
@@ -291,7 +287,7 @@ def requested_choices(operations: list[dict] | None, source_text: str = "") -> d
     _take_choice(requested, "category_path", parsed.get("category_path"))
     for market, path in _mapping(parsed.get("marketplace_categories")).items():
         _take_choice(requested, f"marketplace_categories.{market}", path)
-    for market in _DIRECT:
+    for market in MARKETS:
         _take_choice(requested, f"direct_category_ids.{market}", _mapping(parsed.get("direct_category_ids")).get(market))
     _take_choice(requested, "direct_category_ids.ebay_path", _mapping(parsed.get("direct_category_ids")).get("ebay_path"))
     _take_choice(requested, "depop_specifics.categoryId", _mapping(parsed.get("depop_specifics")).get("categoryId"))
@@ -336,7 +332,7 @@ def markets_for_choice(previous: dict | None, current: dict | None, requested: d
                 requested["paths"].setdefault(market, current_path)
     previous_direct = _direct(previous)
     current_direct = _direct(current)
-    for market in _DIRECT:
+    for market in MARKETS:
         current_id = _text(current_direct.get(market))
         if current_id and current_id != _text(previous_direct.get(market)):
             markets.add(market)

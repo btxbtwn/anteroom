@@ -64,3 +64,15 @@ def test_a_price_without_push_touches_no_marketplace(client, saved):
     reply = client.post("/api/conversations/c1/set-price", json={"price": 10})
     assert reply.status_code == 200, reply.text
     assert saved == []
+
+
+@pytest.mark.parametrize("field", ["price", "marketplace_price"])
+@pytest.mark.parametrize("amount", ["NaN", "Infinity", -1, 0, 0.001, 1e100])
+def test_invalid_price_is_rejected_before_saving(client, monkeypatch, field, amount):
+    async def unexpected_save(*args):
+        pytest.fail("Invalid price reached the database")
+
+    monkeypatch.setattr(listing_commands, "in_worker_session", unexpected_save)
+    body = {"price": 10, "marketplace": "ebay", field: amount}
+    reply = client.post("/api/conversations/c1/set-price", json=body)
+    assert reply.status_code == 400

@@ -23,7 +23,6 @@ from anteroom.services.native_form import attach_form
 from anteroom.services.seller_overrides import get_path, marketplace_text, price_for
 
 MAX_LISTINGS = listing_readiness.MAX_LISTINGS
-MARKETPLACES = ("ebay", "poshmark", "mercari", "depop", "etsy")
 
 _EBAY_CONDITION_LABELS = {
     "NEW": "New",
@@ -110,12 +109,8 @@ def _option_label(
         return ""
     option_values = (field or {}).get("option_values") or {}
     if not option_values:
-        if isinstance(raw, list):
-            return ", ".join(str(item) for item in raw if item not in (None, ""))
-        if isinstance(raw, bool):
-            return "Yes" if raw else "No"
-        return str(raw)
-    if reverse_cache is not None:
+        reverse: dict[str, str] = {}
+    elif reverse_cache is not None:
         key = id(option_values)
         cached = reverse_cache.get(key)
         if cached is not None and cached[0] is option_values:

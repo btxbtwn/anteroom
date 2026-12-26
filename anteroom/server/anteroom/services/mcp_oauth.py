@@ -126,12 +126,6 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _iso(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return (value if value.tzinfo else value.replace(tzinfo=UTC)).isoformat()
-
-
 def _clean_client_id(client_id: Any) -> str:
     if not isinstance(client_id, str) or not client_id.strip() or len(client_id) > 128:
         raise McpConnectionError("Unknown app.")
@@ -143,10 +137,10 @@ def _serialize(row: McpOAuthConnection) -> dict[str, Any]:
         "client_id": row.client_id,
         "client_name": row.client_name,
         "permissions": mcp_tokens.stored_permissions(row.permissions),
-        "created_at": _iso(row.created_at),
-        "last_used_at": _iso(row.last_used_at),
-        "revoked_at": _iso(row.revoked_at),
-        "signed_out_at": _iso(row.signed_out_at),
+        "created_at": mcp_tokens._iso(row.created_at),
+        "last_used_at": mcp_tokens._iso(row.last_used_at),
+        "revoked_at": mcp_tokens._iso(row.revoked_at),
+        "signed_out_at": mcp_tokens._iso(row.signed_out_at),
     }
 
 

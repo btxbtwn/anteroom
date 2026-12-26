@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from "./lib/concurrency";
 import type { BulkMarketplaceOutcome, BulkMarketplacePerform, BulkMarketplaceResult, BulkMarketplaceRow } from "./api/bulkMarketplace";
 import type { MarketplaceTextResult, RuleMarketplace, TextMode } from "./api/listingRules";
 import type { DelistMarketplace } from "./api/marketplaceListings";
@@ -128,13 +129,11 @@ export function marketplaceOutcomes(result: BulkMarketplaceResult, applied: read
   });
 }
 
+export const BULK_ACTION_PAST_TENSE: Record<BulkMarketplacePerform["action"], string> = { list: "Listed", delist: "Delisted", relist: "Relisted", update: "Updated", not_listed: "Marked not listed" };
+
 export function outcomeText(outcome: BulkMarketplaceOutcome, action: BulkMarketplacePerform["action"]): string {
   const name = marketName(outcome.marketplace);
-  if (outcome.ok) {
-    const done = action === "list" ? "Listed" : action === "delist" ? "Delisted" : action === "relist" ? "Relisted"
-      : action === "update" ? "Updated" : "Marked not listed";
-    return `${name}: ${done}`;
-  }
+  if (outcome.ok) return `${name}: ${BULK_ACTION_PAST_TENSE[action] ?? "Marked not listed"}`;
   if (outcome.state === "down") return outcome.error || `${name}: Taken down and not relisted.`;
   return `${name}: ${outcome.error || "Failed"}`;
 }
@@ -217,19 +216,15 @@ export async function prepareMarketplaceText(
   progress: (done: number) => void = () => {},
 ): Promise<TextPrepResult[]> {
   if (mode === "keep" || !ids.length) return ids.map((id) => ({ id, ok: true, changed: 0, skipped: 0 }));
-  const queue = [...ids];
   const results = new Map<string, TextPrepResult>();
-  async function worker() {
-    for (let id = queue.shift(); id; id = queue.shift()) {
-      try {
-        const reply = await prepare(id, { marketplaces, mode });
-        results.set(id, { id, ok: true, changed: reply.changes.length, skipped: reply.skipped.length });
-      } catch (failure) {
-        results.set(id, { id, ok: false, changed: 0, skipped: 0, error: failure instanceof Error ? failure.message : "Could not prepare the text." });
-      }
-      progress(results.size);
+  await mapWithConcurrency(ids, ITEMS_AT_ONCE, async (id) => {
+    try {
+      const reply = await prepare(id, { marketplaces, mode });
+      results.set(id, { id, ok: true, changed: reply.changes.length, skipped: reply.skipped.length });
+    } catch (failure) {
+      results.set(id, { id, ok: false, changed: 0, skipped: 0, error: failure instanceof Error ? failure.message : "Could not prepare the text." });
     }
-  }
-  await Promise.all(Array.from({ length: Math.min(ITEMS_AT_ONCE, queue.length) }, worker));
+    progress(results.size);
+  });
   return ids.map((id) => results.get(id)!);
 }

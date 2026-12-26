@@ -797,22 +797,9 @@ struct MarketplaceQuickEditSheet: View {
 
         if isComplexOrNonEditable || missingStructuredField {
             // B2: Never fall back to free-text input for structured/complex fields.
-            HStack(spacing: 10) {
-                Text(shown.isEmpty ? "Edit in full form" : shown)
-                    .font(.body)
-                    .foregroundStyle(shown.isEmpty ? WorkspaceStyle.mutedText : .primary)
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                Button("Open form") {
-                    openFullForm()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(model.isSaving)
+            openFormHandoff(shown, placeholder: "Edit in full form", spacing: 10, minLength: 8) { label in
+                label.font(.body).lineLimit(2)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .workspaceInput()
         } else if column.key == "direct_category_ids.ebay" {
             pickerButton(shown: shown, placeholder: "Choose eBay category", disabled: pickerDisabled) {
                 focusedColumnKey = nil
@@ -860,20 +847,7 @@ struct MarketplaceQuickEditSheet: View {
                 }
             } else {
                 // No choice list available — keep read-only with Open form handoff.
-                HStack {
-                    Text(shown.isEmpty ? "Load choices in full form" : shown)
-                        .foregroundStyle(shown.isEmpty ? WorkspaceStyle.mutedText : .primary)
-                    Spacer()
-                    Button("Open form") {
-                        openFullForm()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(model.isSaving)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .workspaceInput()
+                openFormHandoff(shown, placeholder: "Load choices in full form") { $0 }
             }
         } else if column.kind == .number {
             TextField(column.key == "price" ? "0.00" : "0", text: textBinding(for: column, current: shown))
@@ -898,6 +872,24 @@ struct MarketplaceQuickEditSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .workspaceInput()
         }
+    }
+
+    private func openFormHandoff<Label: View>(
+        _ shown: String, placeholder: String, spacing: CGFloat? = nil, minLength: CGFloat? = nil,
+        label: (Text) -> Label
+    ) -> some View {
+        HStack(spacing: spacing) {
+            label(Text(shown.isEmpty ? placeholder : shown))
+                .foregroundStyle(shown.isEmpty ? WorkspaceStyle.mutedText : .primary)
+            Spacer(minLength: minLength)
+            Button("Open form") { openFullForm() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(model.isSaving)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .workspaceInput()
     }
 
     private func pickerButton(shown: String, placeholder: String, disabled: Bool, action: @escaping () -> Void) -> some View {

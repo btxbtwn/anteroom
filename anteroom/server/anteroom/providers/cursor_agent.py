@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from cursor_sdk.types import ModelParameterDefinition, SDKModel
 
 from anteroom.providers.base import (
-    BaseProvider,
+    parse_json_response,
     ensure_scratch_dir,
     normalize_api_key as normalize_cursor_api_key,
     photo_analysis_messages,
@@ -198,15 +198,15 @@ def _settle_bridge(client, handles: dict[str, object]) -> None:
 def _abort_bridge(handles: dict[str, object]) -> None:
     """Cancel the run and close its bridge so a blocked wait() returns."""
     run = handles.get("run")
-    client = handles.get("client")
     with contextlib.suppress(Exception):
         if run is not None:
             run.cancel()  # type: ignore[union-attr]
     with _bridge_pool_lock:
         handles["discard"] = True
+        client = handles.get("client")
         already = bool(handles.get("closed"))
-        handles["closed"] = True
         if client is not None:
+            handles["closed"] = True
             _idle_bridges[:] = [entry for entry in _idle_bridges if entry[0] is not client]
     if client is not None and not already:
         _close_bridge(client)
@@ -386,7 +386,7 @@ def _flatten_messages(messages: list[dict], preamble: str = TEXT_ONLY_PREAMBLE) 
     return "\n\n".join(lines).strip(), images
 
 
-class CursorProvider(BaseProvider):
+class CursorProvider:
     name = "cursor"
 
     def __init__(self, api_key: str):
@@ -446,7 +446,7 @@ class CursorProvider(BaseProvider):
             content = ""
             async for chunk in self._run(messages, stream=False, model=self.vision_model):
                 content += chunk
-            return self._parse_json_response(content)
+            return parse_json_response(content)
         except Exception as e:
             return {"error": str(e), "evidence": {}}
 
@@ -537,7 +537,10 @@ class CursorProvider(BaseProvider):
                 client = None
                 try:
                     client = _acquire_bridge(scratch)
-                    handles["client"] = client
+                    with _bridge_pool_lock:
+                        if handles.get("discard"):
+                            return
+                        handles["client"] = client
                     if lowest:
                         with _bridge_pool_lock:
                             known = selected in _reasoning_floor

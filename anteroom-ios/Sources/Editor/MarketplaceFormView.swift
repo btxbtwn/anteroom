@@ -372,13 +372,12 @@ private struct NativeFieldControl: View {
         }
     }
 
-    private var selectControl: some View {
-        let shown = field.label(for: current?.text ?? "")
-        return WorkspaceField(title) {
+    private func dropdown(_ shown: String, empty: Bool, emptyValue: String) -> some View {
+        WorkspaceField(title) {
             Button { picking = true } label: {
                 HStack {
-                    Text(shown.isEmpty ? "Select" : shown)
-                        .foregroundStyle(shown.isEmpty ? .secondary : .primary)
+                    Text(empty ? "Select" : shown)
+                        .foregroundStyle(empty ? .secondary : .primary)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
@@ -386,8 +385,13 @@ private struct NativeFieldControl: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(shown.isEmpty ? "Not set" : shown)
+            .accessibilityValue(empty ? emptyValue : shown)
         }
+    }
+
+    private var selectControl: some View {
+        let shown = field.label(for: current?.text ?? "")
+        return dropdown(shown, empty: shown.isEmpty, emptyValue: "Not set")
         .sheet(isPresented: $picking) {
             OptionPickerSheet(title: field.label, value: Binding(
                 get: { shown },
@@ -401,20 +405,7 @@ private struct NativeFieldControl: View {
             if case .array(let items)? = current { return items.map { field.label(for: $0.text) } }
             return []
         }()
-        return WorkspaceField(title) {
-            Button { picking = true } label: {
-                HStack {
-                    Text(values.isEmpty ? "Select" : values.joined(separator: ", "))
-                        .foregroundStyle(values.isEmpty ? .secondary : .primary)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(values.isEmpty ? "None" : values.joined(separator: ", "))
-        }
+        return dropdown(values.joined(separator: ", "), empty: values.isEmpty, emptyValue: "None")
         .sheet(isPresented: $picking) {
             MultiOptionSheet(title: field.label, selection: values, options: field.options,
                              allowsCustom: !field.selectionOnly, maxValues: field.maxValues) { chosen in

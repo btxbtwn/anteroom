@@ -113,7 +113,7 @@ function WaterfallStepsEditor({
     set({
       waterfallSteps: [
         ...steps,
-        { discount: String(nextDiscount), delayMinutes: String(nextDelay), shippingLabel: form.shippingLabel },
+        { discount: String(nextDiscount), delayMinutes: String(nextDelay), shippingLabel: "" },
       ],
     });
   };
@@ -171,7 +171,7 @@ function WaterfallStepsEditor({
                 value={step.shippingLabel || null}
                 onChange={(val) => updateStep(idx, { shippingLabel: val ?? "" })}
                 options={[
-                  { value: null, label: "None" },
+                  { value: null, label: "Use rule setting" },
                   ...[...new Set([...labels, ...(step.shippingLabel ? [step.shippingLabel] : [])])].map((label) => ({ value: label, label })),
                 ]}
               />

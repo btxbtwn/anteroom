@@ -146,20 +146,4 @@ final class ListingAssistantModel {
             self.error = error.localizedDescription
         }
     }
-
-    /// Images go as JPEGs no larger than the listing photos, up to six per message.
-    func attach(_ data: Data) async {
-        guard attachments.count < 6 else { return }
-        let prepared = await Task.detached(priority: .userInitiated) { () -> (Data, Data)? in
-            guard let jpeg = PhotoPreparer.jpeg(from: data),
-                  let thumb = PhotoPreparer.thumbnail(from: jpeg, maxPixels: 160)?.jpegData(compressionQuality: 0.7) else { return nil }
-            return (jpeg, thumb)
-        }.value
-        guard let (jpeg, thumb) = prepared else {
-            error = "That image couldn't be opened."
-            return
-        }
-        attachments.append(ChatAttachment(name: "image-\(attachments.count + 1).jpg",
-                                          dataURL: "data:image/jpeg;base64," + jpeg.base64EncodedString(), preview: thumb))
-    }
 }

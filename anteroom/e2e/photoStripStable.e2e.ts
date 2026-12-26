@@ -1,32 +1,5 @@
-import { crc32, deflateSync } from "node:zlib";
-import type { Locator } from "@playwright/test";
+import { order, png } from "./photoStrip";
 import { expect, openForm, openListing, test } from "./fixtures";
-
-/** A 1x1 PNG of one color, so each upload is a different photo. */
-function png(red: number, green: number, blue: number): Buffer {
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type), data]);
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(data.length);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(body));
-    return Buffer.concat([length, body, crc]);
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(1, 0);
-  header.writeUInt32BE(1, 4);
-  header.set([8, 2, 0, 0, 0], 8);
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(Buffer.from([0, red, green, blue]))),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
-async function order(strip: Locator): Promise<string[]> {
-  return strip.locator("[data-sortable-photo]").evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute("data-sortable-photo") || ""));
-}
 
 test("the photo strip stays put while the form re-checks after a reorder", async ({ page, phone, request, browserName }, info) => {
   test.skip(browserName !== "chromium" || phone, "the mouse drag is Chromium desktop; the layout is what is checked");
@@ -37,7 +10,7 @@ test("the photo strip stays put while the form re-checks after a reorder", async
   try {
     for (const [index, color] of [[1, [200, 0, 0]], [2, [0, 200, 0]], [3, [0, 0, 200]]] as const) {
       const upload = await request.post(`/api/conversations/${id}/photos`, {
-        multipart: { files: { name: `photo-${index}.png`, mimeType: "image/png", buffer: png(...color) } },
+        multipart: { files: { name: `photo-${index}.png`, mimeType: "image/png", buffer: png(1, 1, ...color) } },
       });
       expect(upload.ok()).toBe(true);
     }

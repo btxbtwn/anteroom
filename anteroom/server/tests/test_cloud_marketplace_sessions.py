@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
+from test_hosted_drafts import cloud, headers  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.models.cloud_session import (
@@ -710,13 +710,15 @@ def test_executor_pinning_on_marketplace_listing_and_cloud_promotion_journal(clo
             saved = MarketplaceListingRepo(db).get(conv_id, "poshmark")
             assert saved is not None and saved["executor"] == "cloud"
 
-            # Persisting a follow-up update without executor preserves pinned executor or lets explicit update overwrite
+            MarketplaceListingRepo(db).save(conv_id, "poshmark", {"state": "published"})
+            db.expire_all()
             row = db.execute(
                 select(MarketplaceListing).where(
                     MarketplaceListing.conversation_id == conv_id,
                     MarketplaceListing.marketplace == "poshmark",
                 )
             ).scalar_one()
+            assert row.state == "published"
             assert row.executor == "cloud"
 
             # Cloud promotion journal check reads directly from Postgres without Chrome or Node
@@ -835,7 +837,6 @@ def test_cancel_before_slot_prevents_runner_start(monkeypatch):
 
 
 def test_cancel_reaches_worker_with_operation(monkeypatch):
-    from unittest.mock import AsyncMock
 
     monkeypatch.setattr(cloud_marketplace, "_seller_id", lambda: USER_ID)
     monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "web")
@@ -875,7 +876,7 @@ def test_runner_reads_large_result_and_reports_invalid_frames(tmp_path, monkeypa
 
 
 def test_cooperative_cancel_allows_cleanup(monkeypatch):
-    from unittest.mock import AsyncMock, Mock
+    from unittest.mock import Mock
 
     process = Mock(returncode=None)
     process.stdin.is_closing.return_value = False
@@ -910,10 +911,7 @@ def test_decrypt_audit_records_operation_type(cloud, monkeypatch):  # noqa: F811
             assert audit.detail == "marketplace.like_events"
 
 
-
-
 def test_upload_check_gives_up_on_a_busy_runner_before_the_web_side_does(monkeypatch):
-    from types import SimpleNamespace
 
     from anteroom.services import seller_region
 

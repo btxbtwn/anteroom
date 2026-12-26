@@ -153,7 +153,10 @@ def get_job_events(job_id: str, db: Session = Depends(get_db)):
     job = repo.get(job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    events = repo.get_events(job_id)
+    return _job_events(repo, job_id)
+
+
+def _job_events(repo: JobRepo, job_id: str) -> list[dict]:
     return [
         {
             "id": e.id,
@@ -163,7 +166,7 @@ def get_job_events(job_id: str, db: Session = Depends(get_db)):
             "payload": e.payload,
             "created_at": e.created_at.isoformat() if e.created_at else "",
         }
-        for e in events
+        for e in repo.get_events(job_id)
     ]
 
 
@@ -209,17 +212,7 @@ def get_job_logs(job_id: str, db: Session = Depends(get_db)):
         raise HTTPException(404, "Job not found")
     from anteroom.services.fill_log import FillLogService
 
-    events = [
-        {
-            "id": event.id,
-            "sequence": event.sequence,
-            "event_type": event.event_type,
-            "step": event.step,
-            "payload": event.payload,
-            "created_at": event.created_at.isoformat() if event.created_at else "",
-        }
-        for event in repo.get_events(job_id)
-    ]
+    events = _job_events(repo, job_id)
     return {"job_id": job_id, "events": events, "fill_log": FillLogService(db).report_for_job(job)}
 
 

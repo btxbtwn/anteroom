@@ -106,10 +106,6 @@ def _invalidate_sweep_cache(seller_id: str) -> None:
             _sweep_cache.pop(cache_key, None)
 
 
-def _now() -> datetime:
-    return clock.utc_now()
-
-
 def _time(value) -> datetime | None:
     if not value:
         return None
@@ -161,7 +157,7 @@ def still_listed(db: Session, *, detected_only: bool = False) -> list[dict]:
     from anteroom.services.sale_inventory import stocks_after_sales
     from anteroom.services.vendoo_import import parse_notes
 
-    since = (_now() - WINDOW).replace(tzinfo=None)
+    since = (clock.utc_now() - WINDOW).replace(tzinfo=None)
     sales_query = db.query(MarketplaceSale).filter(
         MarketplaceSale.order_status.in_(PAID_STATUSES),
         MarketplaceSale.conversation_id.isnot(None),
@@ -283,7 +279,7 @@ def _sweep(db: Session, *, act: bool, chrome_reconnected: bool = False) -> list[
         with _sweep_lock:
             cached = _sweep_cache.get(cache_key)
         if cached is not None and cached.version == version and cached.act == act:
-            if cached.next_due_at is None or _now() < cached.next_due_at:
+            if cached.next_due_at is None or clock.utc_now() < cached.next_due_at:
                 return []
 
     items = still_listed(db, detected_only=True)
@@ -302,7 +298,7 @@ def _sweep(db: Session, *, act: bool, chrome_reconnected: bool = False) -> list[
          if str(job.current_step or "") == "native_delist"}
         if items else set()
     )
-    now = _now()
+    now = clock.utc_now()
     due = []
     next_due_at: datetime | None = None
     for item in items:

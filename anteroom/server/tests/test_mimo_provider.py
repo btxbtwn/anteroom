@@ -28,20 +28,24 @@ class NormalizeMimoKeyTest(unittest.TestCase):
         self.assertEqual(provider.base_url, MIMO_TOKEN_PLAN_BASE_URL)
 
 
+def _mock_client(get):
+    client = MagicMock()
+    client.get = get
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=None)
+    return patch("anteroom.providers.xiaomi_mimo.httpx.AsyncClient", return_value=client)
+
+
 class MiMoConnectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_connection_success(self):
         provider = MiMoProvider(api_key="sk-good")
         response = MagicMock(status_code=200)
 
-        fake_client = MagicMock()
-        fake_client.get = AsyncMock(return_value=response)
-        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
-        fake_client.__aexit__ = AsyncMock(return_value=None)
-
-        with patch("anteroom.providers.xiaomi_mimo.httpx.AsyncClient", return_value=fake_client):
+        get = AsyncMock(return_value=response)
+        with _mock_client(get):
             self.assertTrue(await provider.test_connection())
-        fake_client.get.assert_awaited_once()
-        args, kwargs = fake_client.get.await_args
+        get.assert_awaited_once()
+        args, kwargs = get.await_args
         self.assertTrue(str(args[0]).endswith("/models"))
         self.assertEqual(kwargs["headers"]["api-key"], "sk-good")
 
@@ -53,24 +57,14 @@ class MiMoConnectionTest(unittest.IsolatedAsyncioTestCase):
             return_value={"error": {"message": "Invalid API Key", "code": "401"}}
         )
 
-        fake_client = MagicMock()
-        fake_client.get = AsyncMock(return_value=response)
-        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
-        fake_client.__aexit__ = AsyncMock(return_value=None)
-
-        with patch("anteroom.providers.xiaomi_mimo.httpx.AsyncClient", return_value=fake_client):
+        with _mock_client(AsyncMock(return_value=response)):
             with self.assertRaises(RuntimeError) as ctx:
                 await provider.test_connection()
         self.assertIn("Invalid API Key", str(ctx.exception))
 
     async def test_connection_surfaces_transport_error(self):
         provider = MiMoProvider(api_key="sk-good")
-        fake_client = MagicMock()
-        fake_client.get = AsyncMock(side_effect=httpx.ConnectError("dns failed"))
-        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
-        fake_client.__aexit__ = AsyncMock(return_value=None)
-
-        with patch("anteroom.providers.xiaomi_mimo.httpx.AsyncClient", return_value=fake_client):
+        with _mock_client(AsyncMock(side_effect=httpx.ConnectError("dns failed"))):
             with self.assertRaises(RuntimeError) as ctx:
                 await provider.test_connection()
         self.assertIn("MiMo connection failed", str(ctx.exception))
@@ -92,7 +86,7 @@ class MiMoSettingsRouteTest(unittest.TestCase):
                 new=AsyncMock(side_effect=RuntimeError("MiMo HTTP 401: Invalid API Key")),
             ),
         ):
-            resp = TestClient(app).post("/api/settings/provider/mimo/test")
+            resp = TestClient(app, base_url="http://127.0.0.1:4318").post("/api/settings/provider/mimo/test")
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertFalse(body["ok"])
@@ -104,16 +98,12 @@ class MiMoSettingsRouteTest(unittest.TestCase):
         from anteroom.main import app
 
         with patch("anteroom.services.keychain.set_api_key") as set_key:
-            resp = TestClient(app).put(
+            resp = TestClient(app, base_url="http://127.0.0.1:4318").put(
                 "/api/settings/provider",
                 json={"api_key": '  "sk-trimmed"  '},
             )
         self.assertEqual(resp.status_code, 200)
         set_key.assert_called_once_with("sk-trimmed")
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class MiMoWebSearchTest(unittest.IsolatedAsyncioTestCase):
@@ -160,3 +150,7 @@ class MiMoWebSearchTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "plugin is not enabled"):
                 await MiMoProvider(api_key="sk-test").web_search([{"role": "user", "content": "Nike tee"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

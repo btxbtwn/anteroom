@@ -29,6 +29,10 @@ if [[ -z "${CI:-}" ]] && git ls-files --error-unmatch scripts/pre-push >/dev/nul
   ./scripts/setup-agent-tools.sh --pre-push || exit 1
 fi
 
+VERIFIED_TREE=""
+if [[ -f scripts/verify_change.py ]]; then
+  VERIFIED_TREE="$(python3 scripts/verify_change.py --tree-id)" || exit 1
+fi
 BASE="$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)"
 CHANGED="$( { git diff --name-only "$BASE"; git ls-files --others --exclude-standard; } | sort -u)"
 export CHANGED
@@ -42,6 +46,13 @@ changed() {
 }
 
 PY="$ROOT/anteroom/.venv/bin/python"
+# A Git worktree shares hooks, but has its own Python and Node dependencies.
+if [[ ! -x "$PY" ]] && { component backend || component health || component audit; }; then
+  echo "Missing anteroom/.venv/bin/python. Run ./setup.sh in this worktree before checking." >&2
+fi
+if [[ ! -x anteroom/node_modules/.bin/vite ]] && component frontend; then
+  echo "Missing frontend dependencies. Run ./setup.sh in this worktree before checking." >&2
+fi
 USING_VENV=1
 if [[ ! -x "$PY" ]]; then
   PY="$(command -v python3)"
@@ -118,6 +129,11 @@ fi
 
 FAILED=()
 SKIPPED=()
+BG_LOGS="$(mktemp -d)" || exit 1
+trap 'rm -rf "$BG_LOGS"' EXIT
+BG_NAMES=()
+BG_PIDS=()
+BG_FILES=()
 skip() {
   echo
   echo "== $1"
@@ -135,6 +151,49 @@ run() {
     echo "-- $name: FAILED"
     FAILED+=("$name")
   fi
+}
+run_bg() {
+  local name="$1"
+  shift
+  if [[ "${LOW_MEM_MODE:-0}" == "1" ]]; then
+    local before="${#FAILED[@]}"
+    run "$name" "$@"
+    if [[ "$name" == "Anteroom frontend" && ${#FAILED[@]} -eq $before && -f "$ROOT/anteroom/dist/index.html" ]]; then
+      export FRONTEND_BUILT_DIST=1
+    fi
+    return
+  fi
+  local idx="${#BG_PIDS[@]}"
+  local log="$BG_LOGS/$idx.log"
+  (set -e; "$@") >"$log" 2>&1 &
+  BG_NAMES+=("$name")
+  BG_PIDS+=("$!")
+  BG_FILES+=("$log")
+}
+wait_bg() {
+  local i name pid log rc
+  for ((i = 0; i < ${#BG_PIDS[@]}; i++)); do
+    name="${BG_NAMES[$i]}"
+    pid="${BG_PIDS[$i]}"
+    log="${BG_FILES[$i]}"
+    rc=0
+    wait "$pid" || rc=$?
+    echo
+    echo "== $name"
+    cat "$log"
+    if [[ "$rc" -eq 0 ]]; then
+      echo "-- $name: ok"
+      if [[ "$name" == "Anteroom frontend" && -f "$ROOT/anteroom/dist/index.html" ]]; then
+        export FRONTEND_BUILT_DIST=1
+      fi
+    else
+      echo "-- $name: FAILED"
+      FAILED+=("$name")
+    fi
+  done
+  BG_NAMES=()
+  BG_PIDS=()
+  BG_FILES=()
 }
 
 # The secrets scan reads the commits on this branch and the uncommitted
@@ -160,9 +219,9 @@ if [[ ${#FAILED[@]} -gt $BEFORE_CHANGELOG ]]; then
 fi
 
 FRONTEND_BUILT_DIST=0
+export FRONTEND_BUILT_DIST
 if component frontend; then
-  BEFORE_FRONTEND=${#FAILED[@]}
-  run "Anteroom frontend" bash -c '
+  run_bg "Anteroom frontend" bash -c '
     cd anteroom
     logs=$(mktemp -d)
     trap "rm -rf \"$logs\"" EXIT
@@ -205,15 +264,11 @@ if component frontend; then
       run_wave "lint:$p_lint" "lint-cloud-runner:$p_lint_cloud" "knip:$p_knip" "test:$p_test" "build:$p_build" "hosted:$p_hosted"
     fi
   '
-  if [[ ${#FAILED[@]} -eq $BEFORE_FRONTEND && -f "$ROOT/anteroom/dist/index.html" ]]; then
-    FRONTEND_BUILT_DIST=1
-  fi
 fi
-export FRONTEND_BUILT_DIST
 
 # Backend tests also inspect frontend, extension and skill sources. The shared
 # selector retains those dependencies without rebuilding an unchanged frontend.
-if component backend; then
+run_backend_checks() {
   # The cloud marketplace runner tests start its Node script, which needs its
   # own packages (CI's "Install cloud runner dependencies" step).
   run "Anteroom cloud runner dependencies" bash -c "
@@ -223,7 +278,7 @@ if component backend; then
       npm ci --include=optional --no-audit --no-fund && node -e \"require('impit')\"
     fi
   "
-  run "Anteroom cloud runner" bash -c "
+  run_bg "Anteroom cloud runner" bash -c "
     if [[ -x anteroom/node_modules/.bin/oxlint ]]; then
       (cd anteroom && npm run lint:cloud-runner)
     fi
@@ -267,21 +322,22 @@ with tempfile.TemporaryDirectory(prefix='anteroom-check-postgres-') as root:
         server.cleanup()
 PY"
   fi
-fi
+}
 
 if component health; then
-  run "Anteroom code health and types" bash -c "
+  run_bg "Anteroom code health and types" bash -c "
     cd anteroom
     logs=\$(mktemp -d)
     trap 'rm -rf \"\$logs\"' EXIT
     '$PY' -m ruff check server >\"\$logs/ruff.log\" 2>&1 & p_ruff=\$!
     '$PY' -m ruff format --check server/anteroom/domain >\"\$logs/ruff-format.log\" 2>&1 & p_ruff_format=\$!
     '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
-    '$PY' scripts/check-dead-code.py >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
+    ('$PY' scripts/test_dead_code_scan.py && '$PY' scripts/check-dead-code.py) >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
     '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
+    ('$PY' scripts/test_check_test_hygiene.py && '$PY' scripts/test_test_diagnose.py && '$PY' scripts/check-test-hygiene.py) >\"\$logs/test-hygiene.log\" 2>&1 & p_hygiene=\$!
     failed=0
     if [[ \"\${LOW_MEM_MODE:-0}\" == '1' ]]; then
-      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\"; do
+      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"test-hygiene:\$p_hygiene\"; do
         name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
         wait \"\$pid\" || rc=\$?
         if [[ \"\$rc\" -ne 0 ]]; then
@@ -297,8 +353,8 @@ if component health; then
         failed=1
       }
     else
-      CI=true '$PY' -m basedpyright >\"\$logs/types.log\" 2>&1 & p_types=\$!
-      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
+      CI=true '$PY' -m basedpyright --threads >\"\$logs/types.log\" 2>&1 & p_types=\$!
+      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"test-hygiene:\$p_hygiene\" \"types:\$p_types\"; do
         name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
         wait \"\$pid\" || rc=\$?
         if [[ \"\$rc\" -ne 0 ]]; then
@@ -311,9 +367,16 @@ if component health; then
     exit \"\$failed\"
   "
   if component source_contracts && ! component backend; then
-    run "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
+    run_bg "Anteroom source contract tests" bash -c "cd anteroom && ANTEROOM_DATA_DIR=\$(mktemp -d) env -u ANTEROOM_PORT -u ANTEROOM_WEB_PORT '$PY' -m pytest -q \$('$PY' ../.github/scripts/source-contract-tests.py)"
   fi
 fi
+
+if component backend; then
+  run_backend_checks
+fi
+
+# Collect frontend, code health, and cloud runner before browser tests (which can reuse dist).
+wait_bg
 
 if component audit; then
   if command -v uv >/dev/null 2>&1; then
@@ -427,12 +490,17 @@ if component relay; then
   "
 fi
 
+if changed '^evals/agent-failures/|^check\.sh$'; then
+  run "Agent failure replays" python3 -m unittest discover -s evals/agent-failures
+fi
+
 if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
   run "Repo script tests" bash -ec "
     python3 scripts/test_pre_push.py
     python3 .github/scripts/test-required-checks.py
     python3 .github/scripts/test_outcome_tracker.py
     python3 .github/scripts/test_ci_performance.py
+    python3 .github/scripts/test_workflow_guards.py
     node --test .github/scripts/test-browser-evidence.mjs
     python3 .github/scripts/test_deploy_blocker_report.py
     python3 scripts/test_review_eval.py
@@ -459,4 +527,11 @@ if [[ ${#FAILED[@]} -gt 0 ]]; then
   printf 'Failed: %s\n' "${FAILED[@]}"
   exit 1
 fi
+if [[ -n "$VERIFIED_TREE" ]]; then
+  python3 scripts/verify_change.py --verified-tree "$VERIFIED_TREE" || exit 1
+fi
 echo "All checks passed."
+if [[ -n "$VERIFIED_TREE" ]]; then
+  echo "After cleanup, confirm the verified working tree."
+  echo "python3 scripts/verify_change.py --verified-tree $VERIFIED_TREE"
+fi

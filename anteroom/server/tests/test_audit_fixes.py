@@ -30,10 +30,6 @@ from anteroom.services.vendoo_import import merge_notes
 
 
 REPO = Path(__file__).resolve().parents[3]
-JPEG_BYTES = bytes([
-    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
-    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9,
-])
 
 VALID_LISTING = {
     "title": "Notations XL Retro Blouse Black Relaxed",
@@ -370,7 +366,6 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertTrue(result.can_send, result.errors)
 
     def test_case_variant_specifics_keys_are_healed(self):
-        import copy
 
         from anteroom.services.validation import normalize_listing_dropdowns
 
@@ -392,7 +387,6 @@ class ValidationCasesTest(unittest.TestCase):
         )
 
     def test_depop_source_and_age_case_variants_are_healed(self):
-        import copy
 
         from anteroom.services.validation import normalize_listing_dropdowns
 
@@ -436,7 +430,6 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertEqual(listing["primaryColor"], "Blue")
 
     def test_required_ebay_keys_promote_out_of_category_specifics(self):
-        import copy
 
         from anteroom.services.validation import normalize_listing_dropdowns
 
@@ -447,7 +440,6 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertEqual(listing["ebay_specifics"]["sizeType"], "Regular")
 
     def test_unknown_specifics_keys_are_left_alone(self):
-        import copy
 
         from anteroom.services.validation import canonicalize_listing_keys
 
@@ -602,7 +594,7 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertTrue(ensure_ebay_category_optionals(listing))
         self.assertEqual(listing["ebay_specifics"].get("Fabric Weight"), "")
 
-    def test_ebay_fabric_weight_blank_or_numeric_on_validate(self):
+    def _ebay_listing(self, *, fit, fabric_weight):
         listing = dict(VALID_LISTING)
         listing["ebay_specifics"] = {
             **VALID_LISTING["ebay_specifics"],
@@ -617,7 +609,7 @@ class ValidationCasesTest(unittest.TestCase):
             "closure": "Pullover",
             "neckline": "Crew Neck",
             "features": "Lightweight",
-            "fit": "Regular",
+            "fit": fit,
             "sleeveLength": "Short Sleeve",
             "vintage": "No",
             "mpn": "Does Not Apply",
@@ -626,10 +618,14 @@ class ValidationCasesTest(unittest.TestCase):
             "accents": "Does Not Apply",
             "theme": "Does Not Apply",
             "strapType": "Does Not Apply",
-            "fabricWeight": "Does Not Apply",
+            "fabricWeight": fabric_weight,
             "countryOfOrigin": "Does Not Apply",
             "sleeveType": "Does Not Apply",
         }
+        return listing
+
+    def test_ebay_fabric_weight_blank_or_numeric_on_validate(self):
+        listing = self._ebay_listing(fit="Regular", fabric_weight="Does Not Apply")
         # DNA / Lightweight cleared to blank — allowed when no evidenced number.
         result = validate_listing(listing, 5, selected_marketplaces=["ebay"])
         self.assertEqual(listing["ebay_specifics"].get("fabricWeight"), "")
@@ -646,33 +642,7 @@ class ValidationCasesTest(unittest.TestCase):
         )
 
     def test_ebay_optional_rejects_dna_for_must_fill(self):
-        listing = dict(VALID_LISTING)
-        listing["ebay_specifics"] = {
-            **VALID_LISTING["ebay_specifics"],
-            "season": "Summer",
-            "fit": "Does Not Apply",
-            "handmade": "No",
-            "personalize": "No",
-            "unitQuantity": "1",
-            "unitType": "Unit",
-            "pattern": "Solid",
-            "occasion": "Casual",
-            "style": "Basic",
-            "closure": "Pullover",
-            "neckline": "Crew Neck",
-            "features": "Lightweight",
-            "sleeveLength": "Short Sleeve",
-            "vintage": "No",
-            "mpn": "Does Not Apply",
-            "upc": "Does Not Apply",
-            "character": "Does Not Apply",
-            "accents": "Does Not Apply",
-            "theme": "Does Not Apply",
-            "strapType": "Does Not Apply",
-            "fabricWeight": "",
-            "countryOfOrigin": "Does Not Apply",
-            "sleeveType": "Does Not Apply",
-        }
+        listing = self._ebay_listing(fit="Does Not Apply", fabric_weight="")
         result = validate_listing(listing, 5, selected_marketplaces=["ebay"])
         self.assertTrue(
             any(error["field"] == "ebay_specifics.fit" for error in result.errors),
@@ -805,7 +775,6 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertFalse(any(error["field"] == "depop_specifics.parcelSize" for error in result.errors))
 
     def test_depop_parcel_size_follows_the_packaged_weight(self):
-        import copy
 
         from anteroom.services.validation import normalize_listing_dropdowns
 
@@ -825,7 +794,6 @@ class ValidationCasesTest(unittest.TestCase):
                 self.assertEqual(listing["depop_specifics"]["parcelSize"], expected)
 
     def test_depop_parcel_size_keeps_its_value_without_a_weight(self):
-        import copy
 
         from anteroom.services.validation import normalize_listing_dropdowns
 
@@ -837,7 +805,6 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertEqual(listing["depop_specifics"]["parcelSize"], "Large")
 
     def test_depop_material_is_not_guessed_from_ebay(self):
-        import copy
 
         from anteroom.services.depop_fields import ensure_depop_category_optionals
 
@@ -853,7 +820,6 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertNotIn("shippingmethod", depop)
 
     def test_depop_size_other_is_flagged_when_the_tag_size_is_known(self):
-        import copy
 
         listing = copy.deepcopy(VALID_LISTING)
         listing["size"] = "XL"
@@ -879,7 +845,6 @@ class ValidationCasesTest(unittest.TestCase):
             self.assertEqual(depop_kids_size(tag), age, tag)
 
     def test_depop_other_hint_names_only_a_listed_size(self):
-        import copy
 
         listing = copy.deepcopy(VALID_LISTING)
         listing["size"] = "EU 42"
@@ -984,7 +949,7 @@ class ValidationCasesTest(unittest.TestCase):
         self.assertEqual(listing["etsy_specifics"]["when_made"], "2010 - 2019 (Recently)")
 
 
-class ListingIntegrityRouteTest(unittest.TestCase):
+class _RouteTest(unittest.TestCase):
     def setUp(self):
         engine = create_engine(
             "sqlite://",
@@ -999,11 +964,13 @@ class ListingIntegrityRouteTest(unittest.TestCase):
         self.db.add_all([self.conv, self.other])
         self.db.commit()
         self.client = _client(self.db)
+        self.addCleanup(engine.dispose)
+        self.addCleanup(self.db.close)
+        self.addCleanup(app.dependency_overrides.clear)
+        self.addCleanup(self.client.close)
 
-    def tearDown(self):
-        app.dependency_overrides.clear()
-        self.db.close()
 
+class ListingIntegrityRouteTest(_RouteTest):
     def test_rejects_corrupt_nested_json(self):
         response = self.client.put(
             f"/api/conversations/{self.conv.id}/listing",
@@ -1075,20 +1042,9 @@ class ListingIntegrityRouteTest(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
 
 
-class JobSafetyRouteTest(unittest.TestCase):
+class JobSafetyRouteTest(_RouteTest):
     def setUp(self):
-        engine = create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        Base.metadata.create_all(engine)
-        self.Session = sessionmaker(bind=engine)
-        self.db = self.Session()
-        self.conv = Conversation(title="A")
-        self.other = Conversation(title="B")
-        self.db.add_all([self.conv, self.other])
-        self.db.commit()
+        super().setUp()
         listing_persistence.save_revision(self.db, self.conv.id, VALID_LISTING, source="user_form")
         self.photo = Photo(
             conversation_id=self.conv.id,
@@ -1100,11 +1056,6 @@ class JobSafetyRouteTest(unittest.TestCase):
         )
         self.db.add(self.photo)
         self.db.commit()
-        self.client = _client(self.db)
-
-    def tearDown(self):
-        app.dependency_overrides.clear()
-        self.db.close()
 
     def test_seller_edit_keeps_historical_send_snapshot(self):
         job = Job(
@@ -1200,8 +1151,6 @@ class JobSafetyRouteTest(unittest.TestCase):
         self.assertEqual(merged["condition"], "Fair")
 
 
-
-
 class PhotoMimeTest(unittest.TestCase):
     def test_rejects_non_image_bytes_claiming_jpeg(self):
         from anteroom.services.photos import process_bytes
@@ -1214,7 +1163,6 @@ class PhotoMimeTest(unittest.TestCase):
 
     def test_heic_upload_is_stored_as_an_upright_jpeg(self):
         from io import BytesIO
-        from pathlib import Path
 
         from PIL import Image
 

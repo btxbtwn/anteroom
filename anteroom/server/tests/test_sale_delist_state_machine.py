@@ -18,19 +18,7 @@ from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.services import clock, listing_persistence, marketplace_delist, sale_delist_followup as followup
 from anteroom.services.vendoo_import import merge_notes
 
-_MARKETS = ("ebay", "etsy", "poshmark", "mercari", "depop")
-
-
-def _url_for(market: str, seq: int) -> str:
-    if market == "ebay":
-        return f"https://www.ebay.com/itm/{100000000000 + seq}"
-    if market == "etsy":
-        return f"https://www.etsy.com/listing/{1000000 + seq}"
-    if market == "poshmark":
-        return f"https://poshmark.com/listing/item-{seq:024x}"
-    if market == "mercari":
-        return f"https://www.mercari.com/us/item/m{1000000 + seq}/"
-    return f"https://www.depop.com/products/shop-item-{seq}/"
+from test_sale_inventory_properties import _MARKETS, _url as _url_for
 
 
 def _make_machine(engine):
@@ -102,7 +90,6 @@ def _make_machine(engine):
                 conv.notes = merge_notes(conv.notes, {"vendooStatus": "active"})
                 db.commit()
                 self.conv_id = conv.id
-                self.rev_id = rev.id
 
         def teardown(self) -> None:
             self._clock_cm.__exit__(None, None, None)

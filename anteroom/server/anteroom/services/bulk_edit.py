@@ -14,14 +14,19 @@ import math
 import re
 from contextlib import nullcontext
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from anteroom.domain.marketplaces import DirectMarketplace, MARKETPLACE_DISPLAY_NAMES
+from anteroom.models.background_task import BackgroundTask
 from anteroom.models.catalog import CategoryTreeNode
 from anteroom.models.conversation import Conversation
+from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
+from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_values import marketplace_dropdown_forms
 from anteroom.models.schema import VALID_CONDITIONS
 from anteroom.repositories.queries import ListingRepo
@@ -292,13 +297,10 @@ def resolve_categories(db: Session, edits: Edits) -> dict:
     resolved: dict = {}
     if chosen.general:
         resolved["general"] = verified_leaf(db, "general", chosen.general, "shared")
-    for marketplace, name in (("ebay", "eBay"), ("etsy", "Etsy"), ("poshmark", "Poshmark"),
-                              ("mercari", "Mercari"), ("depop", "Depop")):
-        if marketplace == "ebay":
-            continue
+    for marketplace in ("etsy", "poshmark", "mercari", "depop"):
         category_id = getattr(chosen, marketplace)
         if category_id:
-            resolved[marketplace] = verified_leaf(db, marketplace, category_id, name)
+            resolved[marketplace] = verified_leaf(db, marketplace, category_id, MARKETPLACE_DISPLAY_NAMES[marketplace])
     if chosen.ebay:
         resolved["ebay"] = {"id": chosen.ebay.id, "path": chosen.ebay.path.strip()}
     return resolved
@@ -385,18 +387,6 @@ _MULTI_LEAVES = {
 }
 
 
-def _parse_bool(value):
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        folded = value.strip().casefold()
-        if folded in {"true", "yes", "1"}:
-            return True
-        if folded in {"false", "no", "0"}:
-            return False
-    return value
-
-
 def _resolve_key(container: dict, segment: str) -> str:
     want = _fold(segment)
     matches = [key for key in container if isinstance(key, str) and _fold(key) == want]
@@ -432,7 +422,7 @@ def _normalized_field_value(marketplace: str, leaf: str, value):
         if not value:
             return None
     folded_leaf = _fold(leaf)
-    if value is None or value == [] or (isinstance(value, str) and not value):
+    if value is None or value == []:
         return None
     if folded_leaf in {_fold(item) for item in _MULTI_LEAVES.get(marketplace, ())}:
         return _split_choices(value)
@@ -449,12 +439,12 @@ def _set_marketplace_field(listing: dict, path: str, raw) -> None:
     leaf = parts[-1]
     # Normalize multi-value and clear rules against the exact leaf key or its alias.
     value = _normalized_field_value(marketplace, leaf, raw)
-    from anteroom.services.seller_overrides import is_price_path, price_number
+    from anteroom.services.seller_overrides import is_price_path, parse_bool_value, price_number
 
     if is_price_path(path) and value is not None and not isinstance(value, list):
         value = price_number(value)
     if path.casefold() == "mercari_specifics.nobrand":
-        value = _parse_bool(raw)
+        value = parse_bool_value(raw)
         if value in ("", None):
             value = None
     if value is None:
@@ -548,10 +538,18 @@ def resolve_extras(edits: Edits) -> dict:
     return extras
 
 
+def _copy_listing_shallow_forms(listing: dict) -> dict:
+    """Deep-copy a listing dict while sharing the read-only ``_native_forms`` tree."""
+    return {
+        key: (value if key == "_native_forms" else copy.deepcopy(value))
+        for key, value in listing.items()
+    }
+
+
 def edit_values(listing: dict, edits: Edits, categories: dict | None = None, extras: dict | None = None) -> dict:
     from anteroom.services import pricing_rules, shipping_presets
 
-    updated = copy.deepcopy(listing)
+    updated = _copy_listing_shallow_forms(listing)
     for field, value in edits.values.model_dump(exclude_unset=True).items():
         if field == "price":
             updated = apply_price_to_listing(updated, value)
@@ -598,7 +596,7 @@ def edited(
         # edit changed an unrelated General field.
         markets = {
             name: {}
-            for name in ("ebay", "etsy", "poshmark", "mercari", "depop")
+            for name in MARKETPLACES
             if isinstance(listing.get(f"{name}_specifics"), dict)
         }
         if markets:
@@ -642,7 +640,6 @@ def _changes(before: dict, after: dict) -> list[dict]:
             for field in sorted(before.keys() | after.keys()) if field != PRICE_FOLLOWERS and before.get(field) != after.get(field)]
 
 
-_MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 _CORE_SPECIFIC_FIELDS = frozenset(_fold(name) for name in (
     "brand", "condition", "conditionDescription", "size", "sizeType", "department", "price", "title",
     "description", "quantity", "quantityAvailable", "shippingLabel", "shippingMethod", "shippingPayerId",
@@ -735,9 +732,9 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
 
     static_forms = marketplace_dropdown_forms()
 
-    def changed_value_clear(path: str, field: str) -> bool:
-        if field in edits.fields:
-            raw = edits.fields[field]
+    def changed_value_clear(path: str) -> bool:
+        if path in edits.fields:
+            raw = edits.fields[path]
             value = get_path(after, path)
             return raw is None or raw == "" or raw == [] or value in (None, "", [])
         dumped = edits.values.model_dump(exclude_unset=True)
@@ -748,7 +745,7 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
 
     for path in edits.fields:
         parts = path.split(".")
-        market = parts[0][: -len("_specifics")]
+        market = cast(DirectMarketplace, parts[0][: -len("_specifics")])
         leaf_path = parts[1:]
         if market == "etsy" and len(leaf_path) >= 2 and _fold(leaf_path[0]) == "categoryspecifics":
             property_key = leaf_path[1]
@@ -812,7 +809,7 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
         saved = isinstance(saved_block, dict) and any(_fold(name) == key_fold for name in saved_block)
         has_schema = bool(specs or live_rows)
         if has_schema and not (spec or live_row or static_key or saved or key_fold in _CORE_SPECIFIC_FIELDS):
-            add(path, f"This item's {_MARKET_NAMES[market]} category does not have a {_humanize_field(key)} field.")
+            add(path, f"This item's {MARKETPLACE_DISPLAY_NAMES[market]} category does not have a {_humanize_field(key)} field.")
             continue
         label = str(
             getattr(spec, "display", None)
@@ -851,11 +848,16 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
                         if text:
                             allowed.append(text)
         if allowed and any(not _option_allowed(str(item), allowed) for item in values if str(item).strip()):
-            add(path, f"Choose a {_MARKET_NAMES[market]} {_humanize_field(label)} value from the list.")
+            add(path, f"Choose a {MARKETPLACE_DISPLAY_NAMES[market]} {_humanize_field(label)} value from the list.")
 
     if changed_paths:
         try:
-            validation = validate_listing(copy.deepcopy(after), 0, require_photos=False)
+            # _native_forms is read-only inside validate_listing; avoid deep-copying 16-200 KB form blobs per item.
+            validation_copy = {
+                k: (v if k == "_native_forms" else copy.deepcopy(v))
+                for k, v in after.items()
+            }
+            validation = validate_listing(validation_copy, 0, require_photos=False)
         except Exception:  # field checks already ran; validation is extra detail
             validation = None
         if validation is not None:
@@ -870,20 +872,86 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
                     original for candidate, original in changed_folds
                     if folded == candidate or folded.startswith(candidate + ".") or candidate.startswith(folded + ".")
                 ]
-                if not related or all(changed_value_clear(original, original) for original in related):
+                if not related or all(changed_value_clear(original) for original in related):
                     continue
                 add(field, message)
     return issues
 
 
 def preview(db: Session, body: PreviewRequest) -> dict:
+    """Preview bulk edits across up to 300 items with batch-preloaded DB state."""
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services import activity
+    from anteroom.services.background_tasks import ACTIVE as ACTIVE_TASK_STATUSES
+    from anteroom.services.native_marketplaces import _running as _marketplace_running
+    from anteroom.services.price_markdown import listing_busy as _default_listing_busy
+    from anteroom.services.streaming import active_generation
+
+    use_custom_busy = listing_busy is not _default_listing_busy
+
     categories = resolve_categories(db, body.edits)
     extras = resolve_extras(body.edits)
+    unique_ids = list(dict.fromkeys(body.conversation_ids))
+    if not unique_ids:
+        return {"rows": []}
+
+    convs = {
+        conv.id: conv
+        for conv in db.query(Conversation).filter(Conversation.id.in_(unique_ids)).populate_existing().all()
+    }
+    present_ids = list(convs)
+    active_tasks: set[str] = set()
+    active_jobs: set[str] = set()
+    records_by_conv: dict[str, dict] = {}
+    revisions_by_conv: dict[str, ListingRevision] = {}
+    if present_ids:
+        active_tasks = {
+            cid for cid in db.scalars(
+                select(BackgroundTask.conversation_id)
+                .where(BackgroundTask.conversation_id.in_(present_ids), BackgroundTask.status.in_(ACTIVE_TASK_STATUSES))
+                .distinct()
+            )
+            if cid is not None
+        }
+        active_jobs = {
+            cid for cid in db.scalars(
+                select(Job.conversation_id)
+                .where(Job.conversation_id.in_(present_ids), Job.status.in_(ACTIVE_JOB_STATUSES))
+                .distinct()
+            )
+            if cid is not None
+        }
+        records_by_conv = MarketplaceListingRepo(db).for_conversations(present_ids)
+        for conv_id, rev in db.execute(
+            select(Listing.conversation_id, ListingRevision)
+            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .where(Listing.conversation_id.in_(present_ids))
+        ):
+            revisions_by_conv[conv_id] = rev
+
     rows = []
-    for conv_id in dict.fromkeys(body.conversation_ids):
+    for conv_id in unique_ids:
         row = {"conversation_id": conv_id, "title": "Unavailable listing", "changes": [], "issues": [], "skip_reason": None}
         try:
-            conv, revision = _read(db, conv_id)
+            conv = convs.get(conv_id)
+            if conv is None:
+                raise ValueError("It is no longer in Anteroom")
+            is_busy = (
+                bool(listing_busy(conv_id, db))
+                if use_custom_busy
+                else (
+                    conv_id in active_tasks
+                    or conv_id in active_jobs
+                    or active_generation(conv_id)
+                    or activity.running(conv_id)
+                    or any(_marketplace_running(db, rec) for rec in records_by_conv.get(conv_id, {}).values())
+                )
+            )
+            if is_busy:
+                raise ValueError(BUSY)
+            revision = revisions_by_conv.get(conv_id)
+            if revision is None or not isinstance(revision.listing_json, dict):
+                raise ValueError("It has no saved listing fields yet")
             row["title"] = conv.title or "Untitled"
             updated = edited(revision.listing_json, body.edits, categories, extras, db=db)
             row.update(expected_revision_id=revision.id, expected_basis=basis(conv, revision.id), expected_result=digest(updated),

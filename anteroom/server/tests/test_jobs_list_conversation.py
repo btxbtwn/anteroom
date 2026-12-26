@@ -26,10 +26,7 @@ class JobsListConversationTest(unittest.TestCase):
         self.db = Session()
 
         def override_get_db():
-            try:
-                yield self.db
-            finally:
-                pass
+            yield self.db
 
         app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)

@@ -543,7 +543,8 @@ function poshmarkPostFields(catalog, listing, { brand = '', styleTags = [], draf
   const blankCost = listing.cost == null || listing.cost === '';
   const colors = poshmarkColors(listing, catalog);
   const minimum = poshmarkSmartMinimum(listing);
-  const smartEnabled = minimum > 0 || listing.poshmark_specifics?.smartSell?.enabled === true;
+  const smartEnabled = availability !== 'not_for_sale'
+    && (minimum > 0 || listing.poshmark_specifics?.smartSell?.enabled === true);
   // The item's cost (Anteroom's share of the box price), in dollars and cents as Poshmark's editor keeps it.
   const currency = listing._seller_region === 'CA' ? 'CAD' : 'USD';
   const privateFields = {
@@ -583,7 +584,10 @@ async function poshmarkPreparedPost(listing, deadline, origin = POSHMARK, { draf
     const discounts = await poshmarkShippingDiscounts(deadline, origin);
     const selected = discountId ? discounts.find(row => row.id === discountId)
       : discounts.find(row => Number(row.discount_amount?.val) === 0);
-    post.seller_shipping_discount = { id: selected?.id ?? discountId };
+    if (!selected) throw marketplaceMissing('poshmark', [{
+      field: 'poshmark_specifics.shippingDiscountId', needs: 'an available shipping discount option',
+    }]);
+    post.seller_shipping_discount = { id: selected.id };
   }
   return post;
 }

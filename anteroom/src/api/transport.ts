@@ -12,9 +12,42 @@ export interface HostedApiSession {
 }
 let hostedSession: HostedApiSession | null = null;
 
+interface CachedEtagEntry {
+  etag: string;
+  body: string;
+  contentType: string;
+}
+
+const ETAG_CACHE_MAX_ENTRIES = 32;
+const ETAG_CACHE_MAX_CHARS = 16 * 1024 * 1024;
+// Memory-only conditional GET cache keyed by seller + URL. Never persisted to disk
+// and always cleared on session change or 401 so seller data cannot leak.
+const etagCache = new Map<string, CachedEtagEntry>();
+
+function clearEtagCache(): void {
+  etagCache.clear();
+}
+
+function storeEtagEntry(key: string, entry: CachedEtagEntry): void {
+  if (entry.body.length > ETAG_CACHE_MAX_CHARS) return;
+  etagCache.delete(key);
+  etagCache.set(key, entry);
+  while (etagCache.size > ETAG_CACHE_MAX_ENTRIES) {
+    const oldest = etagCache.keys().next().value;
+    if (oldest === undefined) break;
+    etagCache.delete(oldest);
+  }
+}
+
 export function installHostedApiSession(session: HostedApiSession): () => void {
+  clearEtagCache();
   hostedSession = session;
-  return () => { if (hostedSession === session) hostedSession = null; };
+  return () => {
+    if (hostedSession === session) {
+      hostedSession = null;
+      clearEtagCache();
+    }
+  };
 }
 
 export function hasHostedApiSession() { return hostedSession !== null; }
@@ -46,10 +79,50 @@ async function executeStudioFetch(input: string, options: RequestInit, session: 
   if (!token || hostedSession !== session) throw new Error("Sign in to continue.");
   const headers = new Headers(options.headers);
   headers.set("Authorization", `Bearer ${token}`);
+  const method = (options.method ?? "GET").toUpperCase();
+  const canRevalidate = method === "GET" && !headers.has("If-None-Match");
+  const cacheKey = canRevalidate ? `${session.seller}\0${url.href}` : null;
+  const cached = cacheKey ? etagCache.get(cacheKey) : undefined;
+  if (cached) {
+    headers.set("If-None-Match", cached.etag);
+  }
   const response = await fetch(url.href, { ...options, headers, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
   if (hostedSession !== session) throw new Error("Your account changed. Open the request again.");
-  if (response.status === 401 && hostedSession === session) session.unauthorized();
+  if (response.status === 401 && hostedSession === session) {
+    clearEtagCache();
+    session.unauthorized();
+  }
   noteDatabaseResponse(response, session.origin);
+  if (response.status === 304 && cached && cacheKey) {
+    etagCache.delete(cacheKey);
+    etagCache.set(cacheKey, cached);
+    const revalidatedHeaders = new Headers(response.headers);
+    revalidatedHeaders.set("Content-Type", cached.contentType);
+    return new Response(cached.body, { status: 200, statusText: "OK", headers: revalidatedHeaders });
+  }
+  if (cacheKey && response.status === 200 && response.headers) {
+    const etag = response.headers.get("ETag");
+    const contentType = response.headers.get("Content-Type") ?? "";
+    if (etag && contentType.toLowerCase().includes("application/json") && typeof response.clone === "function") {
+      const cloned = response.clone();
+      try {
+        const body = await readWithDeadline(
+          cloned.text(),
+          ETAG_BODY_READ_TIMEOUT_MS,
+          options.signal ?? undefined,
+          () => { cloned.body?.cancel().catch(() => {}); },
+        );
+        if (hostedSession === session) {
+          storeEtagEntry(cacheKey, { etag, body, contentType });
+        }
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        // Ignore clone/read timeout or failure; return the original response untouched
+        // so the requestScheduler slot is released cleanly.
+      }
+      if (hostedSession !== session) throw new Error("Your account changed. Open the request again.");
+    }
+  }
   return response;
 }
 
@@ -70,6 +143,47 @@ export interface StudioUploadOptions {
 
 const DEFAULT_UPLOAD_PHASE_TIMEOUT_MS = 60_000;
 const RESPONSE_BODY_IDLE_TIMEOUT_MS = 60_000;
+const ETAG_BODY_READ_TIMEOUT_MS = 15_000;
+
+function readWithDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onTimeoutOrAbort: () => void,
+): Promise<T> {
+  if (signal?.aborted) {
+    onTimeoutOrAbort();
+    promise.catch(() => {});
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (cb: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      cb();
+    };
+    const onAbort = () => {
+      finish(() => {
+        onTimeoutOrAbort();
+        reject(abortError(signal!));
+      });
+    };
+    const timer = setTimeout(() => {
+      finish(() => {
+        onTimeoutOrAbort();
+        reject(new Error("ETag cache body read timed out"));
+      });
+    }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (err) => finish(() => reject(err)),
+    );
+  });
+}
 
 function parseXhrHeaders(raw: string): Headers {
   const headers = new Headers();
@@ -205,13 +319,7 @@ async function executeStudioUpload(
       finish(() => reject(abortError(signal!)));
       xhr.abort();
     };
-    if (signal) {
-      if (signal.aborted) {
-        finish(() => reject(abortError(signal)));
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     xhr.open("POST", url.href, true);
     xhr.withCredentials = false;
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);

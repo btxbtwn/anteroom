@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from test_hosted_direct_listing import _fake_storage
 from test_hosted_drafts import BOB, headers
 from test_seller_sessions import PROJECT_URL, jwks, signing_keys  # noqa: F401
 from anteroom.hosted import create_app
@@ -92,20 +93,7 @@ def test_image_upload_holds_no_draft_lock_and_does_not_block_other_sellers(
     monkeypatch.setattr('anteroom.database.engine', migrated_engine)
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     monkeypatch.setattr('anteroom.routes.hosted_tasks.get_listing_provider', lambda: object())
-    objects = {}
-
-    def storage(method, key, token=None, data=None, **_kw):
-        if method == 'POST':
-            objects[key] = data
-        elif method == 'DELETE':
-            objects.pop(key, None)
-        else:
-            return objects[key]
-        return b''
-
-    monkeypatch.setattr('anteroom.services.hosted_photos.storage_call', storage)
-    monkeypatch.setattr('anteroom.services.hosted_storage.photo_call',
-                        lambda method, key, data=None: storage(method, key, data=data))
+    _fake_storage(monkeypatch)
 
     async def chat(conv_id, body, *, stored_attachments=None):
         async def stream():
@@ -291,18 +279,7 @@ def test_draft_photo_upload_uses_per_seller_upload_slots(migrated_engine, jwks, 
         pytest.skip('Hosted draft photo upload requires Postgres')
     monkeypatch.setattr('anteroom.database.engine', migrated_engine)
 
-    objects = {}
-
-    def storage(method, key, token=None, data=None, **_kw):
-        if method == 'POST':
-            objects[key] = data
-        elif method == 'DELETE':
-            objects.pop(key, None)
-        else:
-            return objects[key]
-        return b''
-
-    monkeypatch.setattr('anteroom.services.hosted_photos.storage_call', storage)
+    _fake_storage(monkeypatch, patch_photo_call=False)
     from anteroom.services import hosted_photos as hp
     real_normalize = hp.normalize
     entered, release = threading.Event(), threading.Event()

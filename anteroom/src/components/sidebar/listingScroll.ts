@@ -54,8 +54,11 @@ function load(): ScrollMemory {
 let memory = load();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function persist(): void {
-  writeStorage(memory);
+function cancelPendingWrite(): void {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+  }
 }
 
 export function getListingScroll(mode: ListingScrollMode): number {
@@ -70,31 +73,24 @@ export function setListingScroll(mode: ListingScrollMode, value: number): void {
   if (timer !== undefined) return;
   timer = setTimeout(() => {
     timer = undefined;
-    persist();
+    writeStorage(memory);
   }, 120);
 }
 
 export function flushListingScroll(): void {
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-  }
-  persist();
+  cancelPendingWrite();
+  writeStorage(memory);
 }
 
-onInventoryViewScopeChange(() => {
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-  }
+function reloadListingScroll(): void {
+  cancelPendingWrite();
   memory = load();
-});
+}
+
+onInventoryViewScopeChange(reloadListingScroll);
 
 export function resetListingScrollForTest(): void {
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-  }
+  cancelPendingWrite();
   const key = inventoryViewStorageKey(STORAGE_KEY);
   try {
     if (key) globalThis.sessionStorage?.removeItem(key);
@@ -104,10 +100,4 @@ export function resetListingScrollForTest(): void {
   memory = { desktop: 0, mobile: 0 };
 }
 
-export function reloadListingScrollForTest(): void {
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    timer = undefined;
-  }
-  memory = load();
-}
+export { reloadListingScroll as reloadListingScrollForTest };

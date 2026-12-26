@@ -678,7 +678,7 @@ private struct InventoryFilterMenu: View {
                 // blank gaps and pushed the last marketplace off screen.
                 ForEach(options, id: \.self) { id in
                     let on = model.filters.marketplaces.contains(id)
-                    Button { model.toggleMarketplace(id) } label: {
+                    Button { model.filters.toggleMarketplace(id) } label: {
                         CheckedLabel(title: "\(Marketplaces.name(id))  \(counts[id] ?? 0)", on: on)
                     }
                     .accessibilityLabel("Listed on \(Marketplaces.name(id)), \(counts[id] ?? 0)")
@@ -689,14 +689,14 @@ private struct InventoryFilterMenu: View {
                 }
             }
             Section("Not listed on") {
-                Button { model.toggleNotListedAnywhere() } label: {
+                Button { model.filters.toggleNotListedAnywhere() } label: {
                     CheckedLabel(title: "Anywhere  \(InventoryQuery.notListedCount(source))", on: model.filters.notListed)
                 }
                 .accessibilityLabel("Not listed anywhere, \(InventoryQuery.notListedCount(source))")
                 .accessibilityAddTraits(model.filters.notListed ? .isSelected : [])
                 ForEach(notListedOptions, id: \.self) { id in
                     let on = model.filters.notListedMarketplaces.contains(id)
-                    Button { model.toggleNotListedMarketplace(id) } label: {
+                    Button { model.filters.toggleNotListedMarketplace(id) } label: {
                         CheckedLabel(title: "\(Marketplaces.name(id))  \(notListedCounts[id] ?? 0)", on: on)
                     }
                     .accessibilityLabel("Not listed on \(Marketplaces.name(id)), \(notListedCounts[id] ?? 0)")
@@ -742,15 +742,7 @@ private struct InventoryFilterMenu: View {
             }
             if model.filters.activeCount > 0 {
                 Button("Clear filters", role: .destructive) {
-                    model.filters.favorites = false
-                    model.filters.marketplaces = []
-                    model.filters.notListedMarketplaces = []
-                    model.filters.notListed = false
-                    model.filters.needsAction = false
-                    model.filters.labels = []
-                    model.filters.excludeLabels = []
-                    model.filters.inactive = false
-                    model.filters.priceDrift = false
+                    model.filters = InventoryFilters(status: model.filters.status, sort: model.filters.sort)
                 }
             }
         } label: {
@@ -850,13 +842,7 @@ private struct MarketplaceScanRow: View {
     @Environment(AppearanceModel.self) private var appearance
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var name: String {
-        if appearance.listingNames == .sku,
-           let sku = listing.sku?.trimmingCharacters(in: .whitespaces), !sku.isEmpty {
-            return sku
-        }
-        return listing.displayTitle
-    }
+    private var name: String { listing.rowName(bySKU: appearance.listingNames == .sku) }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -880,22 +866,8 @@ private struct MarketplaceScanRow: View {
 
     private var rowMain: some View {
         HStack(spacing: 12) {
-            Group {
-                if let cover = listing.coverPhotoID {
-                    RemotePhoto(api: api, photoID: cover, maxPixels: 144, version: listing.coverPhotoVersion, urgent: false)
-                } else {
-                    Image(systemName: "photo")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(WorkspaceStyle.surface)
-                }
-            }
-            .frame(width: 48, height: 48)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkspaceStyle.border, lineWidth: 1))
-            .opacity(listing.settledAt == nil ? 1 : 0.55)
-            .accessibilityHidden(true)
+            ListingCover(api: api, listing: listing, maxPixels: 144)
+                .listingThumbnail(size: 48, settled: listing.settledAt != nil)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1049,6 +1021,41 @@ private struct StatusPillStyle: ViewModifier {
     }
 }
 
+private extension ConversationSummary {
+    func rowName(bySKU: Bool) -> String {
+        if bySKU, let sku = sku?.trimmingCharacters(in: .whitespaces), !sku.isEmpty { return sku }
+        return displayTitle
+    }
+}
+
+private struct ListingCover: View {
+    let api: AnteroomAPI
+    let listing: ConversationSummary
+    let maxPixels: Int
+
+    var body: some View {
+        if let cover = listing.coverPhotoID {
+            RemotePhoto(api: api, photoID: cover, maxPixels: maxPixels, version: listing.coverPhotoVersion, urgent: false)
+        } else {
+            Image(systemName: "photo")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(WorkspaceStyle.surface)
+        }
+    }
+}
+
+private extension View {
+    func listingThumbnail(size: CGFloat, settled: Bool) -> some View {
+        frame(width: size, height: size)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkspaceStyle.border, lineWidth: 1))
+            .opacity(settled ? 0.55 : 1)
+            .accessibilityHidden(true)
+    }
+}
+
 struct ListingRow: View {
     let api: AnteroomAPI
     let listing: ConversationSummary
@@ -1057,14 +1064,7 @@ struct ListingRow: View {
 
     var body: some View {
         ListingRowContent(listing: listing, bySKU: appearance.listingNames == .sku, selling: selling) {
-            if let cover = listing.coverPhotoID {
-                RemotePhoto(api: api, photoID: cover, maxPixels: 192, version: listing.coverPhotoVersion, urgent: false)
-            } else {
-                Image(systemName: "photo")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(WorkspaceStyle.surface)
-            }
+            ListingCover(api: api, listing: listing, maxPixels: 192)
         }
     }
 }
@@ -1087,24 +1087,12 @@ struct ListingRowContent<Thumbnail: View>: View {
         self.thumbnail = thumbnail()
     }
 
-    /// Settings → General → Listing names; a listing without a SKU keeps its title.
-    private var name: String {
-        if bySKU, let sku = listing.sku?.trimmingCharacters(in: .whitespaces), !sku.isEmpty { return sku }
-        return listing.displayTitle
-    }
-
     var body: some View {
         HStack(spacing: 16) {
-            thumbnail
-                .frame(width: 64, height: 64)
-                .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkspaceStyle.border, lineWidth: 1))
-                .opacity(listing.settledAt == nil ? 1 : 0.55)
-                .accessibilityHidden(true)
+            thumbnail.listingThumbnail(size: 64, settled: listing.settledAt != nil)
             VStack(alignment: .leading, spacing: 4) {
                 // At accessibility sizes the name wraps and the status stacks, rather than truncating.
-                Text(name).font(.body.weight(.medium)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                Text(listing.rowName(bySKU: bySKU)).font(.body.weight(.medium)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                 let statusLayout = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
                 statusLayout {

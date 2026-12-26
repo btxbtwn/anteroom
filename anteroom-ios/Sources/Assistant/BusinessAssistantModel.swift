@@ -36,6 +36,7 @@ final class BusinessAssistantModel {
 
     /// The conversation the answer being followed belongs to.
     private var followThread: String?
+    private var creating: Task<Void, Never>?
     private var follow: Task<Void, Never>?
     /// Frames received since the last paint; see LivePaintThrottle.
     @ObservationIgnored private var pending: AssistantLiveTurn?
@@ -70,15 +71,17 @@ final class BusinessAssistantModel {
 
     /// Open a conversation, or nil for a new one, and pick up an answer still being written in it.
     func open(_ id: String?) async {
-        guard id != threadID else { return }
-        if followThread != id {
+        guard id != threadID || creating != nil else { return }
+        creating?.cancel()
+        creating = nil
+        if followThread != id || id == nil {
             follow?.cancel()
             follow = nil
             setLive(nil)
             followThread = nil
         }
         // Follow-ups wait for the conversation they were asked in.
-        queued.removeAll { $0.threadID != id }
+        queued.removeAll { id == nil || $0.threadID != id }
         threadID = id
         turns = []
         error = nil
@@ -126,8 +129,7 @@ final class BusinessAssistantModel {
             return
         }
         // Shown at once, so a second tap holds its question instead of sending twice.
-        showAsked(question, images)
-        Task { await send(question, images, thread: threadID) }
+        send(question, images, thread: threadID)
     }
 
     private func showAsked(_ question: String, _ images: [ChatAttachment]) {
@@ -137,26 +139,32 @@ final class BusinessAssistantModel {
 
     func removeQueued(_ id: UUID) { queued.removeAll { $0.id == id } }
 
-    private func send(_ question: String, _ images: [ChatAttachment], thread: String?) async {
-        var id = thread
-        if id == nil {
+    private func send(_ question: String, _ images: [ChatAttachment], thread: String?) {
+        showAsked(question, images)
+        if let thread {
+            start(question: question, attachments: images, thread: thread)
+            return
+        }
+        creating = Task {
             do {
+                try Task.checkCancellation()
                 let created = try await api.createAssistantThread()
-                id = created.id
+                try Task.checkCancellation()
+                creating = nil
                 threads.insert(created, at: 0)
                 threadID = created.id
                 turns = []
+                start(question: question, attachments: images, thread: created.id)
             } catch {
+                guard !Task.isCancelled else { return }
+                creating = nil
                 setLive(nil)
                 self.error = error.localizedDescription
                 answersFailed += 1
                 if text.isEmpty { text = question }
                 sendNextQueued()
-                return
             }
         }
-        guard let id else { return }
-        start(question: question, attachments: images, thread: id)
     }
 
     private func start(question: String?, attachments images: [ChatAttachment], thread: String) {
@@ -172,7 +180,7 @@ final class BusinessAssistantModel {
         var asking = question != nil
         var dropped = false
         var tries = 0
-        while true {
+        while !Task.isCancelled {
             // A resumed answer is replayed from its first word.
             if var current = pending ?? live {
                 current.text = ""
@@ -215,6 +223,7 @@ final class BusinessAssistantModel {
                 if Task.isCancelled { break }
             }
         }
+        guard !Task.isCancelled, followThread == thread else { return }
         paint()
         // Nothing more is coming: the last word no longer waits for the one after it.
         if followThread == thread, var finished = live {
@@ -223,9 +232,6 @@ final class BusinessAssistantModel {
         }
         // Picking a conversation back up with nothing being written is not an answer.
         let answered = question != nil || live?.text.isEmpty == false
-        if answered, !Task.isCancelled, followThread == thread {
-            if threadID == thread, error != nil { answersFailed += 1 } else { answersFinished += 1 }
-        }
         // Show the saved turns before dropping the live one, so the answer does not blink.
         if threadID == thread {
             await reloadTurns(thread, showLoading: false)
@@ -235,6 +241,10 @@ final class BusinessAssistantModel {
                 error = "Could not reach Anteroom. Check the connection and ask again."
                 if text.isEmpty { text = question }
             }
+        }
+        guard followThread == thread, !Task.isCancelled else { return }
+        if answered {
+            if error != nil { answersFailed += 1 } else { answersFinished += 1 }
         }
         await loadThreads()
         guard followThread == thread, !Task.isCancelled else { return }
@@ -282,8 +292,7 @@ final class BusinessAssistantModel {
     private func sendNextQueued() {
         guard follow == nil, !queued.isEmpty else { return }
         let next = queued.removeFirst()
-        showAsked(next.text, next.attachments)
-        Task { await send(next.text, next.attachments, thread: next.threadID ?? threadID) }
+        send(next.text, next.attachments, thread: next.threadID ?? threadID)
     }
 
     func stop() async {
@@ -291,14 +300,24 @@ final class BusinessAssistantModel {
         stopping = true
         answersStopped += 1
         defer { stopping = false }
+        if let creating {
+            creating.cancel()
+            self.creating = nil
+            setLive(nil)
+            sendNextQueued()
+            return
+        }
+        let stoppedThread = followThread
+        follow?.cancel()
         // The server saves what was written before this returns.
         try? await api.stopAssistant()
-        follow?.cancel()
+        guard followThread == stoppedThread else { return }
         follow = nil
         followThread = nil
         paint()
         // Keep the partial answer on screen until its saved copy arrives, so it does not blink.
         if let threadID { await reloadTurns(threadID, showLoading: false) }
+        guard threadID == stoppedThread, follow == nil else { return }
         setLive(nil)
         sendNextQueued()
     }
@@ -332,21 +351,5 @@ final class BusinessAssistantModel {
         } catch {
             cardError = (turn.id, error.localizedDescription)
         }
-    }
-
-    /// Images go as JPEGs no larger than the listing photos, up to six per question.
-    func attach(_ data: Data) async {
-        guard attachments.count < 6 else { return }
-        let prepared = await Task.detached(priority: .userInitiated) { () -> (Data, Data)? in
-            guard let jpeg = PhotoPreparer.jpeg(from: data),
-                  let thumb = PhotoPreparer.thumbnail(from: jpeg, maxPixels: 160)?.jpegData(compressionQuality: 0.7) else { return nil }
-            return (jpeg, thumb)
-        }.value
-        guard let (jpeg, thumb) = prepared else {
-            error = "That image couldn't be opened."
-            return
-        }
-        attachments.append(ChatAttachment(name: "image-\(attachments.count + 1).jpg",
-                                          dataURL: "data:image/jpeg;base64," + jpeg.base64EncodedString(), preview: thumb))
     }
 }

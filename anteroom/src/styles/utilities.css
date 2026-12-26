@@ -1,25 +1,13 @@
-/* ── Selected Listing Header ── */
-
-
-
-
 /* ── Utilities ── */
 
 .text-2xs { font-size: var(--text-2xs); }
 .text-xs { font-size: var(--text-xs); }
 .text-sm { font-size: var(--text-sm); }
-.text-muted { color: var(--color-text-muted); }
 .text-error { color: var(--destructive-foreground); }
 .text-success { color: var(--success-foreground); }
-.text-cobalt { color: var(--color-cobalt); }
 .font-mono { font-family: var(--font-mono); }
-.font-serif { font-family: var(--font-serif); }
 .mt-2 { margin-top: var(--space-1); }
 .mt-4 { margin-top: var(--space-2); }
-.mt-8 { margin-top: var(--space-3); }
-.mt-12 { margin-top: var(--space-4); }
 .mb-2 { margin-bottom: var(--space-1); }
-.mb-4 { margin-bottom: var(--space-2); }
-.mb-8 { margin-bottom: var(--space-3); }
 .flex-1 { flex: 1; min-width: 0; }
 .flex-row { display: flex; align-items: center; gap: var(--space-2); }

@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from sqlalchemy import update
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.services import listing_persistence
 from anteroom.services import approved_photos, hosted_job_watchdog
@@ -16,7 +15,7 @@ from anteroom.services.photo_store import photo_store
 from anteroom.services.service_context import use
 
 
-def _fake_storage(monkeypatch) -> dict:
+def _fake_storage(monkeypatch, *, patch_photo_call=True) -> dict:
     objects: dict = {}
 
     def storage(method, key, token=None, data=None, **_kw):
@@ -29,8 +28,9 @@ def _fake_storage(monkeypatch) -> dict:
         return b''
 
     monkeypatch.setattr('anteroom.services.hosted_photos.storage_call', storage)
-    monkeypatch.setattr('anteroom.services.hosted_storage.photo_call',
-                        lambda method, key, data=None: storage(method, key, data=data))
+    if patch_photo_call:
+        monkeypatch.setattr('anteroom.services.hosted_storage.photo_call',
+                            lambda method, key, data=None: storage(method, key, data=data))
     return objects
 
 

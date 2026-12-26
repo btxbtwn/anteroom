@@ -9,7 +9,6 @@ APP_NAME = "Anteroom"
 # The app's name before it became Anteroom, and so the name of the data folder
 # every install made before the rename.
 LEGACY_APP_NAME = "List This Studio"
-BUNDLE_ID = "local.listthis.studio"
 
 
 def is_frozen() -> bool:
@@ -68,10 +67,6 @@ def extension_source_dir() -> Path:
 
 def frontend_dist_dir() -> Path:
     return resource_root() / "dist"
-
-
-def log_path() -> Path:
-    return user_data_root() / "logs" / f"{APP_NAME}.log"
 
 
 BASE_DIR = resource_root()

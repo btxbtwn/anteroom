@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from anteroom.hosted import ResponseHeadersMiddleware, _build_csp
 from anteroom.models.assistant import AssistantMessage, AssistantThread
@@ -103,7 +104,7 @@ def test_measurements_streaming_size_cap_and_upload_slots(monkeypatch):
     assert resp_tag.status_code == 413
 
 
-def test_measurements_hold_upload_slot_rejects_concurrent_seller_upload(monkeypatch):
+def test_measurements_hold_upload_slot_rejects_concurrent_seller_upload():
     slots = UploadSlots(total=2, wait=0.05)
 
     app = FastAPI()
@@ -229,108 +230,102 @@ def test_assistant_attachments_schema_and_body_size_bounds(monkeypatch):
     assert resp.status_code == 413
 
 
-def test_assistant_remove_thread_logs_warning_on_post_commit_cleanup_error(monkeypatch, caplog, tmp_path):
+@pytest.fixture
+def assistant_engine(tmp_path):
     from sqlalchemy import create_engine
-    from sqlalchemy.orm import Session
     from anteroom.database import Base, load_models
 
     load_models()
     engine = create_engine(f"sqlite:///{tmp_path / 'assistant.db'}")
-    Base.metadata.create_all(engine)
     try:
-        with Session(engine) as db:
-            thread = AssistantThread(title="Cleanup test")
-            db.add(thread)
-            db.flush()
-            db.add(AssistantMessage(
-                thread_id=thread.id,
-                role="user",
-                text="with image",
-                attachments=[{"filename": "abc.jpg"}],
-            ))
-            db.commit()
-            thread_id = thread.id
+        Base.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
 
-        monkeypatch.setattr(
-            "anteroom.services.chat_attachments.delete_attachments",
-            lambda _images: (_ for _ in ()).throw(RuntimeError("storage boom")),
+
+def test_assistant_remove_thread_logs_warning_on_post_commit_cleanup_error(monkeypatch, caplog, assistant_engine):
+    with Session(assistant_engine) as db:
+        thread = AssistantThread(title="Cleanup test")
+        db.add(thread)
+        db.flush()
+        db.add(AssistantMessage(
+            thread_id=thread.id,
+            role="user",
+            text="with image",
+            attachments=[{"filename": "abc.jpg"}],
+        ))
+        db.commit()
+        thread_id = thread.id
+
+    monkeypatch.setattr(
+        "anteroom.services.chat_attachments.delete_attachments",
+        lambda _images: (_ for _ in ()).throw(RuntimeError("storage boom")),
+    )
+    with Session(assistant_engine) as db, caplog.at_level(logging.WARNING, logger="anteroom.assistant"):
+        result = assistant_route.remove_thread(thread_id, db=db)
+    assert result == {"ok": True}
+    assert any("Post-commit attachment cleanup failed" in r.getMessage() for r in caplog.records)
+    with Session(assistant_engine) as db:
+        assert db.get(AssistantThread, thread_id) is None
+
+
+def test_assistant_proposal_apply_and_automation_confirm_prevent_double_execution(monkeypatch, assistant_engine):
+    with Session(assistant_engine) as db:
+        conv = Conversation(title="Jacket", status="draft")
+        thread = AssistantThread(title="Proposals")
+        db.add_all([conv, thread])
+        db.flush()
+        change_msg = AssistantMessage(
+            thread_id=thread.id,
+            role="assistant",
+            text="Update price",
+            changes={
+                "status": "proposed",
+                "items": [{"conversation_id": conv.id, "fields": {"price": 50}}],
+            },
         )
-        with Session(engine) as db, caplog.at_level(logging.WARNING, logger="anteroom.assistant"):
-            result = assistant_route.remove_thread(thread_id, db=db)
-        assert result == {"ok": True}
-        assert any("Post-commit attachment cleanup failed" in r.getMessage() for r in caplog.records)
-        with Session(engine) as db:
-            assert db.get(AssistantThread, thread_id) is None
-    finally:
-        engine.dispose()
+        auto_msg = AssistantMessage(
+            thread_id=thread.id,
+            role="assistant",
+            text="Create rule",
+            automation={"status": "proposed", "name": "Drop prices", "actions": []},
+        )
+        db.add_all([change_msg, auto_msg])
+        db.commit()
+        change_id, auto_id = change_msg.id, auto_msg.id
 
+    applied_calls = []
 
-def test_assistant_proposal_apply_and_automation_confirm_prevent_double_execution(monkeypatch, tmp_path):
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import Session
-    from anteroom.database import Base, load_models
-
-    load_models()
-    engine = create_engine(f"sqlite:///{tmp_path / 'proposals.db'}")
-    Base.metadata.create_all(engine)
-    try:
-        with Session(engine) as db:
-            conv = Conversation(title="Jacket", status="draft")
-            thread = AssistantThread(title="Proposals")
-            db.add_all([conv, thread])
-            db.flush()
-            change_msg = AssistantMessage(
-                thread_id=thread.id,
-                role="assistant",
-                text="Update price",
-                changes={
-                    "status": "proposed",
-                    "items": [{"conversation_id": conv.id, "fields": {"price": 50}}],
-                },
-            )
-            auto_msg = AssistantMessage(
-                thread_id=thread.id,
-                role="assistant",
-                text="Create rule",
-                automation={"status": "proposed", "name": "Drop prices", "actions": []},
-            )
-            db.add_all([change_msg, auto_msg])
-            db.commit()
-            change_id, auto_id = change_msg.id, auto_msg.id
-
-        applied_calls = []
-
-        def fake_apply(item, _db):
-            # Inside the first apply, the row must already be claimed as "applying",
-            # so a concurrent second call sees 409 and never runs _apply_to_listing twice.
-            with Session(engine) as concurrent_db:
-                with pytest.raises(HTTPException) as exc_info:
-                    assistant_route.apply_changes(change_id, db=concurrent_db)
-                assert exc_info.value.status_code == 409
-            applied_calls.append(item)
-            return None
-
-        monkeypatch.setattr(assistant_route, "_apply_to_listing", fake_apply)
-        with Session(engine) as db:
-            result = assistant_route.apply_changes(change_id, db=db)
-        assert len(applied_calls) == 1
-        assert result["changes"]["status"] == "applied"
-        with Session(engine) as db:
-            saved = db.get(AssistantMessage, change_id)
-            assert saved is not None and saved.changes["status"] == "applied"
-
-        # Now verify automation confirmation rejects an already-in-flight "confirming" state.
-        with Session(engine) as db:
-            msg = db.get(AssistantMessage, auto_id)
-            assert msg is not None
-            msg.automation = {**msg.automation, "status": "confirming"}
-            db.commit()
-        with Session(engine) as db:
+    def fake_apply(item, _db):
+        # Inside the first apply, the row must already be claimed as "applying",
+        # so a concurrent second call sees 409 and never runs _apply_to_listing twice.
+        with Session(assistant_engine) as concurrent_db:
             with pytest.raises(HTTPException) as exc_info:
-                assistant_route.confirm_automation_message(auto_id, db=db)
+                assistant_route.apply_changes(change_id, db=concurrent_db)
             assert exc_info.value.status_code == 409
-    finally:
-        engine.dispose()
+        applied_calls.append(item)
+        return None
+
+    monkeypatch.setattr(assistant_route, "_apply_to_listing", fake_apply)
+    with Session(assistant_engine) as db:
+        result = assistant_route.apply_changes(change_id, db=db)
+    assert len(applied_calls) == 1
+    assert result["changes"]["status"] == "applied"
+    with Session(assistant_engine) as db:
+        saved = db.get(AssistantMessage, change_id)
+        assert saved is not None and saved.changes["status"] == "applied"
+
+    # Now verify automation confirmation rejects an already-in-flight "confirming" state.
+    with Session(assistant_engine) as db:
+        msg = db.get(AssistantMessage, auto_id)
+        assert msg is not None
+        msg.automation = {**msg.automation, "status": "confirming"}
+        db.commit()
+    with Session(assistant_engine) as db:
+        with pytest.raises(HTTPException) as exc_info:
+            assistant_route.confirm_automation_message(auto_id, db=db)
+        assert exc_info.value.status_code == 409
 
 
 def test_hosted_account_import_body_caps_and_upload_slots(monkeypatch):

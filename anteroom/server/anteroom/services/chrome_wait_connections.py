@@ -29,11 +29,8 @@ _seen: set[str] = set()
 strict = False
 
 
-class ConnectionHeldDuringChromeWait(RuntimeError):
+class ConnectionHeldDuringExternalWait(RuntimeError):
     pass
-
-
-ConnectionHeldDuringExternalWait = ConnectionHeldDuringChromeWait
 
 
 def _current_task() -> asyncio.Task | None:
@@ -88,7 +85,7 @@ def check_released(target: str = "Chrome") -> None:
     frames = [frame for frame in traceback.extract_stack()[:-1] if app_module_path(frame.filename)]
     site = " < ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in reversed(frames[-5:]))
     if strict:
-        raise ConnectionHeldDuringChromeWait(f"A database connection is held while waiting on {target}: {site}")
+        raise ConnectionHeldDuringExternalWait(f"A database connection is held while waiting on {target}: {site}")
     key = f"{target}:{site}"
     if key not in _seen:
         _seen.add(key)

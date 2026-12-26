@@ -472,7 +472,7 @@ def quit_studio_chrome(timeout_sec: float = 5.0) -> None:
         clear_chrome_profile_locks()
 
 
-def launch_studio_chrome(*, visible: bool = True) -> dict:
+def launch_studio_chrome() -> dict:
     """Open the user's everyday Chrome, where the unpacked extension already runs."""
     executable = chrome_executable()
     if executable is None:
@@ -492,9 +492,5 @@ def launch_studio_chrome(*, visible: bool = True) -> dict:
         "browser": chrome_app_bundle(executable).stem,
         "extension_dir": str(extension_dir),
         "profile": "default",
-        "visible": visible,
+        "visible": True,
     }
-
-
-def relaunch_studio_chrome(*, visible: bool = True) -> dict:
-    return launch_studio_chrome(visible=visible)

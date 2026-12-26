@@ -186,10 +186,7 @@ const EMPTY_PRESET: ShippingPresetInput = {
   name: "", usage_condition: "", length: null, width: null, height: null, weight_lb: null, weight_oz: null, marketplaces: {},
 };
 
-function numberOrNull(text: string): number | null {
-  const trimmed = text.trim();
-  return trimmed === "" ? null : Number(trimmed);
-}
+type PackageField = "length" | "width" | "height" | "weight_lb" | "weight_oz";
 
 function PresetForm({ initial, fields, busy, onSave, onCancel }: {
   initial: ShippingPresetInput;
@@ -199,12 +196,25 @@ function PresetForm({ initial, fields, busy, onSave, onCancel }: {
   onCancel: () => void;
 }) {
   const [preset, setPreset] = useState<ShippingPresetInput>(initial);
-  const number = (key: "length" | "width" | "height" | "weight_lb" | "weight_oz", label: string) => (
+  const [numbers, setNumbers] = useState<Partial<Record<PackageField, string>>>({});
+  const invalid = (text: string) => text.trim() !== "" && (!/^\d+$/.test(text.trim()) || !Number.isSafeInteger(Number(text)));
+  const hasInvalid = Object.values(numbers).some(invalid);
+  const number = (key: PackageField, label: string) => (
     <label className="grid gap-0.5 text-2xs text-muted-foreground">{label}
-      <Input size="sm" inputMode="numeric" aria-label={label} value={preset[key] ?? ""} disabled={busy}
-        onChange={(event) => setPreset({ ...preset, [key]: numberOrNull(event.target.value) })} />
+      <Input size="sm" inputMode="numeric" aria-label={label} value={numbers[key] ?? preset[key] ?? ""} disabled={busy}
+        aria-invalid={invalid(numbers[key] ?? "") || undefined}
+        onChange={(event) => setNumbers({ ...numbers, [key]: event.target.value })} />
     </label>
   );
+  const submit = () => {
+    if (hasInvalid) return;
+    const next = { ...preset };
+    for (const key of Object.keys(numbers) as PackageField[]) {
+      const value = numbers[key]?.trim();
+      next[key] = value ? Number(value) : null;
+    }
+    onSave(next);
+  };
   const setMarket = (market: string, key: string, value: string) => {
     const current = { ...preset.marketplaces[market] };
     if (value) current[key] = value; else delete current[key];
@@ -213,7 +223,7 @@ function PresetForm({ initial, fields, busy, onSave, onCancel }: {
     setPreset({ ...preset, marketplaces });
   };
   return (
-    <form className="grid gap-3 rounded-lg border border-border/60 p-3" onSubmit={(event) => { event.preventDefault(); onSave(preset); }}>
+    <form className="grid gap-3 rounded-lg border border-border/60 p-3" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <label className="grid gap-0.5 text-xs text-muted-foreground">Name
         <Input size="sm" aria-label="Preset name" value={preset.name} maxLength={60} disabled={busy}
           onChange={(event) => setPreset({ ...preset, name: event.target.value })} placeholder="Shoes" />
@@ -248,8 +258,9 @@ function PresetForm({ initial, fields, busy, onSave, onCancel }: {
           );
         }))}
       </div>
+      {hasInvalid ? <SettingsNote tone="error">Enter whole numbers for package dimensions and weight.</SettingsNote> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" size="sm" disabled={busy || !preset.name.trim()}>{busy ? <Spinner /> : null}Save preset</Button>
+        <Button type="submit" size="sm" disabled={busy || hasInvalid || !preset.name.trim()}>{busy ? <Spinner /> : null}Save preset</Button>
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </form>

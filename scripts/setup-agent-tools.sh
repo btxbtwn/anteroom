@@ -21,7 +21,7 @@ install_repo_skills() {
   echo "== Repo-backed agent skills"
   mkdir -p "$HOME/.agents/skills"
   local src skill skill_dir
-  for skill in autopilot checker eval-hillclimb preflight ui-motion-design verify; do
+  for skill in autopilot checker eval-hillclimb preflight rewrite-tests ui-motion-design verify; do
     src="$REPO_ROOT/scripts/agent-skills/$skill"
     if [[ ! -f "$src/SKILL.md" ]]; then
       echo "Missing $src/SKILL.md" >&2

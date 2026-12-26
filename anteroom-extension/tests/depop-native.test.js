@@ -220,10 +220,10 @@ test('Depop relist checks replacement size and shipping before deletion', async 
 test('Depop worldwide shipping accepts free or paid shipping and verifies clearing', async () => {
   const { c } = newDraft();
   withCatalog(c);
-  for (const price of [0, 15.25]) {
+  for (const [price, expected] of [[0, '0.00'], [15.25, '15.25'], ['0.50', '0.50'], [99.99, '99.99']]) {
     const item = { ...FULL, depop_specifics: { ...FULL.depop_specifics, worldwideShipping: { enabled: true, price } } };
     const fields = await c.depopResolvedFields({ listing: item, deadline: Date.now() + 30000 });
-    assert.equal(fields.international_shipping_cost, price.toFixed(2));
+    assert.equal(fields.international_shipping_cost, expected);
     const draft = { ...fields, description: c.depopDescription(item), price_amount: String(item.price) };
     assert.ok(!c.depopDraftMismatch(draft, item, fields).includes('worldwide shipping'));
     assert.ok(c.depopDraftMismatch({ ...draft, international_shipping_cost: null }, item, fields).includes('worldwide shipping'));
@@ -231,10 +231,10 @@ test('Depop worldwide shipping accepts free or paid shipping and verifies cleari
   const off = await c.depopResolvedFields({ listing: FULL, deadline: Date.now() + 30000 });
   assert.equal(off.international_shipping_cost, null);
   assert.ok(c.depopDraftMismatch({ international_shipping_cost: '10.00' }, FULL, off).includes('worldwide shipping'));
-  for (const price of ['', -1, 100, 'bad', 1.111]) {
+  for (const price of ['', '  ', null, undefined, false, [], -1, 100, 'bad', Infinity, 1.111, '1.00000000000000001']) {
     const item = { ...FULL, depop_specifics: { ...FULL.depop_specifics, worldwideShipping: { enabled: true, price } } };
-    const fields = await c.depopResolvedFields({ listing: item, deadline: Date.now() + 30000 });
-    assert.equal(fields.international_shipping_cost, Number(price).toFixed(2));
+    await assert.rejects(c.depopResolvedFields({ listing: item, deadline: Date.now() + 30000 }),
+      { code: 'missing_fields', message: /worldwide shipping price/ });
   }
 });
 

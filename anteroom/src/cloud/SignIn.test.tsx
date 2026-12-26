@@ -77,8 +77,7 @@ it("shows a dedicated Check your email screen after signup confirmation is requi
   const before = window.location.href;
   window.history.replaceState(null, "", "?create-account");
   const signUp = vi.fn().mockResolvedValue({ data: { session: null }, error: null });
-  const resend = vi.fn().mockResolvedValue({ error: null });
-  const authClient = { auth: { signUp, resend } } as unknown as SupabaseClient;
+  const authClient = { auth: { signUp } } as unknown as SupabaseClient;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);

@@ -12,8 +12,6 @@ MODELS = {'chatgpt': {'vision_model': 'local-vision', 'listing_model': 'local-li
 
 
 def test_claude_subscription_is_routed_independently():
-    from anteroom.services.mac_inference import MacSubscriptionProvider
-
     relay = MacInference()
     models = {'claude': {'vision_model': 'claude-vision', 'listing_model': 'claude-listing'}}
     relay.poll('mac', models, timeout=0)

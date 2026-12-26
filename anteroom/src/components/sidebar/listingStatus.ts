@@ -2,8 +2,6 @@ import { statusIsListed } from "../fillLog/marketplaces";
 import { marketplaceName } from "../marketplaceNames";
 import { formatMoney } from "../analyticsFormat";
 
-;
-
 const STATUS_HINTS: Record<string, string> = {
   draft: "Not listed on any marketplace",
   inactive: "Delisted from every marketplace",
@@ -45,10 +43,6 @@ export function statusHint(status: string): string {
   if (hint) return hint;
   const plain = status.replace(/_/g, " ");
   return plain;
-}
-
-function marketplaceLabel(id: string): string {
-  return marketplaceName(id);
 }
 
 /** Where the listing is live: Vendoo's word plus Anteroom's own publishes, less what Anteroom delisted. */
@@ -132,7 +126,7 @@ export function withDirectListings(
   for (const id of soldHere) {
     const existing = byId.get(id);
     if (existing?.status === "SOLD" || existing?.status === "SHIPPED") continue;
-    byId.set(id, { ...(existing ?? { id, label: marketplaceLabel(id) }), status: "SOLD" });
+    byId.set(id, { ...(existing ?? { id, label: marketplaceName(id) }), status: "SOLD" });
     changed = true;
   }
   for (const rawId of direct ?? []) {
@@ -141,7 +135,7 @@ export function withDirectListings(
     if (visible && !visible.has(id)) continue;
     const existing = byId.get(id);
     if (!existing) {
-      byId.set(id, { id, label: marketplaceLabel(id), status: "LISTED" });
+      byId.set(id, { id, label: marketplaceName(id), status: "LISTED" });
       changed = true;
     } else if (!statusIsListed(existing.status)) {
       byId.set(id, { ...existing, status: "LISTED" });
@@ -170,7 +164,7 @@ export function listedFromImport(
     seen.add(id);
     rows.push({
       id,
-      label: marketplaceLabel(id),
+      label: marketplaceName(id),
       status: sold[rawId] || sold[id] ? "SOLD" : "LISTED",
     });
   }

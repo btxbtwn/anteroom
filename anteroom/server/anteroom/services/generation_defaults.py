@@ -93,18 +93,11 @@ def apply_mercari_defaults(
     changed = False
     from anteroom.services.mercari_shipping_label import reconcile_shipping_label, shipping_payer_id
 
-    if preserve_shipping_payer:
-        current = block.get("shippingPayerId")
-        payer = shipping_payer_id(current)
-        if payer is not None and not (type(current) is int and current == payer):
-            block["shippingPayerId"] = payer
-            changed = True
-    else:
-        payer = mercari_shipping_payer(listing, shipping_preset)
-        current = block.get("shippingPayerId")
-        if payer is not None and not (type(current) is int and current == payer):
-            block["shippingPayerId"] = int(payer)
-            changed = True
+    current = block.get("shippingPayerId")
+    payer = shipping_payer_id(current) if preserve_shipping_payer else mercari_shipping_payer(listing, shipping_preset)
+    if payer is not None and not (type(current) is int and current == payer):
+        block["shippingPayerId"] = payer
+        changed = True
     if not _locked_under(listing, MERCARI_SMART_PRICING):
         desired: dict[str, Any] = {"enabled": False}
         if block.get("smartPricing") != desired:

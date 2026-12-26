@@ -6,7 +6,6 @@ import uuid
 from pathlib import Path
 
 from fastapi import UploadFile
-from PIL import Image
 
 from anteroom.config import ALLOWED_PHOTO_MIME, MAX_PHOTO_SIZE_MB
 from anteroom.services import image_decode
@@ -121,14 +120,6 @@ def save_jpeg_thumbnail(contents: bytes, dest: Path, size: int) -> None:
     except Exception:
         partial.unlink(missing_ok=True)
         raise
-
-
-ROTATIONS = {
-    90: Image.Transpose.ROTATE_270,
-    -90: Image.Transpose.ROTATE_90,
-    180: Image.Transpose.ROTATE_180,
-}
-SAVE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 
 
 def thumbnail_path(stored_filename: str, size: int) -> Path:

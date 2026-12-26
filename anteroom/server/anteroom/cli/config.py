@@ -17,6 +17,14 @@ from anteroom.cli.constants import DEFAULT_BASE_URL
 from anteroom.cli.errors import UsageError
 
 
+def read_version() -> str:
+    path = Path(__file__).resolve().parents[3] / "VERSION"
+    try:
+        return path.read_text(encoding="utf-8").strip() or "0.0.0"
+    except OSError:
+        return "0.0.0"
+
+
 def config_dir() -> Path:
     override = os.environ.get("ANTEROOM_CONFIG_DIR")
     if override:
@@ -128,7 +136,7 @@ def resolve_target(*, environment: str | None, base_url: str | None) -> Target:
         token = str(stored) if stored else None
     if token is not None and token.strip() == "":
         token = None
-    return Target(alias if not override else alias, resolved, token)
+    return Target(alias, resolved, token)
 
 
 def login(alias: str, base_url: str, token: str | None, *, clear_token: bool) -> dict[str, Any]:

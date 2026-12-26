@@ -28,9 +28,6 @@ _INSEAM_RE = re.compile(r"(?i)\binseam\b\s*[:=]?\s*(\d{1,2})")
 
 WOMENS_NUMERIC = ["00", "0", "2", "4", "6", "8", "10", "12", "14", "16", "18", "20", "22", "24"]
 EBAY_WOMENS_SIZES = [*WOMENS_NUMERIC, *[f"{number}P" for number in WOMENS_NUMERIC]]
-# eBay men's jeans list the waist by itself. Inseam is its own aspect.
-EBAY_WAISTS = [str(n) for n in range(26, 61)]
-EBAY_INSEAMS = [str(n) for n in range(26, 37)]
 EBAY_SIZE_TYPES = ["Regular", "Petites", "Plus", "Tall", "Big & Tall", "Maternity"]
 # Poshmark's live jeans catalog (catalog_v2, read 2026-10-25).
 POSHMARK_WOMEN = [
@@ -44,14 +41,10 @@ POSHMARK_WOMEN = [
 POSHMARK_MEN = [f"Waist {n}" for n in list(range(28, 42)) + [42, 43, 44, 46, 48, 50, 52, 54, 56, 58, 60]]
 POSHMARK_SIZE_TYPES = ["Regular", "Petite", "Plus", "Juniors", "Maternity", "Big & Tall"]
 _JUNIORS_NUMBERS = {str(number) for number in range(1, 18, 2)}
-MERCARI_WAISTS = [str(n) for n in range(26, 51)]
 MERCARI_SIZE_TYPES = ["Regular", "Petite", "Plus", "Tall", "Juniors"]
 # Depop's US bottoms sets are the number. Petite, plus and tall are the size grouping.
 DEPOP_WOMEN = [*WOMENS_NUMERIC, "Other"]
 DEPOP_MEN = [str(n) for n in range(26, 45)] + ["Other"]
-DEPOP_GROUPING = ["Petite", "Plus size", "Tall", "Maternity"]
-ETSY_WAISTS = [str(n) for n in range(26, 51)]
-ETSY_COMBINED = [f"{waist}x{inseam}" for waist in range(28, 45) for inseam in (28, 30, 32, 34)]
 
 _FIT = {
     "p": "Petite", "petite": "Petite", "petites": "Petites",

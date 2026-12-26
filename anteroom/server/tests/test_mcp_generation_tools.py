@@ -729,3 +729,105 @@ def test_mcp_generation_runs_no_comps_by_default(monkeypatch, tmp_path):
     asyncio.run(scenario())
     for mock in calls.values():
         mock.assert_not_awaited()
+
+
+def test_generate_listings_prepass_uses_constant_sql_queries_for_5_vs_25_drafts(provider):
+    """Readiness and photo-role pre-pass runs in O(1) SQL queries regardless of batch size."""
+    from sqlalchemy import event
+
+    from anteroom.database import engine
+    from anteroom.services import mcp_generation_tools
+
+    def _run(n: int) -> tuple[int, list[str]]:
+        with SessionLocal() as db:
+            ids: list[str] = []
+            for i in range(n):
+                cid = f"batch-{n}-{i}"
+                db.add(Conversation(id=cid, title=f"Draft {i}", status="draft"))
+                db.add(Photo(
+                    conversation_id=cid,
+                    original_filename="front.jpg",
+                    stored_filename=f"batch-{n}-{i}.jpg",
+                    mime_type="image/jpeg",
+                    size_bytes=123,
+                    display_order=0,
+                ))
+                ids.append(cid)
+            db.commit()
+
+        selects: list[str] = []
+
+        def _count(_conn, _cursor, statement, _parameters, _context, _executemany):
+            if statement.lstrip().upper().startswith("SELECT"):
+                selects.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _count)
+        try:
+            with SessionLocal() as db:
+                result = mcp_generation_tools._generate_listings(db, {"conversation_ids": ids})
+        finally:
+            event.remove(engine, "before_cursor_execute", _count)
+        ready = result["_after"][0]["_anteroom_generation"]["ready"]
+        return len(selects), ready
+
+    count_5, ready_5 = _run(5)
+    count_25, ready_25 = _run(25)
+    assert len(ready_5) == 5
+    assert len(ready_25) == 25
+    assert count_5 == count_25 == 4
+
+
+def test_generate_listings_ignores_marketplace_only_photos_and_preserves_order(provider, started):
+    """Marketplace-specific photos never count as item photos or skew cover warnings, and input order is preserved."""
+    from anteroom.models.marketplace_listing import MarketplaceListing
+
+    client = TestClient(app)
+    warn_first = _draft(client, "Warn First", photos=2)
+    _add_analysis(warn_first, "1 measurement shot; 2 front view")
+    # Add a marketplace-specific photo to warn_first; it must NOT change its item-photo fingerprint or cover index.
+    with SessionLocal() as db:
+        db.add(Photo(
+            conversation_id=warn_first,
+            marketplace="ebay",
+            original_filename="ebay_only.jpg",
+            stored_filename="ebay_only_warn.jpg",
+            mime_type="image/jpeg",
+            size_bytes=123,
+            display_order=0,
+        ))
+        db.commit()
+
+    market_only = _draft(client, "Market Photo Only", photos=0)
+    with SessionLocal() as db:
+        db.add(Photo(
+            conversation_id=market_only,
+            marketplace="ebay",
+            original_filename="ebay_only.jpg",
+            stored_filename="ebay_only.jpg",
+            mime_type="image/jpeg",
+            size_bytes=123,
+            display_order=0,
+        ))
+        db.commit()
+
+    clean_mid = _draft(client, "Clean Mid", photos=1)
+    live_item = _draft(client, "Live Item", photos=1)
+    with SessionLocal() as db:
+        db.add(MarketplaceListing(conversation_id=live_item, marketplace="ebay", state="published"))
+        db.commit()
+
+    warn_last = _draft(client, "Warn Last", photos=2)
+    _add_analysis(warn_last, "1 tag; 2 front view")
+
+    result, error = _call(client, "generate_listings", {
+        "conversation_ids": [warn_first, market_only, clean_mid, "missing-id", live_item, warn_last, warn_first],
+    })
+    assert not error, result
+    assert result["started"] == started == [warn_first, clean_mid, warn_last]
+    assert [row["conversation_id"] for row in result["skipped"]] == [market_only, "missing-id", live_item]
+    assert "No photos" in result["skipped"][0]["reason"]
+    assert result["skipped"][1]["reason"] == "Listing not found."
+    assert "Live on a marketplace" in result["skipped"][2]["reason"]
+    assert [w["conversation_id"] for w in result["warnings"]] == [warn_first, warn_last]
+    assert "Make photo 2 the cover" in result["warnings"][0]["message"]
+    assert "Make photo 2 the cover" in result["warnings"][1]["message"]

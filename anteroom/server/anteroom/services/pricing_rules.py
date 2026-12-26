@@ -368,11 +368,12 @@ def apply_rules_to_listing(listing: dict, rules: dict | None = None, markets=Non
     from anteroom.services.seller_overrides import (
         CANONICAL_PRICE,
         _price_paths,
-        _write_locks,
+        get_path,
         is_price_path,
         locked_paths,
         marketplace_of,
         set_path,
+        write_locks,
     )
 
     rules = rules if rules is not None else get_pricing_rules()
@@ -387,23 +388,17 @@ def apply_rules_to_listing(listing: dict, rules: dict | None = None, markets=Non
             continue
         paths = [path for path in dict.fromkeys([CANONICAL_PRICE[market], *_price_paths(updated)])
                  if marketplace_of(path) == market]
-        before = {path: _get(updated, path) for path in paths}
+        before = {path: get_path(updated, path) for path in paths}
         released = {path for path in locks if marketplace_of(path) == market and is_price_path(path)}
         locks -= released
         has_block = isinstance(updated.get(f"{market}_specifics"), dict)
         for path in paths:
             if before[path] is not None or (path == CANONICAL_PRICE[market] and has_block):
                 set_path(updated, path, expected)
-        if released or any(_get(updated, path) != before[path] for path in paths):
+        if released or any(get_path(updated, path) != before[path] for path in paths):
             changed.append(market)
-    _write_locks(updated, locks)
+    write_locks(updated, locks)
     return updated, changed
-
-
-def _get(listing: dict, path: str) -> Any:
-    from anteroom.services.seller_overrides import get_path
-
-    return get_path(listing, path)
 
 
 def settings_payload(config: dict | None = None) -> dict:

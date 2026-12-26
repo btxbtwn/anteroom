@@ -8,6 +8,7 @@
  * AssistantMessageMeta, TurnFoldTimelineRow, WorkingTimelineRow,
  * CollapsibleUserMessageBody) and components/chat/MessageCopyButton.tsx.
  */
+import { parseTimestamp } from "./chatHistory";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon } from "lucide-react";
 
@@ -37,14 +38,6 @@ export function attachmentUrl(id: string, size?: number): string {
 }
 
 // ── Timestamps ──────────────────────────────────────────────────────────
-
-function parseTimestamp(value: string | null | undefined): Date | null {
-  if (!value) return null;
-  // The server writes naive UTC timestamps for listing chat messages.
-  const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`;
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
 
 /** "3:42 PM" today, "Oct 3, 3:42 PM" before, like T3's formatDayAwareTimestamp. */
 export function formatDayAwareTimestamp(value: string | null | undefined, now = new Date()): string {

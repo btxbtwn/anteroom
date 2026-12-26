@@ -278,17 +278,7 @@ def test_poshmark_sync_refreshes_doubled_fees_once_and_skips_old_desktop_bridge(
     # saves the corrected fee, and marks it settled for subsequent passes.
     monkeypatch.setattr("anteroom.services.extension_connection.current_extension",
                         lambda: type("Ext", (), {"version": "0.2.111"})())
-    fixed_bridge_req = AsyncMock(return_value={
-        "ok": True,
-        "parser_version": 2,
-        "orders": [{
-            "order_id": order_id, "status": "paid", "final": True,
-            "sold_at": "2026-11-15T00:31:21Z", "currency": "USD",
-            "totals": {"item_revenue": "10.00", "shipping_credit": "0.00", "refunds": "0.00",
-                       "fees": "2.95", "shipping_cost": "0.00"},
-            "lines": [{"line_id": "l1", "listing_id": "a" * 24, "alt_ids": [], "weight": "10.00", "item_revenue": None}],
-        }],
-    })
+    fixed_bridge_req = AsyncMock(return_value=_poshmark_reply(order_id, "2.95", 2))
     monkeypatch.setattr("anteroom.services.browser_bridge.request", fixed_bridge_req)
     assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
     assert order_id not in fixed_bridge_req.await_args.args[2]["settled"]
@@ -405,3 +395,49 @@ def test_partial_order_history_pass_keeps_listing_only_reports(history_db, monke
     assert res["cleared"] == 1
     with history_db() as db:
         assert db.query(MarketplaceSale).filter_by(marketplace="depop", listing_id="shop-jacket-1").count() == 0
+
+
+def test_save_orders_batches_listing_lookup_queries_for_5_vs_25_new_lines():
+    from sqlalchemy import event
+
+    select_counts = {}
+    for n in (5, 25):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        Session = sessionmaker(bind=engine)
+        orders = [
+            Order(
+                order_id=f"ord-{i}",
+                status="paid",
+                final=True,
+                sold_at=datetime(2026, 11, 1),
+                currency="USD",
+                totals={
+                    "item_revenue": Decimal("20.00"),
+                    "shipping_credit": None,
+                    "refunds": None,
+                    "fees": Decimal("2.00"),
+                    "shipping_cost": None,
+                },
+                lines=(Line(f"line-{i}", f"shop-item-{i}", (), Decimal("20.00"), Decimal("20.00")),),
+            )
+            for i in range(n)
+        ]
+        selects: list[str] = []
+
+        def listener(_conn, _cursor, statement, _parameters, _context, _executemany, sink=selects):
+            if statement.lstrip().upper().startswith("SELECT"):
+                sink.append(statement)
+
+        with Session() as db:
+            event.listen(engine, "before_cursor_execute", listener)
+            try:
+                res = order_history.save_orders(db, "depop", orders, datetime(2026, 11, 2))
+            finally:
+                event.remove(engine, "before_cursor_execute", listener)
+        assert res["recorded"] == n
+        select_counts[n] = len(selects)
+        engine.dispose()
+
+    assert select_counts[5] == select_counts[25]
+    assert select_counts[25] <= 6

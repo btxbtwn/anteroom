@@ -290,29 +290,6 @@ async function scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettle
   return journalPrunePlan(entries, { maxSettled, ttlMs, keepKey, keepSettled, now });
 }
 
-async function pruneStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled = isStorageJournalSettled }) {
-  if (typeof chrome.storage?.local?.get !== 'function' || typeof chrome.storage?.local?.remove !== 'function') return;
-  const now = Date.now();
-  const index = await readStorageJournalIndex(prefix);
-  if (index === null) {
-    const plan = await scanStorageJournal(prefix, { maxSettled, ttlMs, keepKey, isSettled }, now, null);
-    if (!plan) return;
-    if (plan.remove.length) {
-      try { await chrome.storage.local.remove(plan.remove); } catch { /* Best-effort cleanup; the next write retries. */ }
-    }
-    return;
-  }
-  const { remove, next } = journalPrunePlan(index, {
-    maxSettled, ttlMs, keepKey, keepSettled: false, now,
-  });
-  if (remove.length) {
-    try { await chrome.storage.local.remove(remove); } catch { /* Best-effort cleanup; the next write retries. */ }
-  }
-  try {
-    await chrome.storage.local.set({ [journalIndexKey(prefix)]: { v: 1, settled: next } });
-  } catch { /* Best-effort cleanup; the next write retries. */ }
-}
-
 async function writeStorageJournal(prefix, key, entry, { maxSettled, ttlMs, isSettled = isStorageJournalSettled }) {
   const now = Date.now();
   const indexKey = journalIndexKey(prefix);

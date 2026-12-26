@@ -16,7 +16,7 @@ from anteroom.services import marketplace_connections
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.ebay_client import EbayClient, NS, assert_identity, digest, trading_xml
 from anteroom.services.etsy_workspace import EtsyClient
-from anteroom.services.relay_sales import find_listing, reconcile_unmatched
+from anteroom.services.relay_sales import find_listing_ids, reconcile_unmatched
 from anteroom.services.sale_matching import replace_stand_in
 
 PAGE_SIZE = 25
@@ -278,8 +278,6 @@ def _save_page(
 
 
 def _ebay_line_alias(line_id: str, listing_id: str | None) -> str | None:
-    import re
-
     if not listing_id or not re.fullmatch(r"[0-9]{9,15}", listing_id):
         return None
     prefix = listing_id + "-"
@@ -355,12 +353,20 @@ def _save(
 
     matched_sale_ids: set[str] = set()
     existing_conv_ids: set[str] = set()
+    lookup_keys: list[tuple[str, str | None, str | None]] = []
     for key in ordered_keys:
-        sale = _lookup_sale(unique[key])
+        line = unique[key]
+        sale = _lookup_sale(line)
         if sale is not None:
             matched_sale_ids.add(sale.id)
             if sale.conversation_id:
                 existing_conv_ids.add(sale.conversation_id)
+        else:
+            fallback_ids = {line.listing_id, line.order_id}
+            if not any(row.line_id in fallback_ids for row in by_order.get(line.order_id, ())):
+                lookup_keys.append((marketplace, line.listing_id, connection_id))
+
+    resolved_owners = find_listing_ids(db, lookup_keys) if lookup_keys else {}
 
     returned_sale_ids: set[str] = (
         {row[0] for row in db.query(SaleReturn.sale_id).filter(SaleReturn.sale_id.in_(matched_sale_ids)).all()}
@@ -392,25 +398,25 @@ def _save(
             if possible:
                 counts["conflicts"] += 1
                 continue
-            owner = find_listing(db, marketplace, line.listing_id, connection_id=connection_id)
+            owner_id = resolved_owners.get((marketplace, line.listing_id, connection_id))
             sale = MarketplaceSale(marketplace=marketplace, connection_id=connection_id, order_id=line.order_id,
                                    line_id=line.line_id, listing_id=line.listing_id, quantity=line.quantity,
                                    order_status=line.status, order_updated_at=line.modified_at,
                                    order_observed_at=observed, sold_at=line.sold_at,
-                                   conversation_id=owner.id if owner else None)
+                                   conversation_id=owner_id)
             db.add(sale)
             db.flush()
             mutated = True
             by_order_line[(line.order_id, line.line_id)] = sale
             by_order.setdefault(line.order_id, []).append(sale)
             replace_stand_in(db, sale)
-            if owner is not None and line.status not in {"cancelled", "refunded"}:
+            if owner_id is not None and line.status not in {"cancelled", "refunded"}:
                 from anteroom.services import bundles
                 from anteroom.services.draft_scheduling import unschedule_on_sale
                 from anteroom.services.relay_sales import record_sale_event
 
-                bundles.reconcile_bundle_sale(db, owner.id, sale)
-                unschedule_on_sale(db, owner.id)
+                bundles.reconcile_bundle_sale(db, owner_id, sale)
+                unschedule_on_sale(db, owner_id)
                 record_sale_event(
                     db,
                     sale,

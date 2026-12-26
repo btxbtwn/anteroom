@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 from decimal import Decimal, InvalidOperation
 import io
+from itertools import chain
 
 from sqlalchemy.orm import Session
 
@@ -39,12 +40,7 @@ def _csv(headers, rows):
     yield "\ufeff"
     with io.StringIO(newline="") as buffer:
         writer = csv.writer(buffer)
-        for row in (headers,):
-            writer.writerow(row)
-            yield buffer.getvalue()
-            buffer.seek(0)
-            buffer.truncate(0)
-        for row in rows:
+        for row in chain((headers,), rows):
             writer.writerow(row)
             yield buffer.getvalue()
             buffer.seek(0)

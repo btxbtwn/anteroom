@@ -1,5 +1,6 @@
 from __future__ import annotations
 from collections import OrderedDict
+from collections.abc import Sequence
 import threading
 import time
 from typing import Any, NamedTuple, cast as type_cast
@@ -227,6 +228,42 @@ class ConversationRepo:
             self.db.flush()
         self.db.refresh(conv)
         return conv
+
+    _BULK_NOTES_CHUNK_SIZE = 200
+
+    def write_notes_bulk(
+        self,
+        updates: Sequence[tuple[Conversation, str]],
+        *,
+        bump_updated_at: bool = False,
+    ) -> int:
+        """Batch-update notes for already-loaded conversations in chunked CASE statements.
+
+        Each chunk issues one ``UPDATE`` of up to 200 rows (<= 600 bind params, safely
+        under SQLite's 999-parameter ceiling) through ORM ``Session.execute`` so hosted
+        ``seller_changes`` tracking and background write-lease checks still fire.
+        When ``bump_updated_at`` is False, ``updated_at`` is explicitly self-assigned to
+        suppress the column's ``onupdate=utcnow`` hook and preserve sidebar ordering.
+        """
+        pending = [(conv, new_notes) for conv, new_notes in updates if conv.notes != new_notes]
+        if not pending:
+            return 0
+        for start in range(0, len(pending), self._BULK_NOTES_CHUNK_SIZE):
+            batch = pending[start : start + self._BULK_NOTES_CHUNK_SIZE]
+            batch_map = {conv.id: new_notes for conv, new_notes in batch}
+            values: dict[str, Any] = {"notes": case(batch_map, value=Conversation.id)}
+            # Naming updated_at in the UPDATE suppresses the column's own onupdate.
+            if not bump_updated_at:
+                values["updated_at"] = Conversation.updated_at
+            self.db.execute(
+                update(Conversation)
+                .where(Conversation.id.in_(batch_map))
+                .values(**values),
+                execution_options={"synchronize_session": False},
+            )
+            for conv, new_notes in batch:
+                set_committed_value(conv, "notes", new_notes)
+        return len(pending)
 
     def update_status(
         self,
@@ -479,7 +516,7 @@ class ConversationRepo:
     def get_photos(self, conv_id: str) -> list[Photo]:
         """The item's photos, in item order. Photos added on one marketplace's form are not among them."""
         return (self.db.query(Photo).filter(Photo.conversation_id == conv_id, Photo.marketplace.is_(None))
-                .order_by(Photo.display_order).all())
+                .order_by(Photo.display_order, Photo.id).all())
 
     def get_all_photos(self, conv_id: str) -> list[Photo]:
         """The item's photos, then each marketplace's own, in the order they were added."""
@@ -590,11 +627,18 @@ class ListingRepo:
         self.db.flush()
         return revision
 
+    def _rollback_for_conflict(self) -> None:
+        # Inside ``with db.begin_nested():``, calling ``self.db.rollback()`` would roll
+        # back the entire outer transaction instead of just the savepoint; let the
+        # nested context manager roll back only its savepoint on ``RevisionConflict``.
+        if not self.db.in_nested_transaction():
+            self.db.rollback()
+
     def set_current_revision(self, conv_id: str, revision_id: str, *, expected_revision_id: str | None = None) -> None:
         listing = self.db.query(Listing).filter(Listing.conversation_id == conv_id).first()
         if expected_revision_id == "":
             if listing is not None and listing.current_revision_id is not None:
-                self.db.rollback()
+                self._rollback_for_conflict()
                 raise RevisionConflict("This listing changed since you reviewed it")
             if listing is None:
                 listing = Listing(conversation_id=conv_id, current_revision_id=revision_id)
@@ -602,21 +646,21 @@ class ListingRepo:
                 try:
                     self.db.flush()
                 except IntegrityError as exc:
-                    self.db.rollback()
+                    self._rollback_for_conflict()
                     raise RevisionConflict("This listing changed since you reviewed it") from exc
             else:
                 result = self.db.execute(update(Listing).where(
                     Listing.conversation_id == conv_id, Listing.current_revision_id.is_(None),
                 ).values(current_revision_id=revision_id))
                 if type_cast(CursorResult, result).rowcount != 1:
-                    self.db.rollback()
+                    self._rollback_for_conflict()
                     raise RevisionConflict("This listing changed since you reviewed it")
         elif expected_revision_id is not None:
             result = self.db.execute(update(Listing).where(
                 Listing.conversation_id == conv_id, Listing.current_revision_id == expected_revision_id,
             ).values(current_revision_id=revision_id))
             if type_cast(CursorResult, result).rowcount != 1:
-                self.db.rollback()
+                self._rollback_for_conflict()
                 raise RevisionConflict("This listing changed since you reviewed it")
         elif listing:
             listing.current_revision_id = revision_id
@@ -1129,12 +1173,7 @@ def _merge_selectors(existing: list, new: list) -> list[dict]:
     merged = list(existing)
     for entry in new:
         sel = entry["selector"]
-        found = False
-        for m in merged:
-            if m["selector"] == sel:
-                found = True
-                break
-        if not found:
+        if not any(m["selector"] == sel for m in merged):
             merged.append(entry)
     return merged[:20]
 

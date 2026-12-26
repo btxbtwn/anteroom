@@ -401,7 +401,9 @@ def test_a_sale_delist_followup_sweep_wakes_on_changes_setting_flip_and_deadline
     _, engine = cloud
     base = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
     clock = [base]
-    monkeypatch.setattr(followup, '_now', lambda: clock[0])
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(followup, 'clock', SimpleNamespace(utc_now=lambda: clock[0], monotonic=followup.clock.monotonic))
 
     context = for_seller(USER_ID)
     with use(context):
