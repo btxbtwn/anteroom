@@ -18,7 +18,10 @@ Strictly read-only: never modifies files, runs builds, or contacts networks.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -348,6 +351,15 @@ def plan_verification(raw_files: list[str] | tuple[str, ...]) -> VerificationPla
         )
     )
 
+    steps.append(
+        VerificationStep(
+            id="final-tree",
+            title="Confirm the verified working tree after cleanup",
+            command="python3 scripts/verify_change.py --verified-tree <id-from-check.sh>",
+            reason="If files changed, rerun verification. Rerun affected checks after dependency cleanup even for ignored files.",
+        )
+    )
+
     return VerificationPlan(
         files=files,
         sandbox_mode=sandbox_mode,
@@ -419,6 +431,42 @@ def render_markdown(plan: VerificationPlan) -> str:
     return "\n".join(lines)
 
 
+def tree_id(repo_root: Path = REPO_ROOT) -> str:
+    """Hash actual tracked and nonignored untracked files, independent of staging."""
+    paths = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=repo_root, capture_output=True, check=True, timeout=30,
+    ).stdout.split(b"\0")
+    tree = hashlib.sha256()
+    checked_dirs = {repo_root}
+    for raw in sorted(set(paths) - {b""}):
+        path = repo_root / os.fsdecode(raw)
+        parent = repo_root
+        for part in path.relative_to(repo_root).parts[:-1]:
+            parent = parent / part
+            if parent not in checked_dirs:
+                if parent.is_symlink():
+                    raise ValueError("Tracked directory replaced by a symlink")
+                checked_dirs.add(parent)
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue  # Tracked deletion.
+        tree.update(raw + b"\0")
+        if stat.S_ISLNK(mode):
+            tree.update(b"link:" + os.fsencode(os.readlink(path)) + b"\0")
+        elif stat.S_ISREG(mode):
+            tree.update(b"exec:" if mode & 0o111 else b"file:")
+            content = hashlib.sha256()
+            with path.open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    content.update(block)
+            tree.update(content.digest())
+        else:
+            raise ValueError("Unsupported worktree entry")
+    return tree.hexdigest()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -438,7 +486,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Output a PR Verification Evidence markdown checklist.",
     )
+    mode.add_argument("--tree-id", action="store_true", help="Print a content ID for this worktree.")
+    mode.add_argument("--verified-tree", metavar="ID", help="Fail if the worktree differs from the verified ID.")
     args = parser.parse_args(argv)
+
+    if args.tree_id or args.verified_tree is not None:
+        if args.files is not None:
+            parser.error("Working-tree checks cannot use --files")
+        try:
+            current = tree_id()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print("Could not verify working-tree contents.", file=sys.stderr)
+            return 2
+        if args.tree_id:
+            print(current)
+        elif current != args.verified_tree:
+            print("Working tree changed since verification. Recheck the final files.", file=sys.stderr)
+            return 1
+        else:
+            print("Working tree matches the verified files.")
+        return 0
 
     files = list(args.files) if args.files is not None else detect_changed_files(args.base)
     plan = plan_verification(files)
