@@ -427,7 +427,7 @@ def test_one_failed_photo_does_not_stop_the_others(env, monkeypatch):
     env.db.refresh(env.photos[1])
     assert env.photos[1].edits is None
     # Only the saved photo's result and the two uploads are on disk.
-    assert len(list(env.dir.glob("*.jpg"))) == 4  # two uploads, one AI base, one rendered edit
+    assert len(list(env.dir.glob("*.jpg"))) == 3  # two uploads, one AI result
 
 
 def _reviewed_edits(env):
