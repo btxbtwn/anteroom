@@ -70,7 +70,7 @@ jobs:
   # runs always run the full stage.
   changes:
     name: Changed components
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     outputs:
       frontend: ${{ steps.changes.outputs.frontend }}
       backend: ${{ steps.changes.outputs.backend }}
@@ -149,7 +149,7 @@ jobs:
 
   repo-checks:
     name: Repo checks
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     steps:
       - name: Wait for GitHub connectivity
         working-directory: ${{ github.workspace }}
@@ -309,7 +309,7 @@ jobs:
     name: Studio frontend
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: anteroom
@@ -365,7 +365,7 @@ jobs:
     name: Studio browser project (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.browser == 'true' && contains(needs.changes.outputs.browser_suites, '"sandbox"')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && matrix.project == 'phone-webkit' && 'blacksmith-8vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -650,7 +650,7 @@ jobs:
     name: Studio code health
     needs: changes
     if: needs.changes.outputs.health == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_BLACKSMITH == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'blacksmith-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     defaults:
       run:
         working-directory: anteroom
