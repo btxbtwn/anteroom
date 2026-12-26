@@ -1699,23 +1699,54 @@ def _is_chrome_disconnect_error(error: str | None) -> bool:
     return "connect chrome first" in lowered or "open anteroom in chrome" in lowered
 
 
+_NATIVE_PUBLISH_STEPS: tuple[str, ...] = tuple(
+    f"native_{market}_{suffix}"
+    for market in SCHEDULABLE_MARKETPLACES
+    for suffix in ("list", "save_draft", "publish")
+)
+
+
+def _has_native_publish_job_since_preloaded(
+    publish_jobs_max_created: dict[tuple[str, str], datetime],
+    conv_id: str,
+    market: str,
+    since: datetime,
+) -> bool:
+    since_naive = _as_naive_utc(since)
+    for suffix in ("list", "save_draft", "publish"):
+        latest = publish_jobs_max_created.get((conv_id, f"native_{market}_{suffix}"))
+        if latest is not None and _as_naive_utc(latest) >= since_naive:
+            return True
+    return False
+
+
 def _partition_scheduled_markets(
     db: Session,
     conv_id: str,
     markets: list[str],
     *,
     confirmed_at: datetime | None = None,
+    preloaded_records: dict[str, dict[str, Any]] | None = None,
+    preloaded_known: dict[str, dict[str, Any]] | None = None,
+    preloaded_publish_jobs: dict[tuple[str, str], datetime] | None = None,
 ) -> tuple[list[str], list[str], list[str], list[str], dict[str, dict[str, Any]]]:
     """Classify scheduled marketplaces into already-live, unsettled, already-attempted, and never-attempted targets."""
     from anteroom.models.marketplace_listing import UNSETTLED_STATES
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
     from anteroom.services.marketplace_delist import DelistError, listings
 
-    records = MarketplaceListingRepo(db).for_conversation(conv_id)
-    try:
-        known = listings(db, conv_id)
-    except DelistError:
-        known = {}
+    records = (
+        preloaded_records
+        if preloaded_records is not None
+        else MarketplaceListingRepo(db).for_conversation(conv_id)
+    )
+    if preloaded_known is not None:
+        known = preloaded_known
+    else:
+        try:
+            known = listings(db, conv_id)
+        except DelistError:
+            known = {}
     already_live: list[str] = []
     unsettled: list[str] = []
     already_attempted: list[str] = []
@@ -1731,7 +1762,11 @@ def _partition_scheduled_markets(
             or known_entry.get("sold_here")
         ):
             already_live.append(market)
-        elif confirmed_at is not None and _has_native_publish_job_since(db, conv_id, market, confirmed_at):
+        elif confirmed_at is not None and (
+            _has_native_publish_job_since_preloaded(preloaded_publish_jobs, conv_id, market, confirmed_at)
+            if preloaded_publish_jobs is not None
+            else _has_native_publish_job_since(db, conv_id, market, confirmed_at)
+        ):
             # Already attempted under this schedule confirmation (e.g. published then delisted by the seller):
             # never auto-republish on a deferred reconnect pass.
             already_attempted.append(market)
@@ -1759,27 +1794,41 @@ def _never_attempted_chrome_failed_markets(
     row: Listing,
     remaining: list[str],
     records: dict[str, dict[str, Any]],
+    *,
+    preloaded_publish_jobs: dict[tuple[str, str], datetime] | None = None,
+    preloaded_failed_logs: dict[tuple[str, str | None, datetime | None], ScheduledPublishLog] | None = None,
 ) -> bool:
     """True only when every remaining channel on a failed schedule never started due to Bridge disconnect."""
     if not remaining or row.scheduled_confirmed_at is None or row.scheduled_publish_at is None:
         return False
-    latest_log = (
-        db.query(ScheduledPublishLog)
-        .filter(
-            ScheduledPublishLog.conversation_id == row.conversation_id,
-            ScheduledPublishLog.revision_id == row.scheduled_revision_id,
-            ScheduledPublishLog.scheduled_for == row.scheduled_publish_at,
-            ScheduledPublishLog.status == "failed",
+    if preloaded_failed_logs is not None:
+        latest_log = preloaded_failed_logs.get(
+            (row.conversation_id, row.scheduled_revision_id, row.scheduled_publish_at)
         )
-        .order_by(ScheduledPublishLog.created_at.desc())
-        .first()
-    )
+    else:
+        latest_log = (
+            db.query(ScheduledPublishLog)
+            .filter(
+                ScheduledPublishLog.conversation_id == row.conversation_id,
+                ScheduledPublishLog.revision_id == row.scheduled_revision_id,
+                ScheduledPublishLog.scheduled_for == row.scheduled_publish_at,
+                ScheduledPublishLog.status == "failed",
+            )
+            .order_by(ScheduledPublishLog.created_at.desc())
+            .first()
+        )
     if latest_log is None:
         return False
     results = latest_log.results if isinstance(latest_log.results, dict) else {}
     errors = results.get("errors") if isinstance(results.get("errors"), dict) else {}
     for market in remaining:
-        if _has_native_publish_job_since(db, row.conversation_id, market, row.scheduled_confirmed_at):
+        if (
+            _has_native_publish_job_since_preloaded(
+                preloaded_publish_jobs, row.conversation_id, market, row.scheduled_confirmed_at
+            )
+            if preloaded_publish_jobs is not None
+            else _has_native_publish_job_since(db, row.conversation_id, market, row.scheduled_confirmed_at)
+        ):
             return False
         rec = records.get(market) or {}
         if rec.get("job_id") or rec.get("state") == "failed":
@@ -1881,7 +1930,10 @@ def _claim_due_drafts(
     exclude_ids: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Atomically claim due drafts whose confirmation, revision, sold state, and content digest still match."""
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
     from anteroom.services.extension_connection import chrome_unavailable_for
+    from anteroom.services.marketplace_delist import known_listings, listings_for, reported_sales
+    from anteroom.services.pricing_rules import active_rules
 
     # Prioritize active ``scheduled`` rows ahead of ``failed`` Chrome-reconnect candidates,
     # and paginate past skipped rows so older deferred/non-retriable drafts never starve ready ones.
@@ -1891,6 +1943,22 @@ def _claim_due_drafts(
     batch_size = 50
     max_scanned = 500
     scanned = 0
+
+    rules_loaded = False
+    current_rules: dict | None = None
+    chrome_unavail_cache: dict[str, bool] = {}
+    agent_can_publish_cache: dict[str, bool] = {}
+
+    def _is_chrome_unavailable(market: str) -> bool:
+        if market not in chrome_unavail_cache:
+            chrome_unavail_cache[market] = chrome_unavailable_for(market, db=db, allow_cloud=True)
+        return chrome_unavail_cache[market]
+
+    def _can_agent_publish(ref: str) -> bool:
+        if ref not in agent_can_publish_cache:
+            agent_can_publish_cache[ref] = _agent_can_publish(db, ref)
+        return agent_can_publish_cache[ref]
+
     for target_status in status_order:
         while not claimed and scanned < max_scanned:
             query = db.query(Listing).filter(
@@ -1910,26 +1978,152 @@ def _claim_due_drafts(
             )
             if not candidates:
                 break
+
+            if not rules_loaded:
+                current_rules = active_rules()
+                rules_loaded = True
+
+            # Pre-filter in memory on Listing fields before batch-prefetching read-only tables.
+            markets_by_conv: dict[str, list[str]] = {}
+            eligible_rows: list[Listing] = []
+            digest_rows: list[Listing] = []
+            for row in candidates:
+                row_markets = [m for m in (row.scheduled_marketplaces or []) if m in SCHEDULABLE_MARKETPLACES]
+                markets_by_conv[row.conversation_id] = row_markets
+                if row_markets and row.scheduled_confirmed_at and row.scheduled_revision_id:
+                    eligible_rows.append(row)
+                    if (
+                        not row.draft_hold_reason
+                        and row.current_revision_id == row.scheduled_revision_id
+                        and row.scheduled_content_digest
+                    ):
+                        digest_rows.append(row)
+
+            eligible_ids = [row.conversation_id for row in eligible_rows]
+            digest_ids = [row.conversation_id for row in digest_rows]
+
+            convs_by_id: dict[str, Conversation] = {}
+            sales_by_conv: dict[str, list[MarketplaceSale]] = {}
+            revs_by_id: dict[str, ListingRevision] = {}
+            if eligible_ids:
+                for conv in db.query(Conversation).filter(Conversation.id.in_(eligible_ids)).all():
+                    convs_by_id[conv.id] = conv
+                for sale in (
+                    db.query(MarketplaceSale)
+                    .filter(
+                        MarketplaceSale.conversation_id.in_(eligible_ids),
+                        MarketplaceSale.order_status.in_((*PAID_STATUSES, "cancellation_pending")),
+                    )
+                    .all()
+                ):
+                    if sale.conversation_id is not None:
+                        sales_by_conv.setdefault(sale.conversation_id, []).append(sale)
+                rev_ids = list({row.current_revision_id for row in eligible_rows if row.current_revision_id})
+                if rev_ids:
+                    for rev in db.query(ListingRevision).filter(ListingRevision.id.in_(rev_ids)).all():
+                        revs_by_id[rev.id] = rev
+
+            photos_by_conv: dict[str, list[Photo]] = {}
+            videos_by_conv: dict[str, list[ListingVideo]] = {}
+            records_by_conv: dict[str, dict[str, dict[str, Any]]] = {}
+            known_by_conv: dict[str, dict[str, Any]] = {}
+            publish_jobs_max_created: dict[tuple[str, str], datetime] = {}
+            failed_logs_by_key: dict[tuple[str, str | None, datetime | None], ScheduledPublishLog] = {}
+            if digest_ids:
+                for photo in (
+                    db.query(Photo)
+                    .filter(Photo.conversation_id.in_(digest_ids))
+                    .order_by(Photo.conversation_id, Photo.display_order, Photo.created_at, Photo.id)
+                    .all()
+                ):
+                    photos_by_conv.setdefault(photo.conversation_id, []).append(photo)
+                for video in (
+                    db.query(ListingVideo)
+                    .filter(ListingVideo.conversation_id.in_(digest_ids))
+                    .order_by(ListingVideo.conversation_id, ListingVideo.id)
+                    .all()
+                ):
+                    videos_by_conv.setdefault(video.conversation_id, []).append(video)
+                records_by_conv = MarketplaceListingRepo(db).for_conversations(digest_ids)
+                convs_with_paid_sales: list[Conversation] = []
+                for cid in digest_ids:
+                    conv_obj = convs_by_id.get(cid)
+                    if conv_obj is None:
+                        known_by_conv[cid] = {}
+                        continue
+                    conv_sales = sales_by_conv.get(cid) or []
+                    if any(sale.order_status in PAID_STATUSES for sale in conv_sales):
+                        convs_with_paid_sales.append(conv_obj)
+                    else:
+                        notes = parse_notes(conv_obj.notes)
+                        known_by_conv[cid] = known_listings(
+                            notes, records_by_conv.get(cid, {}), reported_sales(notes)
+                        )
+                if convs_with_paid_sales:
+                    known_by_conv.update(listings_for(db, convs_with_paid_sales, native=records_by_conv))
+
+                confirmed_times = [
+                    row.scheduled_confirmed_at
+                    for row in digest_rows
+                    if row.scheduled_confirmed_at is not None
+                ]
+                if confirmed_times:
+                    min_confirmed_at = min(confirmed_times)
+                    for j_conv_id, j_step, j_max_created in (
+                        db.query(Job.conversation_id, Job.current_step, func.max(Job.created_at))
+                        .filter(
+                            Job.conversation_id.in_(digest_ids),
+                            Job.current_step.in_(_NATIVE_PUBLISH_STEPS),
+                            Job.created_at >= min_confirmed_at,
+                        )
+                        .group_by(Job.conversation_id, Job.current_step)
+                        .all()
+                    ):
+                        if j_conv_id is not None and j_step is not None and j_max_created is not None:
+                            publish_jobs_max_created[(j_conv_id, j_step)] = j_max_created
+
+                if target_status == "failed":
+                    for log_entry in (
+                        db.query(ScheduledPublishLog)
+                        .filter(
+                            ScheduledPublishLog.conversation_id.in_(digest_ids),
+                            ScheduledPublishLog.status == "failed",
+                        )
+                        .order_by(ScheduledPublishLog.created_at.desc())
+                        .all()
+                    ):
+                        key = (log_entry.conversation_id, log_entry.revision_id, log_entry.scheduled_for)
+                        if key not in failed_logs_by_key:
+                            failed_logs_by_key[key] = log_entry
+
             for row in candidates:
                 scanned += 1
                 seen_ids.add(row.conversation_id)
                 from_failed = row.scheduled_status == "failed"
-                markets = [m for m in (row.scheduled_marketplaces or []) if m in SCHEDULABLE_MARKETPLACES]
+                markets = markets_by_conv[row.conversation_id]
                 # Re-check confirm, revision match, sold state, content digest, and explicit marketplace list before execution.
                 if not markets or not row.scheduled_confirmed_at or not row.scheduled_revision_id:
                     if not from_failed:
                         _clear_schedule(db, row, reason="Scheduled publish refused: missing confirmation or marketplaces.")
                     continue
-                if row.scheduled_agent_ref and not _agent_can_publish(db, row.scheduled_agent_ref):
+                if row.scheduled_agent_ref and not _can_agent_publish(row.scheduled_agent_ref):
                     if not from_failed:
                         _mark_agent_access_removed(db, row, moment)
                     continue
-                conv = db.get(Conversation, row.conversation_id)
+                conv = convs_by_id.get(row.conversation_id)
                 if conv is None:
                     if not from_failed:
                         _clear_schedule(db, row, reason="Scheduled publish refused: listing not found.")
                     continue
-                if _is_sold_or_has_sale(db, conv):
+                current_rev = revs_by_id.get(row.current_revision_id) if row.current_revision_id else None
+                is_sold = (
+                    _is_sold_or_has_sale_preloaded(
+                        db, conv, row, current_rev, sales_by_conv.get(row.conversation_id, [])
+                    )
+                    if _is_sold_or_has_sale is is_sold_or_has_sale
+                    else _is_sold_or_has_sale(db, conv)
+                )
+                if is_sold:
                     if not from_failed:
                         _clear_schedule(db, row, reason="Scheduled publish cancelled because this item already sold.")
                     continue
@@ -1942,7 +2136,7 @@ def _claim_due_drafts(
                         _clear_schedule(db, row, reason="Draft changed after scheduling; review and reschedule before publishing.")
                     continue
                 if "ebay" in markets:
-                    revision = db.get(ListingRevision, row.scheduled_revision_id)
+                    revision = revs_by_id.get(row.scheduled_revision_id)
                     if revision is None:
                         if not from_failed:
                             _clear_schedule(db, row, reason="Scheduled draft is missing; review and reschedule before publishing.")
@@ -1957,7 +2151,15 @@ def _claim_due_drafts(
                     if not from_failed:
                         _clear_schedule(db, row, reason="Schedule has no verified content; review and reschedule before publishing.")
                     continue
-                digest, rules = _schedule_content_digest(db, row.conversation_id, markets)
+                digest, rules = _schedule_content_digest(
+                    db,
+                    row.conversation_id,
+                    markets,
+                    rules=current_rules,
+                    use_given_rules=True,
+                    photos=photos_by_conv.get(row.conversation_id, []),
+                    videos=videos_by_conv.get(row.conversation_id, []),
+                )
                 if row.scheduled_content_digest != digest:
                     if not from_failed:
                         _clear_schedule(
@@ -1968,7 +2170,13 @@ def _claim_due_drafts(
                     continue
 
                 _already_live, unsettled, already_attempted, remaining, records = _partition_scheduled_markets(
-                    db, row.conversation_id, markets, confirmed_at=row.scheduled_confirmed_at,
+                    db,
+                    row.conversation_id,
+                    markets,
+                    confirmed_at=row.scheduled_confirmed_at,
+                    preloaded_records=records_by_conv.get(row.conversation_id, {}),
+                    preloaded_known=known_by_conv.get(row.conversation_id, {}),
+                    preloaded_publish_jobs=publish_jobs_max_created,
                 )
                 if unsettled:
                     continue
@@ -2008,12 +2216,24 @@ def _claim_due_drafts(
                             )
                         )
                     continue
-                if from_failed and not _never_attempted_chrome_failed_markets(db, row, remaining, records):
+                if from_failed and not _never_attempted_chrome_failed_markets(
+                    db,
+                    row,
+                    remaining,
+                    records,
+                    preloaded_publish_jobs=publish_jobs_max_created,
+                    preloaded_failed_logs=failed_logs_by_key,
+                ):
                     continue
 
                 if check_chrome:
-                    ready_now = [m for m in remaining if not chrome_unavailable_for(m, db=db, allow_cloud=True)]
-                    waiting_chrome = [m for m in remaining if chrome_unavailable_for(m, db=db, allow_cloud=True)]
+                    ready_now: list[str] = []
+                    waiting_chrome: list[str] = []
+                    for m in remaining:
+                        if _is_chrome_unavailable(m):
+                            waiting_chrome.append(m)
+                        else:
+                            ready_now.append(m)
                     if not ready_now:
                         # Chrome is disconnected for all remaining channels: keep confirmed schedule for reconnect.
                         continue

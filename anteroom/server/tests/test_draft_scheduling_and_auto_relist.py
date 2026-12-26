@@ -3412,6 +3412,165 @@ class DraftSchedulingAndAutoRelistTest(unittest.TestCase):
         self.assertEqual(rows, [])
         mocked_load.assert_called_once_with("ebay_aspects_v3", "11554", db=self.db)
 
+    def test_claim_due_drafts_is_o1_queries_and_memoizes_chrome_and_rules(self):
+        from sqlalchemy import event
+
+        base = _now()
+        due = base + timedelta(minutes=10)
+
+        def _seed_and_measure(n_deferred: int, *, add_ready_ebay: bool = False) -> tuple[int, list[dict], int, int]:
+            self.db.query(ScheduledPublishLog).delete()
+            self.db.query(MarketplaceListing).delete()
+            self.db.query(Listing).delete()
+            self.db.query(ListingRevision).delete()
+            self.db.query(Photo).delete()
+            self.db.query(Conversation).delete()
+            self.db.commit()
+
+            ready_conv_ids: list[str] = []
+            for i in range(n_deferred):
+                conv, _listing, _rev = self._create_draft(f"Deferred Chrome {i}")
+                draft_scheduling.schedule_draft(
+                    self.db,
+                    conv.id,
+                    publish_at=due + timedelta(seconds=i),
+                    marketplaces=["poshmark", "mercari"],
+                    confirm=True,
+                    now=base,
+                )
+            if add_ready_ebay:
+                for j in range(2):
+                    conv, _listing, _rev = self._create_draft(f"Ready eBay {j}")
+                    draft_scheduling.schedule_draft(
+                        self.db,
+                        conv.id,
+                        publish_at=due + timedelta(seconds=n_deferred + 1 + j),
+                        marketplaces=["ebay"],
+                        confirm=True,
+                        now=base,
+                    )
+                    ready_conv_ids.append(conv.id)
+
+            self.db.expire_all()
+            stmts: list[str] = []
+
+            def _on_exec(_conn, _cursor, statement, _parameters, _context, _executemany):
+                stmts.append(statement.strip())
+
+            engine = self.db.get_bind()
+            event.listen(engine, "before_cursor_execute", _on_exec)
+            try:
+                with (
+                    patch(
+                        "anteroom.services.extension_connection.chrome_unavailable_for",
+                        side_effect=lambda m, **kw: m in ("poshmark", "mercari"),
+                    ) as mock_chrome,
+                    patch("anteroom.services.pricing_rules.active_rules", return_value=None) as mock_rules,
+                ):
+                    claimed = draft_scheduling._claim_due_drafts(
+                        self.db,
+                        due + timedelta(minutes=5),
+                        check_chrome=True,
+                        include_chrome_failed=True,
+                    )
+            finally:
+                event.remove(engine, "before_cursor_execute", _on_exec)
+
+            if add_ready_ebay:
+                # Invariant #2: claim strictly ONE draft per call, in scheduled_publish_at ASC order.
+                self.assertEqual(len(claimed), 1)
+                self.assertEqual(claimed[0]["conversation_id"], ready_conv_ids[0])
+                self.assertEqual(claimed[0]["dispatch_marketplaces"], ["ebay"])
+                self.db.expire_all()
+                first_row = self.db.query(Listing).filter_by(conversation_id=ready_conv_ids[0]).one()
+                second_row = self.db.query(Listing).filter_by(conversation_id=ready_conv_ids[1]).one()
+                self.assertEqual(first_row.scheduled_status, "publishing")
+                self.assertEqual(second_row.scheduled_status, "scheduled")
+            return len(stmts), claimed, mock_chrome.call_count, mock_rules.call_count
+
+        sql_5, claimed_5, chrome_5, rules_5 = _seed_and_measure(5)
+        sql_25, claimed_25, chrome_25, rules_25 = _seed_and_measure(25)
+        sql_claim, claimed_1, chrome_claim, rules_claim = _seed_and_measure(20, add_ready_ebay=True)
+
+        self.assertEqual(claimed_5, [])
+        self.assertEqual(claimed_25, [])
+        self.assertEqual(len(claimed_1), 1)
+        # O(1) SQL queries: 25 deferred drafts execute the exact same query count as 5.
+        self.assertEqual(sql_25, sql_5)
+        self.assertLessEqual(sql_25, 15)
+        self.assertLessEqual(sql_claim, 15)
+        # Memoized per _claim_due_drafts call: 1 call per distinct marketplace, 1 active_rules() call.
+        self.assertEqual(chrome_5, 2)
+        self.assertEqual(chrome_25, 2)
+        self.assertEqual(chrome_claim, 3)
+        self.assertEqual(rules_5, 1)
+        self.assertEqual(rules_25, 1)
+        self.assertEqual(rules_claim, 1)
+
+    def test_claim_due_drafts_clears_sold_edited_and_held_even_when_chrome_disconnected(self):
+        base = _now()
+        due = base + timedelta(minutes=10)
+
+        c_sold, _l_sold, _r_sold = self._create_draft("Sold While Chrome Off")
+        c_edited, _l_edited, r_edited = self._create_draft("Edited While Chrome Off")
+        c_held, _l_held, _r_held = self._create_draft("Held While Chrome Off")
+        c_valid, _l_valid, _r_valid = self._create_draft("Valid Deferred While Chrome Off")
+
+        for idx, conv in enumerate((c_sold, c_edited, c_held, c_valid)):
+            draft_scheduling.schedule_draft(
+                self.db,
+                conv.id,
+                publish_at=due + timedelta(seconds=idx),
+                marketplaces=["poshmark"],
+                confirm=True,
+                now=base,
+            )
+
+        # Mutate states directly to simulate out-of-band sold/edited/held before _claim_due_drafts runs.
+        c_sold.status = "sold"
+        new_rev = ListingRevision(
+            id=new_id(),
+            conversation_id=c_edited.id,
+            listing_json=_valid_listing_json(title="Patagonia L Vintage Edited Copy Gray", price=65.0),
+            source="manual",
+            parent_revision_id=r_edited.id,
+        )
+        self.db.add(new_rev)
+        self.db.flush()
+        self.db.query(Listing).filter_by(conversation_id=c_edited.id).update(
+            {"current_revision_id": new_rev.id}, synchronize_session=False
+        )
+        self.db.query(Listing).filter_by(conversation_id=c_held.id).update(
+            {"draft_hold_reason": "Needs sleeve photo"}, synchronize_session=False
+        )
+        self.db.commit()
+        self.db.expire_all()
+
+        with patch(
+            "anteroom.services.extension_connection.chrome_unavailable_for",
+            return_value=True,
+        ):
+            claimed = draft_scheduling._claim_due_drafts(
+                self.db,
+                due + timedelta(minutes=5),
+                check_chrome=True,
+                include_chrome_failed=True,
+            )
+
+        self.assertEqual(claimed, [])
+        self.db.expire_all()
+        l_sold = self.db.query(Listing).filter_by(conversation_id=c_sold.id).one()
+        l_edited = self.db.query(Listing).filter_by(conversation_id=c_edited.id).one()
+        l_held = self.db.query(Listing).filter_by(conversation_id=c_held.id).one()
+        l_valid = self.db.query(Listing).filter_by(conversation_id=c_valid.id).one()
+
+        self.assertIsNone(l_sold.scheduled_status)
+        self.assertIsNone(l_edited.scheduled_status)
+        self.assertIsNone(l_held.scheduled_status)
+        self.assertFalse(l_held.ready_to_list)
+        # Valid draft stays scheduled for Chrome reconnect.
+        self.assertEqual(l_valid.scheduled_status, "scheduled")
+
 
 if __name__ == "__main__":
     unittest.main()
