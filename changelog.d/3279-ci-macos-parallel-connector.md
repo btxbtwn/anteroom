@@ -1,1 +1,0 @@
-- Sped up macOS release builds by packaging the standalone Connector in parallel with the desktop app and caching Python dependencies.

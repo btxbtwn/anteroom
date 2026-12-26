@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1699 — 2026-12-26
+
+- Sped up macOS release builds by packaging the standalone Connector in parallel with the desktop app and caching Python dependencies.
+
 ## 0.1.1698 — 2026-12-26
 
 - Reduced background database load for seller push notification checks by scoping attention queries to enabled alert types and consolidating delivery lookups.
