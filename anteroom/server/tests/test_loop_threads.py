@@ -52,3 +52,17 @@ def test_background_loops_run_blocking_steps_side_by_side_on_one_cpu(monkeypatch
         assert loop.run(_blocking_calls_run_together()).result(timeout=10)
     finally:
         loop.stop()
+
+
+def test_background_loop_stop_shuts_down_default_executor():
+    loop = BackgroundLoop('test-loop-stop-executor')
+
+    async def ping():
+        return await asyncio.to_thread(lambda: 'ok')
+
+    try:
+        assert loop.run(ping()).result(timeout=10) == 'ok'
+    finally:
+        loop.stop()
+    assert loop._executor._shutdown is True
+    assert not loop.thread.is_alive()

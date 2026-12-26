@@ -60,6 +60,10 @@ _SIDEBAR_TOPICS = {
 REBUILD_SECONDS = {'inventory': 5.0, 'marketplace_sales': 5.0, 'still_listed': 15.0, 'home': 15.0,
                    'attention': 15.0, 'analytics': 15.0, 'overview': 15.0, 'ledger': 15.0, 'tax': 15.0}
 
+# Snapshots not read for this long are swept from the LRU head so idle sellers'
+# payloads are freed from RAM instead of staying pinned until 128 newer keys arrive.
+IDLE_TTL_SECONDS = 600.0
+
 
 def family(name: str) -> str:
     """A snapshot's kind: ``home:UTC`` and ``home:America/Chicago`` are both ``home``."""
@@ -305,11 +309,21 @@ def _note_fast_hit(
 
 class SellerReadSnapshots:
     def __init__(self):
-        self.completed: OrderedDict[tuple[str, str], tuple[Any, Any, float]] = OrderedDict()
+        # (snapshot_version, result, built_at, last_accessed); built_at governs
+        # refresh_seconds while last_accessed governs idle LRU head eviction.
+        self.completed: OrderedDict[tuple[str, str], tuple[Any, Any, float, float]] = OrderedDict()
         self.serialized: OrderedDict[tuple[str, str], tuple[Any, str, bytes, float]] = OrderedDict()
         self.pending: dict[tuple[str, str], asyncio.Task] = {}
         # When each seller's snapshot last started a build, cached or not.
         self.built: OrderedDict[tuple[str, str], float] = OrderedDict()
+
+    def _evict_idle(self, now: float) -> None:
+        while self.completed:
+            evicted_key, entry = next(iter(self.completed.items()))
+            if now - entry[3] < IDLE_TTL_SECONDS:
+                break
+            self.completed.popitem(last=False)
+            self.serialized.pop(evicted_key, None)
 
     async def read_response(
         self,
@@ -331,9 +345,10 @@ class SellerReadSnapshots:
         # live, serialized snapshot tied to the current `completed` entry.
         # Cold reads (or after `completed.clear()`) go straight to `self.read()`
         # so they never issue an extra `_version` query or bypass a rebuild.
+        now = monotonic()
+        self._evict_idle(now)
         completed = self.completed.get(key)
         encoded = self.serialized.get(key)
-        now = monotonic()
         if (
             completed is not None
             and encoded is not None
@@ -351,7 +366,15 @@ class SellerReadSnapshots:
             if version == encoded[0]:
                 etag = encoded[1]
                 headers = {'ETag': etag, 'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, Authorization'}
-                if key in self.completed:
+                hit_now = monotonic()
+                current_completed = self.completed.get(key)
+                if current_completed is not None:
+                    self.completed[key] = (
+                        current_completed[0],
+                        current_completed[1],
+                        current_completed[2],
+                        hit_now,
+                    )
                     self.completed.move_to_end(key)
                 if key in self.serialized:
                     self.serialized.move_to_end(key)
@@ -365,7 +388,7 @@ class SellerReadSnapshots:
         payload = _serialize_snapshot(result, response_model=response_model)
         completed = self.completed.get(key)
         if completed is not None:
-            cached_version, _cached_result, cached_ts = completed
+            cached_version, _cached_result, cached_ts, _last_accessed = completed
             etag = _snapshot_etag(context.seller_id, name, cached_version, payload)
             self.serialized[key] = (cached_version, etag, payload, cached_ts)
             self.serialized.move_to_end(key)
@@ -417,9 +440,12 @@ class SellerReadSnapshots:
                 # Only a short change-vector query runs for each request. No
                 # connection or worker thread is held while waiting on a peer.
                 version = await check()
+                now = monotonic()
+                self._evict_idle(now)
                 cached = self.completed.get(key)
                 if (cached is not None and cached[0] == version
-                        and (refresh_seconds is None or monotonic() - cached[2] < refresh_seconds)):
+                        and (refresh_seconds is None or now - cached[2] < refresh_seconds)):
+                    self.completed[key] = (cached[0], cached[1], cached[2], now)
                     self.completed.move_to_end(key)
                     return cached[1]
                 running = self.pending.get(key)
@@ -465,10 +491,13 @@ class SellerReadSnapshots:
                         # its build. The next read must rebuild in that case.
                         cached = await asyncio.to_thread(_version, context, name) == snapshot_version
                         if cached:
-                            self.completed[key] = snapshot_version, result, monotonic()
+                            now = monotonic()
+                            self.completed[key] = snapshot_version, result, now, now
                             self.completed.move_to_end(key)
+                            self._evict_idle(now)
                             while len(self.completed) > 128:
-                                self.completed.popitem(last=False)
+                                evicted_key, _ = self.completed.popitem(last=False)
+                                self.serialized.pop(evicted_key, None)
                         phases.update(cached=cached, version=snapshot_version, started=started,
                                       queue=queued, recheck=perf_counter() - rechecked,
                                       total=perf_counter() - started, rows_le=_rows_at_most(result))

@@ -1,0 +1,1 @@
+- Reduce hosted server memory use by evicting idle cached seller reads and shutting down stopped background worker thread pools.

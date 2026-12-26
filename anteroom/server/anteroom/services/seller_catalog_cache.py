@@ -32,11 +32,12 @@ T = TypeVar("T")
 
 # Writes to these topics can change a live item, its links, its sales or when it went live.
 TOPICS = ("jobs", "listings", "sales")
-# A write that announced nothing is read at most this late, and a seller no pass
-# asked about for this long is forgotten.
+# A write that announced nothing is read at most this late.
 MAX_AGE_S = 3600.0
+# A seller no pass asked about for this long is evicted from the LRU head.
+IDLE_TTL_S = 1800.0
 # Sellers whose catalog one process keeps at most; the least recently used goes first.
-MAX_SELLERS = 64
+MAX_SELLERS = 32
 
 Version = tuple[tuple[str, datetime], ...]
 _UNSOLD = "unsold_items"
@@ -45,9 +46,11 @@ _UNSOLD = "unsold_items"
 class SellerCatalog:
     """One seller's catalog reads, as of one ``seller_changes`` version."""
 
-    def __init__(self, version: Version) -> None:
+    def __init__(self, version: Version, *, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
         self.version = version
-        self.built_at = time.monotonic()
+        self.built_at = now
+        self.last_accessed = now
         self.listed_index = ListedIndex()
         self._values: dict[str, Any] = {}
         self._lock = threading.Lock()
@@ -118,12 +121,20 @@ def current(db: Session) -> SellerCatalog | None:
     version = _version(db)
     now = time.monotonic()
     with _lock:
+        # Least recently used first: drop sellers idle past IDLE_TTL_S or past MAX_AGE_S at the head.
+        while _catalogs:
+            oldest = next(iter(_catalogs.values()))
+            if now - oldest.last_accessed >= IDLE_TTL_S or now - oldest.built_at >= MAX_AGE_S:
+                _catalogs.popitem(last=False)
+            else:
+                break
         catalog = _catalogs.get(key)
         if catalog is None or catalog.version != version or now - catalog.built_at >= MAX_AGE_S:
-            catalog = _catalogs[key] = SellerCatalog(version)
+            catalog = _catalogs[key] = SellerCatalog(version, now=now)
+        else:
+            catalog.last_accessed = now
         _catalogs.move_to_end(key)
-        # Least recently used first: drop those past their age, then any over the cap.
-        while len(_catalogs) > MAX_SELLERS or now - next(iter(_catalogs.values())).built_at >= MAX_AGE_S:
+        while len(_catalogs) > MAX_SELLERS:
             _catalogs.popitem(last=False)
         return catalog
 
