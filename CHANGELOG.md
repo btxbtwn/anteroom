@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1691 — 2026-12-26
+
+- Speed up bulk Needs Attention dismiss, resolve, and restore actions from MCP assistants by batching database writes into a single transaction.
+
+## 0.1.1690 — 2026-12-26
+
+- Sped up saving listing edits and applying assistant suggestions by reading only the current revision instead of loading every historical revision.
+
 ## 0.1.1689 — 2026-12-26
 
 - Skip redundant database settings checks during sale-check cooldown windows to keep background polling lighter and faster.

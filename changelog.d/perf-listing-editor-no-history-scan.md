@@ -1,1 +1,0 @@
-- Sped up saving listing edits and applying assistant suggestions by reading only the current revision instead of loading every historical revision.
