@@ -1,1 +1,0 @@
-- Hosted inventory, Today, analytics, and sales ledger reads now use ETag conditional requests (`304 Not Modified`) and cached serialized JSON so unchanged polls and tab switches skip re-serialization and transfer zero response body.
