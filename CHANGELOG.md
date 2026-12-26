@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1692 — 2026-12-26
+
+- Speed up post-sale stock checks and auto-delist classification by batching remaining-stock database lookups across incoming sales.
+
 ## 0.1.1691 — 2026-12-26
 
 - Speed up bulk Needs Attention dismiss, resolve, and restore actions from MCP assistants by batching database writes into a single transaction.

@@ -1,1 +1,0 @@
-- Speed up post-sale stock checks and auto-delist classification by batching remaining-stock database lookups across incoming sales.
