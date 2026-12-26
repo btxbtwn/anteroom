@@ -2248,3 +2248,188 @@ def test_batch_attention_mutations_edge_cases():
         # Merged review still intact after restore attempt.
         merged = db.query(SimilarItemReview).filter_by(first_id="edge-m1", second_id="edge-m2").one()
         assert (merged.decision, merged.kept_id) == ("merged", "edge-m1")
+
+
+def test_attention_inbox_scoped_kinds_matches_unscoped_parity_and_skips_full_scans():
+    """Scoped attention_inbox(kinds=...) matches unscoped output, respects hidden_kinds
+    and dismissals, handles relist_gap/failed_job dedup, and skips full-table scans."""
+    now = datetime(2026, 7, 1, 13, 0, tzinfo=UTC)
+    now_naive = now.replace(tzinfo=None)
+    push_kinds = {
+        "still_listed",
+        "expired_session",
+        "relist_gap",
+        "failed_job",
+        "pending_approval",
+        "return_review",
+    }
+
+    with SessionLocal() as db:
+        c_pub_err = Conversation(id="conv-pub-err", title="Publish Err Coat", status="active")
+        c_job_fail = Conversation(id="conv-job-fail", title="Failed Job Boots", status="active")
+        c_job_recovered = Conversation(id="conv-job-ok", title="Recovered Jeans", status="active")
+        c_relist_covered = Conversation(id="conv-relist-cov", title="Relist Covered Dress", status="active")
+        c_relist_open = Conversation(id="conv-relist-open", title="Relist Open Shirt", status="active")
+        c_return = Conversation(id="conv-return", title="Returned Scarf", status="sold")
+        c_unsent = Conversation(id="conv-unsent", title="Unsent Edits Hat", status="active")
+        db.add_all([
+            c_pub_err, c_job_fail, c_job_recovered, c_relist_covered,
+            c_relist_open, c_return, c_unsent,
+        ])
+        db.flush()
+
+        rev_old = _add_listing(db, c_unsent, {"title": "Unsent Edits Hat", "price": 30.0}, rev_id="rev-u-old")
+        rev_new = "rev-u-new"
+        db.add(ListingRevision(
+            id=rev_new, conversation_id=c_unsent.id,
+            listing_json={"title": "Unsent Edits Hat", "price": 25.0}, source="test",
+        ))
+        db.flush()
+        db.query(Listing).filter(Listing.conversation_id == c_unsent.id).update({"current_revision_id": rev_new})
+
+        db.add(Automation(
+            id="auto-1", name="Test Auto", prompt="test", status="active",
+            schedule={"kind": "interval"}, filters={}, actions=[{"kind": "relist"}], marketplaces=["ebay"],
+        ))
+        db.flush()
+        db.add_all([
+            CloudMarketplaceSession(
+                marketplace="poshmark", state="expired",
+                expires_at=now_naive - timedelta(hours=2), updated_at=now_naive - timedelta(hours=1),
+            ),
+            MarketplaceListing(
+                conversation_id=c_pub_err.id, marketplace="ebay", state="failed",
+                error="Missing size", job_id="job-pub-err", updated_at=now_naive - timedelta(minutes=20),
+            ),
+            Job(
+                id="job-fail-1", conversation_id=c_job_fail.id, approved_revision_id="rev-jf",
+                listing_snapshot={}, status="failed", current_step="native_poshmark_list",
+                last_error="Poshmark timeout", created_at=now_naive - timedelta(minutes=15),
+                updated_at=now_naive - timedelta(minutes=15),
+            ),
+            # Recovered job: latest job failed on ebay, but ebay listing is now live and healthy
+            MarketplaceListing(
+                conversation_id=c_job_recovered.id, marketplace="ebay", state="published",
+                listing_id="eb-ok-1", updated_at=now_naive - timedelta(minutes=5),
+            ),
+            Job(
+                id="job-recovered-1", conversation_id=c_job_recovered.id, approved_revision_id="rev-jr",
+                listing_snapshot={}, status="failed", current_step="native_ebay_list",
+                last_error="Transient error", created_at=now_naive - timedelta(minutes=10),
+                updated_at=now_naive - timedelta(minutes=10),
+            ),
+            # Relist log whose native_job_id is covered by a failed latest job
+            Job(
+                id="job-relist-cov", conversation_id=c_relist_covered.id, approved_revision_id="rev-rc",
+                listing_snapshot={}, status="failed", current_step="native_depop_list",
+                last_error="Depop rejected", created_at=now_naive - timedelta(minutes=12),
+                updated_at=now_naive - timedelta(minutes=12),
+            ),
+            MarketplaceRelistLog(
+                conversation_id=c_relist_covered.id, marketplace="depop",
+                native_job_id="job-relist-cov", status="down_needs_relist",
+                reason="Listing down", created_at=now_naive - timedelta(minutes=11),
+            ),
+            # Relist log NOT covered by any failed job
+            MarketplaceRelistLog(
+                conversation_id=c_relist_open.id, marketplace="poshmark",
+                native_job_id=None, status="down_needs_relist",
+                reason="Delete succeeded, publish failed", created_at=now_naive - timedelta(minutes=9),
+            ),
+            AutomationApproval(
+                id="appr-1", automation_id="auto-1", conversation_id=c_pub_err.id,
+                action="relist", marketplaces=["ebay"], status="pending",
+                title="Relist approval", created_at=now_naive - timedelta(minutes=8),
+            ),
+            MarketplaceSale(
+                id="sale-ret-1", marketplace="ebay", order_id="ord-ret-1", line_id="line-ret-1",
+                source="marketplace", conversation_id=c_return.id, order_status="refunded",
+                received_at=now_naive - timedelta(minutes=7),
+            ),
+            # Unsent edit (non-push kind)
+            MarketplaceListing(
+                conversation_id=c_unsent.id, marketplace="ebay", state="published",
+                listing_id="eb-unsent-1", revision_id=rev_old,
+                updated_at=now_naive - timedelta(minutes=30),
+            ),
+        ])
+        db.commit()
+
+    with SessionLocal() as db:
+        full_inbox = home_dashboard.attention_inbox(db, now=now)
+        scoped_all, stmts_all = _capture_sql(
+            lambda: home_dashboard.attention_inbox(db, now=now, kinds=push_kinds)
+        )
+
+    expected_all = [item for item in full_inbox["needs_attention"] if item["kind"] in push_kinds]
+    assert scoped_all["needs_attention"] == expected_all
+    assert any(item["key"] == "auto-relist:conv-relist-open:poshmark" for item in scoped_all["needs_attention"])
+    assert not any(item["key"] == "auto-relist:conv-relist-cov:depop" for item in scoped_all["needs_attention"])
+    # No full-table scans of conversations or marketplace_listings
+    assert not any(
+        "from conversations" in s.lower() and "where" not in s.lower().split("from conversations", 1)[1]
+        for s in stmts_all
+    )
+    assert not any(
+        "from marketplace_listings" in s.lower() and "where" not in s.lower().split("from marketplace_listings", 1)[1]
+        for s in stmts_all
+    )
+
+    # relist_gap enabled while failed_job disabled: covered native_job_id must still be suppressed
+    with SessionLocal() as db:
+        relist_only = home_dashboard.attention_inbox(db, now=now, kinds={"relist_gap"})
+    expected_relist = [item for item in full_inbox["needs_attention"] if item["kind"] == "relist_gap"]
+    assert relist_only["needs_attention"] == expected_relist
+    assert [item["key"] for item in relist_only["needs_attention"]] == ["auto-relist:conv-relist-open:poshmark"]
+
+    # AttentionDismissal snooze & resolve parity
+    target_item = next(item for item in expected_all if item["key"] == "approval:appr-1")
+    snoozed_item = next(item for item in expected_all if item["key"] == "session:poshmark")
+    with SessionLocal() as db:
+        home_dashboard.resolve_attention_item(
+            db, item_key=target_item["key"], kind=target_item["kind"],
+            fingerprint=target_item["fingerprint"], now=now,
+        )
+        home_dashboard.dismiss_attention_item(
+            db, item_key=snoozed_item["key"], kind=snoozed_item["kind"], now=now,
+        )
+        full_after_dismiss = home_dashboard.attention_inbox(db, now=now)
+        scoped_after_dismiss = home_dashboard.attention_inbox(db, now=now, kinds=push_kinds)
+
+    assert scoped_after_dismiss["needs_attention"] == [
+        item for item in full_after_dismiss["needs_attention"] if item["kind"] in push_kinds
+    ]
+    assert not any(item["key"] in {"approval:appr-1", "session:poshmark"} for item in scoped_after_dismiss["needs_attention"])
+
+    # hidden_kinds parity & short-circuit when all requested kinds are hidden
+    with SessionLocal() as db:
+        home_dashboard.set_hidden_attention_kinds(db, ["expired_session", "return_review"])
+        full_after_hide = home_dashboard.attention_inbox(db, now=now)
+        scoped_after_hide = home_dashboard.attention_inbox(db, now=now, kinds=push_kinds)
+        short_circuit, stmts_short = _capture_sql(
+            lambda: home_dashboard.attention_inbox(db, now=now, kinds={"expired_session", "return_review"})
+        )
+
+    assert scoped_after_hide["needs_attention"] == [
+        item for item in full_after_hide["needs_attention"] if item["kind"] in push_kinds
+    ]
+    assert short_circuit["needs_attention"] == []
+    assert short_circuit["hidden_kinds"] == ["expired_session", "return_review"]
+    # Short-circuit only reads user_preferences (hidden_kinds), never attention_dismissals or collectors
+    assert len(stmts_short) == 1
+    assert "user_preferences" in stmts_short[0].lower()
+
+
+def test_relist_gap_without_failed_job_skips_job_queries_when_relist_log_empty():
+    """When relist_gap is requested without failed_job and there are no open relist logs,
+    no Job or MarketplaceListing queries run."""
+    now = datetime(2026, 7, 1, 13, 0, tzinfo=UTC)
+    with SessionLocal() as db:
+        inbox, stmts = _capture_sql(
+            lambda: home_dashboard.attention_inbox(db, now=now, kinds={"relist_gap"})
+        )
+    assert inbox["needs_attention"] == []
+    lowered = [s.lower() for s in stmts]
+    assert not any("from jobs" in s for s in lowered)
+    assert not any("from marketplace_listings" in s for s in lowered)
+    assert not any("from conversations" in s for s in lowered)
