@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.orm import sessionmaker
 
-from anteroom.models.automation import AutomationApproval, AutomationRun, ItemPriceBaseline
+from anteroom.models.automation import Automation, AutomationApproval, AutomationRun, ItemPriceBaseline
 from anteroom.models.conversation import Conversation
 from anteroom.models.job import Job
 from anteroom.models.listing import Listing, ListingRevision
@@ -343,3 +343,87 @@ def test_chunked_rollback_undoes_earlier_item_price_revision_and_baseline(migrat
             assert baseline is not None and baseline.original_price == 50.0
     finally:
         retry_db.close()
+
+
+def test_chunked_run_falls_back_to_per_item_executor_when_regenerate_added_mid_run(migrated_engine, monkeypatch):
+    """Adding a regenerate action between chunks must bail out of chunking and run the per-item executor."""
+    factory = sessionmaker(bind=migrated_engine)
+    monkeypatch.setattr("anteroom.database.SessionLocal", factory)
+    monkeypatch.setattr(sched, "ITEM_CHUNK_SIZE", 2)
+
+    # 5 items: item 0 via _start_item, items 1..2 in chunk 1, items 3..4 in chunk 2.
+    run_id, auto_id, conv_ids = _seed_items_and_run(factory, 5)
+    chunk1_ids = conv_ids[1:3]
+    chunk2_ids = conv_ids[3:5]
+
+    orig_settle_chunk = sched._settle_chunk
+    orig_settle_item = sched._settle_item
+    chunk_results: list[tuple[list[str], bool]] = []
+    settle_calls: list[tuple[str, bool]] = []
+    executor_calls: list[tuple[str, dict, list[str]]] = []
+
+    def spy_settle_chunk(db, rid, aid, chunk, now):
+        settled = orig_settle_chunk(db, rid, aid, chunk, now)
+        chunk_ids = [item["conversation_id"] for item in chunk]
+        chunk_results.append((chunk_ids, settled))
+        # After chunk 1 commits, simulate the seller adding a regenerate action before chunk 2 loads.
+        if len(chunk_results) == 1:
+            edit_db = factory()
+            try:
+                auto = edit_db.get(Automation, auto_id)
+                assert auto is not None
+                auto.actions = list(auto.actions or []) + [{"type": "regenerate"}]
+                edit_db.commit()
+            finally:
+                edit_db.close()
+        return settled
+
+    def spy_settle_item(db, run, automation, item, actions, now, stepped, **kwargs):
+        settle_calls.append((item["conversation_id"], stepped is not None))
+        return orig_settle_item(db, run, automation, item, actions, now, stepped, **kwargs)
+
+    async def fake_executor(item, action, markets, _context):
+        executor_calls.append((item["conversation_id"], action, list(markets)))
+        return {"ok": True, "revision_id": None}
+
+    monkeypatch.setattr(sched, "_settle_chunk", spy_settle_chunk)
+    monkeypatch.setattr(sched, "_settle_item", spy_settle_item)
+
+    asyncio.run(sched._execute_items(run_id, auto_id, NOW, fake_executor))
+
+    # Chunk 1 settled in bulk; chunk 2 bailed out cleanly without mutating items.
+    assert chunk_results == [
+        (chunk1_ids, True),
+        (chunk2_ids, False),
+    ]
+
+    # Executor ran only for chunk 2 items, with the newly added regenerate action.
+    assert [cid for cid, _action, _markets in executor_calls] == chunk2_ids
+    assert all(action["type"] == "regenerate" and markets == ["ebay"] for _cid, action, markets in executor_calls)
+
+    # Every item settled exactly once: item 0 and chunk 1 with stepped=None, chunk 2 with stepped!=None.
+    assert len(settle_calls) == 5
+    stepped_by_id = dict(settle_calls)
+    assert stepped_by_id[conv_ids[0]] is False
+    assert all(stepped_by_id[cid] is False for cid in chunk1_ids)
+    assert all(stepped_by_id[cid] is True for cid in chunk2_ids)
+
+    verify_db = factory()
+    try:
+        run = verify_db.get(AutomationRun, run_id)
+        assert run is not None and run.status == "completed"
+        outcomes = (run.summary or {}).get("items") or []
+        assert [entry["conversation_id"] for entry in outcomes] == conv_ids
+        assert all(entry["ok"] for entry in outcomes)
+
+        by_id = {entry["conversation_id"]: entry for entry in outcomes}
+        for cid in [conv_ids[0], *chunk1_ids]:
+            assert all(r["type"] != "regenerate" for r in by_id[cid]["remote"])
+        for cid in chunk2_ids:
+            assert any(r["type"] == "regenerate" and r["ok"] is True for r in by_id[cid]["remote"])
+
+        for cid in conv_ids:
+            _rev, doc = automations._current(verify_db, cid)
+            assert doc is not None and doc["price"] == 45.0
+    finally:
+        verify_db.close()

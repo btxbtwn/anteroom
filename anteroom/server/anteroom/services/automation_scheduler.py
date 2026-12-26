@@ -311,6 +311,23 @@ class _ChunkContext:
     applications: dict[str, AutomationApplication | None] = field(default_factory=dict)
 
 
+async def _execute_per_item(
+    run_id: str, automation_id: str, item: dict, now: datetime, executor, step: dict | None = None,
+) -> None:
+    current: dict = await _db_work(_start_item, run_id, automation_id, item, now) if step is None else step
+    if "outcome" not in current:
+        action = current["remote"]
+        # Scheduled marketplace writes become approval proposals; only a regenerate runs here.
+        if action["type"] != "regenerate":
+            raise ValueError("Scheduled marketplace writes must become approval proposals.")
+        result = await executor(item, action, current["markets"], None)
+        error = None if result.get("ok") else (result.get("error") or f"{action['type']} failed.")
+        stepped = {"remote": {"type": action["type"], **result}, "error": error}
+        current = await _db_work(_settle_after_remote, run_id, automation_id, item, now, stepped)
+    if not current.get("recorded"):
+        await _db_work(_record_outcome, run_id, current["outcome"])
+
+
 async def _execute_items(run_id: str, automation_id: str, now: datetime, executor) -> None:
     items = await _db_work(_pending_items, run_id, automation_id, now)
     if items:
@@ -321,22 +338,15 @@ async def _execute_items(run_id: str, automation_id: str, now: datetime, executo
             remaining = items[1:]
             for offset in range(0, len(remaining), ITEM_CHUNK_SIZE):
                 chunk = remaining[offset:offset + ITEM_CHUNK_SIZE]
-                await _db_work(_settle_chunk, run_id, automation_id, chunk, now)
+                if not await _db_work(_settle_chunk, run_id, automation_id, chunk, now):
+                    for item in remaining[offset:]:
+                        await _execute_per_item(run_id, automation_id, item, now, executor)
+                    break
         else:
             for index, item in enumerate(items):
-                if index > 0:
-                    step = await _db_work(_start_item, run_id, automation_id, item, now)
-                if "outcome" not in step:
-                    action = step["remote"]
-                    # Scheduled marketplace writes become approval proposals; only a regenerate runs here.
-                    if action["type"] != "regenerate":
-                        raise ValueError("Scheduled marketplace writes must become approval proposals.")
-                    result = await executor(item, action, step["markets"], None)
-                    error = None if result.get("ok") else (result.get("error") or f"{action['type']} failed.")
-                    stepped = {"remote": {"type": action["type"], **result}, "error": error}
-                    step = await _db_work(_settle_after_remote, run_id, automation_id, item, now, stepped)
-                if not step.get("recorded"):
-                    await _db_work(_record_outcome, run_id, step["outcome"])
+                await _execute_per_item(
+                    run_id, automation_id, item, now, executor, step=step if index == 0 else None,
+                )
     await _db_work(_finish_completed, run_id, automation_id, now)
 
 
@@ -375,6 +385,13 @@ def _pending_items(db: Session, run_id: str, automation_id: str, now: datetime) 
     return [item for item in items if item["include"] and item["conversation_id"] not in done]
 
 
+def _needs_remote_step(run: AutomationRun, actions: list[dict]) -> dict | None:
+    """Return the regenerate action requiring a per-item executor step, or ``None`` if chunk-eligible."""
+    if run.dry_run:
+        return None
+    return next((action for action in actions if action["type"] == "regenerate"), None)
+
+
 def _start_item(db: Session, run_id: str, automation_id: str, item: dict, now: datetime) -> dict:
     """Settle the item here, or name the regenerate it waits on (``remote``)."""
     run, automation = _loaded(db, run_id, automation_id)
@@ -383,8 +400,8 @@ def _start_item(db: Session, run_id: str, automation_id: str, item: dict, now: d
         db.commit()
         raise AutomationBusy()
     actions = actions_for_run(automation)
-    regenerate = next((action for action in actions if action["type"] == "regenerate"), None)
-    if run.dry_run or regenerate is None:
+    regenerate = _needs_remote_step(run, actions)
+    if regenerate is None:
         outcome = _settle_item(db, run, automation, item, actions, now, None, commit=False)
         _append_outcomes(run, [outcome])
         db.commit()
@@ -507,8 +524,12 @@ def _preload_chunk(
     return ctx, may_enqueue_approval
 
 
-def _settle_chunk(db: Session, run_id: str, automation_id: str, chunk: list[dict], now: datetime) -> None:
-    """Settle a chunk of local-only / dry-run items in one transaction and single commit."""
+def _settle_chunk(db: Session, run_id: str, automation_id: str, chunk: list[dict], now: datetime) -> bool:
+    """Settle a chunk of local-only / dry-run items in one transaction and single commit.
+
+    Returns ``False`` without mutating any items when the reloaded automation actions
+    now require a per-item remote step (such as a newly added ``regenerate`` action).
+    """
     from anteroom.services.pricing_rules import freeze_active_rules
 
     run, automation = _loaded(db, run_id, automation_id)
@@ -517,6 +538,8 @@ def _settle_chunk(db: Session, run_id: str, automation_id: str, chunk: list[dict
         db.commit()
         raise AutomationBusy()
     actions = actions_for_run(automation)
+    if _needs_remote_step(run, actions) is not None:
+        return False
     preloaded, may_enqueue_approval = _preload_chunk(db, run, automation, chunk, actions)
     # Lock and write items in deterministic conversation_id order to avoid deadlocks,
     # then append outcomes in the original chunk order.
@@ -532,6 +555,7 @@ def _settle_chunk(db: Session, run_id: str, automation_id: str, chunk: list[dict
     ordered_outcomes = [outcomes_by_index[i] for i in range(len(chunk))]
     _append_outcomes(run, ordered_outcomes)
     db.commit()
+    return True
 
 
 def _record_outcome(db: Session, run_id: str, outcome: dict) -> None:
