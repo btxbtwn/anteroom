@@ -870,3 +870,98 @@ def test_read_response_tolerates_lru_eviction_during_version_probe(monkeypatch):
             assert resp_200.body == first.body
 
     asyncio.run(run())
+
+
+def test_idle_snapshots_are_evicted_from_lru_head_while_active_snapshots_stay_cached(monkeypatch):
+    cache = snapshots.SellerReadSnapshots()
+    clock, builds = [0.0], []
+    monkeypatch.setattr(snapshots, '_version', lambda *_: 1)
+    monkeypatch.setattr(snapshots, 'monotonic', lambda: clock[0])
+
+    def load(owner, _read):
+        builds.append(owner.seller_id)
+        return len(builds)
+
+    monkeypatch.setattr(snapshots, '_load', load)
+
+    async def run():
+        with use(context('alice')):
+            assert await cache.read('inventory', lambda db: None) == 1
+        with use(context('bob')):
+            assert await cache.read('inventory', lambda db: None) == 2
+
+        # Alice keeps polling before IDLE_TTL_SECONDS; Bob goes idle.
+        clock[0] = snapshots.IDLE_TTL_SECONDS * 0.6
+        with use(context('alice')):
+            assert await cache.read('inventory', lambda db: None) == 1
+
+        # Past IDLE_TTL_SECONDS since Bob's last read (and since Alice's built_at):
+        # Alice's active snapshot stays cached without thrashing, while Bob's is swept.
+        clock[0] = snapshots.IDLE_TTL_SECONDS + 1.0
+        with use(context('alice')):
+            assert await cache.read('inventory', lambda db: None) == 1
+        assert ('bob', 'inventory') not in cache.completed
+        assert ('alice', 'inventory') in cache.completed
+
+        # Writing a new snapshot also sweeps entries that went idle past IDLE_TTL_SECONDS.
+        clock[0] += snapshots.IDLE_TTL_SECONDS + 1.0
+        with use(context('carol')):
+            assert await cache.read('inventory', lambda db: None) == 3
+        assert list(cache.completed) == [('carol', 'inventory')]
+
+        # refresh_seconds still honors built_at rather than last_accessed.
+        with use(context('carol')):
+            assert await cache.read('still_listed', lambda db: None, refresh_seconds=60) == 4
+            clock[0] += 40.0
+            assert await cache.read('still_listed', lambda db: None, refresh_seconds=60) == 4
+            clock[0] += 21.0
+            assert await cache.read('still_listed', lambda db: None, refresh_seconds=60) == 5
+
+    asyncio.run(run())
+    assert builds == ['alice', 'bob', 'carol', 'carol', 'carol']
+
+
+def test_read_response_refreshes_idle_ttl_and_evicts_idle_serialized_payloads(monkeypatch):
+    from starlette.requests import Request
+
+    cache = snapshots.SellerReadSnapshots()
+    clock, builds = [0.0], []
+    monkeypatch.setattr(snapshots, '_version', lambda *_: (('listings', 'v1'), ()))
+    monkeypatch.setattr(snapshots, 'monotonic', lambda: clock[0])
+
+    def load(owner, _read):
+        builds.append(owner.seller_id)
+        return [{'owner': owner.seller_id, 'build': len(builds)}]
+
+    monkeypatch.setattr(snapshots, '_load', load)
+
+    def req(if_none_match: str | None = None) -> Request:
+        raw_headers = [(b'if-none-match', if_none_match.encode())] if if_none_match else []
+        return Request({'type': 'http', 'method': 'GET', 'path': '/api/conversations', 'headers': raw_headers})
+
+    async def run():
+        with use(context('alice')):
+            alice_resp = await cache.read_response(req(), 'inventory', lambda db: None)
+            alice_etag = alice_resp.headers['etag']
+        with use(context('bob')):
+            await cache.read_response(req(), 'inventory', lambda db: None)
+
+        # Alice polls via read_response fast-path before IDLE_TTL_SECONDS; Bob goes idle.
+        clock[0] = snapshots.IDLE_TTL_SECONDS * 0.6
+        with use(context('alice')):
+            hit = await cache.read_response(req(alice_etag), 'inventory', lambda db: None)
+            assert hit.status_code == 304
+
+        # Past IDLE_TTL_SECONDS since Bob's last read: Bob's completed AND serialized
+        # entries are evicted while Alice stays warm on the 304 fast-path.
+        clock[0] = snapshots.IDLE_TTL_SECONDS + 1.0
+        with use(context('alice')):
+            still_warm = await cache.read_response(req(alice_etag), 'inventory', lambda db: None)
+            assert still_warm.status_code == 304
+        assert ('bob', 'inventory') not in cache.completed
+        assert ('bob', 'inventory') not in cache.serialized
+        assert ('alice', 'inventory') in cache.completed
+        assert ('alice', 'inventory') in cache.serialized
+
+    asyncio.run(run())
+    assert builds == ['alice', 'bob']

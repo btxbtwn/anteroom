@@ -12,16 +12,18 @@ import threading
 LOOP_THREADS = 40
 
 
-def give_threads(loop: asyncio.AbstractEventLoop) -> None:
+def give_threads(loop: asyncio.AbstractEventLoop) -> concurrent.futures.ThreadPoolExecutor:
     """Size ``loop``'s ``asyncio.to_thread`` pool for waiting on I/O, not for the CPU count."""
-    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(
-        max_workers=LOOP_THREADS, thread_name_prefix="anteroom-loop"))
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=LOOP_THREADS, thread_name_prefix="anteroom-loop")
+    loop.set_default_executor(executor)
+    return executor
 
 
 class BackgroundLoop:
     def __init__(self, name: str):
         self.loop = asyncio.new_event_loop()
-        give_threads(self.loop)
+        self._executor = give_threads(self.loop)
         self.thread = threading.Thread(target=self.loop.run_forever, name=name, daemon=True)
         self.thread.start()
 
@@ -41,5 +43,6 @@ class BackgroundLoop:
             pass
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(timeout=10)
+        self._executor.shutdown(wait=False, cancel_futures=True)
         if not self.thread.is_alive():
             self.loop.close()
