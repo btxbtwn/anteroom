@@ -1132,41 +1132,30 @@ def _attention_keys(args: dict[str, Any]) -> list[str]:
 def _tool_dismiss_attention_items(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     keys = _attention_keys(args)
     items = home_dashboard.attention_items(db)
-    dismissed: list[dict[str, Any]] = []
-    not_found: list[str] = []
-    for key in keys:
-        if key not in items:
-            not_found.append(key)
-            continue
-        dismissed.append(home_dashboard.dismiss_attention_item(db, item_key=key, kind=items[key]["kind"]))
+    entries = [(key, items[key]["kind"]) for key in keys if key in items]
+    not_found = [key for key in keys if key not in items]
+    dismissed = home_dashboard.dismiss_attention_items(db, entries)
     return {"dismissed": dismissed, "not_found": not_found}
 
 
 def _tool_resolve_attention_items(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    from anteroom.services import similar_items
-
     keys = _attention_keys(args)
     items = home_dashboard.attention_items(db)
-    resolved: list[dict[str, Any]] = []
-    not_found: list[str] = []
-    for key in keys:
-        item = items.get(key)
-        if item is None:
-            not_found.append(key)
-            continue
-        try:
-            resolved.append(home_dashboard.resolve_attention_item(
-                db, item_key=key, kind=item["kind"], fingerprint=item["fingerprint"],
-            ))
-        except similar_items.MergeError:
-            not_found.append(key)
+    entries = [
+        (key, items[key]["kind"], items[key]["fingerprint"])
+        for key in keys
+        if key in items
+    ]
+    resolved, failed_keys = home_dashboard.resolve_attention_items(db, entries)
+    failed_set = set(failed_keys)
+    not_found = [key for key in keys if key not in items or key in failed_set]
     return {"resolved": resolved, "not_found": not_found}
 
 
 def _tool_restore_attention_items(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     keys = _attention_keys(args)
-    restored = [key for key in keys if home_dashboard.restore_attention_item(db, item_key=key)]
-    return {"restored": restored, "not_hidden": [key for key in keys if key not in restored]}
+    restored, not_hidden = home_dashboard.restore_attention_items(db, keys)
+    return {"restored": restored, "not_hidden": not_hidden}
 
 
 def _nonempty_id(args: dict[str, Any], key: str) -> str:

@@ -1,0 +1,1 @@
+- Speed up bulk Needs Attention dismiss, resolve, and restore actions from MCP assistants by batching database writes into a single transaction.
