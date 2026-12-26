@@ -86,7 +86,7 @@ class VerifyChangePlanTests(unittest.TestCase):
         self.assertEqual(plan.ui_flows, ())
         self.assertFalse(plan.needs_changelog)
         self.assertFalse(plan.needs_code_proof)
-        self.assertEqual([s.id for s in plan.steps], ["check-sh", "checker-review"])
+        self.assertEqual([s.id for s in plan.steps], ["check-sh", "checker-review", "final-tree"])
 
     def test_models_package_and_anteroom_scripts_trigger_expected_checks(self) -> None:
         model_plan = verify_change.plan_verification([
@@ -133,6 +133,43 @@ class VerifyChangePlanTests(unittest.TestCase):
             finally:
                 os.chdir(prev_cwd)
             self.assertEqual(detected, ["anteroom/src/NewView.tsx"])
+
+    def test_final_tree_rejects_cleanup_and_includes_untracked_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+            helper = repo / "helper.py"
+            helper.write_text("old")
+            subprocess.run(["git", "add", "helper.py"], cwd=repo, env=env, check=True)
+            helper.write_text("new")
+            (repo / ".gitignore").write_text("cache/\n")
+            note = repo / "new note.md"
+            note.write_text("one")
+            verified = verify_change.tree_id(repo)
+            (repo / "cache").mkdir()
+            (repo / "cache/log").write_text("ignored")
+            self.assertEqual(verify_change.tree_id(repo), verified)
+            helper.write_text("old")
+            self.assertNotEqual(verify_change.tree_id(repo), verified)
+            helper.write_text("new")
+            note.write_text("two")
+            self.assertNotEqual(verify_change.tree_id(repo), verified)
+            note.unlink()
+            self.assertNotEqual(verify_change.tree_id(repo), verified)
+            note.write_text("one")
+            helper.chmod(0o755)
+            self.assertNotEqual(verify_change.tree_id(repo), verified)
+            helper.chmod(0o644)
+            self.assertEqual(verify_change.tree_id(repo), verified)
+            link = repo / "link"
+            link.symlink_to("cache/log")
+            linked = verify_change.tree_id(repo)
+            (repo / "cache/log").write_text("still ignored")
+            self.assertEqual(verify_change.tree_id(repo), linked)
+            link.unlink()
+            link.symlink_to("cache/other")
+            self.assertNotEqual(verify_change.tree_id(repo), linked)
 
     def test_cli_json_and_markdown_outputs(self) -> None:
         script = Path(__file__).resolve().with_name("verify_change.py")

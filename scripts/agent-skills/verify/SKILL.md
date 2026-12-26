@@ -80,7 +80,18 @@ node anteroom/scripts/capture-evidence.mjs \
    `python3 scripts/verify_change.py --markdown`) plus desktop + phone screenshots
    for any UI change.
 
-## 6. Failure → Harness promotion
+## 6. Verify the final working tree
+
+Finish cleanup before the last verification run. After review and cleanup,
+run the exact `python3 scripts/verify_change.py --verified-tree …` command
+printed by the successful `./check.sh` run. Use its original ID. If it fails,
+inspect the diff and rerun verification on the files you will hand back.
+The ID covers tracked and nonignored untracked files, including file contents,
+executable bits and symlink targets. It excludes ignored environments such as
+`.venv` and `node_modules`. If cleanup touched dependencies, rerun the affected
+checks in a fresh process even when the ID matches. Record the final results.
+
+## 7. Failure → Harness promotion
 
 Whenever verification catches a subtle bug, or `python3 .github/scripts/outcome_tracker.py --days 14`
 surfaces a revert, fix-forward, or broken `main` CI hotspot:

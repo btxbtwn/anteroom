@@ -29,6 +29,10 @@ if [[ -z "${CI:-}" ]] && git ls-files --error-unmatch scripts/pre-push >/dev/nul
   ./scripts/setup-agent-tools.sh --pre-push || exit 1
 fi
 
+VERIFIED_TREE=""
+if [[ -f scripts/verify_change.py ]]; then
+  VERIFIED_TREE="$(python3 scripts/verify_change.py --tree-id)" || exit 1
+fi
 BASE="$(git merge-base HEAD origin/main 2>/dev/null || echo HEAD)"
 CHANGED="$( { git diff --name-only "$BASE"; git ls-files --others --exclude-standard; } | sort -u)"
 export CHANGED
@@ -42,6 +46,13 @@ changed() {
 }
 
 PY="$ROOT/anteroom/.venv/bin/python"
+# A Git worktree shares hooks, but has its own Python and Node dependencies.
+if [[ ! -x "$PY" ]] && { component backend || component health || component audit; }; then
+  echo "Missing anteroom/.venv/bin/python. Run ./setup.sh in this worktree before checking." >&2
+fi
+if [[ ! -x anteroom/node_modules/.bin/vite ]] && component frontend; then
+  echo "Missing frontend dependencies. Run ./setup.sh in this worktree before checking." >&2
+fi
 USING_VENV=1
 if [[ ! -x "$PY" ]]; then
   PY="$(command -v python3)"
@@ -478,6 +489,10 @@ if component relay; then
   "
 fi
 
+if changed '^evals/agent-failures/|^check\.sh$'; then
+  run "Agent failure replays" python3 -m unittest discover -s evals/agent-failures
+fi
+
 if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
   run "Repo script tests" bash -ec "
     python3 scripts/test_pre_push.py
@@ -511,4 +526,11 @@ if [[ ${#FAILED[@]} -gt 0 ]]; then
   printf 'Failed: %s\n' "${FAILED[@]}"
   exit 1
 fi
+if [[ -n "$VERIFIED_TREE" ]]; then
+  python3 scripts/verify_change.py --verified-tree "$VERIFIED_TREE" || exit 1
+fi
 echo "All checks passed."
+if [[ -n "$VERIFIED_TREE" ]]; then
+  echo "After cleanup, confirm the verified working tree."
+  echo "python3 scripts/verify_change.py --verified-tree $VERIFIED_TREE"
+fi
