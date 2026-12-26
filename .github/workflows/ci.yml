@@ -687,11 +687,13 @@ jobs:
           pid_dead=$!
           .venv/bin/python scripts/check-design.py >"$RUNNER_TEMP/code-health-logs/design.log" 2>&1 &
           pid_design=$!
+          (.venv/bin/python scripts/test_check_test_hygiene.py && .venv/bin/python scripts/test_test_diagnose.py && .venv/bin/python scripts/check-test-hygiene.py) >"$RUNNER_TEMP/code-health-logs/test-hygiene.log" 2>&1 &
+          pid_hygiene=$!
           .venv/bin/ruff check server >"$RUNNER_TEMP/code-health-logs/ruff.log" 2>&1 &
           pid_ruff=$!
           .venv/bin/ruff format --check server/anteroom/domain >"$RUNNER_TEMP/code-health-logs/ruff-format.log" 2>&1 &
           pid_ruff_format=$!
-          pairs=("basedpyright:$pid_types" "lint-imports:$pid_layers" "dead-code:$pid_dead" "design:$pid_design" "ruff:$pid_ruff" "ruff-format:$pid_ruff_format")
+          pairs=("basedpyright:$pid_types" "lint-imports:$pid_layers" "dead-code:$pid_dead" "design:$pid_design" "test-hygiene:$pid_hygiene" "ruff:$pid_ruff" "ruff-format:$pid_ruff_format")
           if [ "$RUN_SOURCE_CONTRACTS" = "true" ]; then
             (
               selection=$(.venv/bin/python ../.github/scripts/source-contract-tests.py) || exit $?

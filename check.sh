@@ -334,9 +334,10 @@ if component health; then
     '$BIN/lint-imports' >\"\$logs/layers.log\" 2>&1 & p_layers=\$!
     ('$PY' scripts/test_dead_code_scan.py && '$PY' scripts/check-dead-code.py) >\"\$logs/dead.log\" 2>&1 & p_dead=\$!
     '$PY' scripts/check-design.py >\"\$logs/design.log\" 2>&1 & p_design=\$!
+    ('$PY' scripts/test_check_test_hygiene.py && '$PY' scripts/test_test_diagnose.py && '$PY' scripts/check-test-hygiene.py) >\"\$logs/test-hygiene.log\" 2>&1 & p_hygiene=\$!
     failed=0
     if [[ \"\${LOW_MEM_MODE:-0}\" == '1' ]]; then
-      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\"; do
+      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"test-hygiene:\$p_hygiene\"; do
         name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
         wait \"\$pid\" || rc=\$?
         if [[ \"\$rc\" -ne 0 ]]; then
@@ -353,7 +354,7 @@ if component health; then
       }
     else
       CI=true '$PY' -m basedpyright --threads >\"\$logs/types.log\" 2>&1 & p_types=\$!
-      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"types:\$p_types\"; do
+      for pair in \"ruff:\$p_ruff\" \"ruff-format:\$p_ruff_format\" \"layers:\$p_layers\" \"dead:\$p_dead\" \"design:\$p_design\" \"test-hygiene:\$p_hygiene\" \"types:\$p_types\"; do
         name=\"\${pair%%:*}\"; pid=\"\${pair#*:}\"; rc=0
         wait \"\$pid\" || rc=\$?
         if [[ \"\$rc\" -ne 0 ]]; then
