@@ -565,8 +565,33 @@ OPENROUTER_WEB_SEARCH_CEILING = 30
 OPENROUTER_WEB_SEARCH_ENGINE = "perplexity"
 
 
+# Anthropic Claude Haiku requires >= 2,048 tokens (~8,200+ chars) on a cached
+# prefix before it writes a cache entry. Only split a system message when the
+# cross-item static prefix before one of these boundaries clears that floor.
+_ANTHROPIC_MIN_CACHE_PREFIX_CHARS = 8200
+_ANTHROPIC_STATIC_PREFIX_BOUNDARIES = (
+    "\n\n--- Additional listing rules ---\n\n",
+    "\n\n--- This item ---\n\n",
+)
+
+
+def _anthropic_system_cache_blocks(content: str) -> list[dict]:
+    """Attach ephemeral cache breakpoints to a system prompt without changing a single character."""
+    for boundary in _ANTHROPIC_STATIC_PREFIX_BOUNDARIES:
+        idx = content.find(boundary)
+        if idx >= _ANTHROPIC_MIN_CACHE_PREFIX_CHARS:
+            prefix = content[:idx]
+            suffix = content[idx:]
+            if suffix.strip():
+                return [
+                    {"type": "text", "text": prefix, "cache_control": {"type": "ephemeral"}},
+                    {"type": "text", "text": suffix, "cache_control": {"type": "ephemeral"}},
+                ]
+    return [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}]
+
+
 def _with_anthropic_system_cache(messages: list[dict]) -> list[dict]:
-    """Attach an OpenRouter/Anthropic ephemeral cache breakpoint to the first system message."""
+    """Attach OpenRouter/Anthropic ephemeral cache breakpoint(s) to the first system message."""
     out: list[dict] = []
     marked = False
     for message in messages:
@@ -574,7 +599,7 @@ def _with_anthropic_system_cache(messages: list[dict]) -> list[dict]:
         if not marked and message.get("role") == "system" and isinstance(content, str) and content.strip():
             out.append({
                 **message,
-                "content": [{"type": "text", "text": content, "cache_control": {"type": "ephemeral"}}],
+                "content": _anthropic_system_cache_blocks(content),
             })
             marked = True
         else:

@@ -18,6 +18,8 @@ import inspect
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
 from typing import cast
 
 from anteroom.config import skills_dir
@@ -113,11 +115,19 @@ def _reference_sections(text: str) -> tuple[str, dict[str, str]]:
     return preamble.strip(), sections
 
 
-def comps_search_prompt(side: str) -> str:
-    """The comp-research rules one side needs: shared, its own, and the answer."""
-    text = (skills_dir() / "list-this" / "references" / "comp-research.md").read_text(encoding="utf-8")
+@lru_cache(maxsize=16)
+def _cached_comps_search_prompt(path_str: str, mtime_ns: int, size: int, side: str) -> str:
+    del mtime_ns, size
+    text = Path(path_str).read_text(encoding="utf-8")
     preamble, sections = _reference_sections(text)
     return "\n\n".join((preamble, sections[_SECTIONS[side]], sections[_ANSWER]))
+
+
+def comps_search_prompt(side: str) -> str:
+    """The comp-research rules one side needs: shared, its own, and the answer."""
+    path = skills_dir() / "list-this" / "references" / "comp-research.md"
+    st = path.stat()
+    return _cached_comps_search_prompt(str(path), st.st_mtime_ns, st.st_size, side)
 
 
 def comps_search_messages(query: str, side: str, *, max_calls: int | None = None) -> list[dict]:

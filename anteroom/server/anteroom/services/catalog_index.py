@@ -1351,6 +1351,18 @@ def field_fill_rules(db: Session | None, query: str, *, etsy: bool = False, ebay
     return policy + (f"\n\n--- Additional listing rules ---\n\n{sections}" if sections else "")
 
 
+@lru_cache(maxsize=64)
+def _cached_chunked_markdown(path_str: str, mtime_ns: int, size: int) -> tuple[tuple[str, str], ...]:
+    """Read and chunk one static skill markdown file, invalidated when mtime or size changes."""
+    del mtime_ns, size
+    return tuple(_chunk_markdown(Path(path_str).read_text(encoding="utf-8")))
+
+
+def _skill_file_chunks(path: Path) -> tuple[tuple[str, str], ...]:
+    st = path.stat()
+    return _cached_chunked_markdown(str(path), st.st_mtime_ns, st.st_size)
+
+
 def _ranked_sections(query: str, *, budget: int, top_k: int = 8) -> str:
     """Complete canonical sections ranked for ``query``, at most ``budget`` characters, pinned ones excluded."""
     from anteroom.services.skill_formulas import with_pinned_formulas
@@ -1360,7 +1372,7 @@ def _ranked_sections(query: str, *, budget: int, top_k: int = 8) -> str:
     seen = set()
     pinned = with_pinned_formulas("", max_chars=10**9)
     for path in _skill_files():
-        for title, body in _chunk_markdown(path.read_text(encoding="utf-8")):
+        for title, body in _skill_file_chunks(path):
             if body in seen or body in pinned:
                 continue
             # Formula children and mandatory policies are already pinned from
