@@ -37,8 +37,6 @@ async def _refresh(marketplace: str) -> None:
 
     name = NAMES[marketplace]
     try:
-        if not await asyncio.to_thread(sale_detection_enabled, marketplace):
-            return
         context = current()
         account = (await asyncio.to_thread(get_marketplace_accounts)).get(marketplace) or {}
     except Exception:
@@ -48,6 +46,15 @@ async def _refresh(marketplace: str) -> None:
     if not account.get("accountId") or connected is None:
         return
     key = (context.seller_id if context else "", marketplace, str(connected))
+    now = time.monotonic()
+    if key in _running or now < _due.get(key, 0):
+        return
+    try:
+        if not await asyncio.to_thread(sale_detection_enabled, marketplace):
+            return
+    except Exception:
+        log.warning("Recent %s orders could not read the connection; the next catch-up will retry", name)
+        return
     now = time.monotonic()
     if key in _running or now < _due.get(key, 0):
         return

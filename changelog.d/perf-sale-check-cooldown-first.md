@@ -1,0 +1,1 @@
+- Skip redundant database settings checks during sale-check cooldown windows to keep background polling lighter and faster.
