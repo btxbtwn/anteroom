@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1696 — 2026-12-26
+
+- Bulk edit preview now batch-preloads conversations, active tasks/jobs, marketplace states, and current revisions in 5 constant queries instead of 6 queries per item, and avoids deep-copying read-only `_native_forms` blobs during validation.
+
 ## 0.1.1695 — 2026-12-26
 
 - Reject invalid item and marketplace prices before saving changes or sending an update.
