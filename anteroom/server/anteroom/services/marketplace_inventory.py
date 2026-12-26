@@ -161,14 +161,17 @@ async def observe(conv_id: str, marketplace: str, listing_id: str, *, session_fa
 def _unknown_stock(session_factory, sale_ids: list[str]) -> list[tuple[str, str, str]]:
     """The paid eBay and Etsy sales whose remaining stock Anteroom cannot tell (a worker-thread step)."""
     from anteroom.models.marketplace_sale import MarketplaceSale, PAID_STATUSES
-    from anteroom.services.sale_inventory import stock_after_sale
+    from anteroom.services.sale_inventory import stocks_after_sales
 
     with session_factory() as db:
         sales = db.query(MarketplaceSale).filter(MarketplaceSale.id.in_(sale_ids)).all()
         targets = {(sale.conversation_id, sale.marketplace, sale.listing_id) for sale in sales
                    if sale.marketplace in {"ebay", "etsy"} and sale.conversation_id and sale.listing_id
                    and sale.order_status in PAID_STATUSES}
-        return [target for target in sorted(targets) if stock_after_sale(db, *target)["status"] == "unknown"]
+        if not targets:
+            return []
+        stocks = stocks_after_sales(db, targets)
+        return [target for target in sorted(targets) if stocks[target]["status"] == "unknown"]
 
 
 async def read_after_sales(sale_ids: list[str], *, session_factory) -> None:

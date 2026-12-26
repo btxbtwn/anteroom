@@ -502,3 +502,211 @@ def test_sign_in_polling_is_slow_and_backs_off(monkeypatch):
     assert accounts._next_poll_delay(5) == 10
     assert accounts._next_poll_delay(10) == 10
     assert accounts._next_poll_delay(0) == 5
+
+
+def test_autodelist_classify_sales_batches_queries_in_constant_count(monkeypatch, migrated_engine):
+    """autodelist_for_sales._classify_sales runs O(1) SQL queries for 5 vs 25 paid sales."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+
+    from anteroom.models.conversation import Conversation
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services import listing_persistence, mac_workspace, user_settings
+
+    monkeypatch.setattr(user_settings, "autodelist_enabled", lambda: True)
+    monkeypatch.setattr(user_settings, "auto_adjust_quantity_enabled", lambda: False)
+    monkeypatch.setattr(mac_workspace, "account_shown", lambda: False)
+
+    Session = sessionmaker(bind=migrated_engine)
+
+    def count_queries(n: int) -> tuple[int, dict[str, str]]:
+        sale_ids: list[str] = []
+        with Session() as db:
+            for i in range(n):
+                conv = Conversation(title=f"Item {n}-{i}", status="listed")
+                db.add(conv)
+                db.flush()
+                rev_id = listing_persistence.save_revision(
+                    db, conv.id, {"title": f"Item {n}-{i}", "quantity": 3}, "user", commit=False
+                ).id
+                MarketplaceListingRepo(db).save(
+                    conv.id, "ebay",
+                    {"state": "published", "listing_id": f"ebay-{n}-{i}",
+                     "listing_url": f"https://www.ebay.com/itm/ebay-{n}-{i}", "revision_id": rev_id},
+                )
+                sale = MarketplaceSale(
+                    marketplace="ebay", listing_id=f"ebay-{n}-{i}", order_id=f"ord-{n}-{i}", line_id=f"line-{n}-{i}",
+                    quantity=1, order_status="paid", conversation_id=conv.id,
+                )
+                db.add(sale)
+                db.flush()
+                sale_ids.append(sale.id)
+            db.commit()
+
+        queries: list[str] = []
+
+        def record(*args):
+            queries.append(args[2])
+
+        event.listen(migrated_engine, "before_cursor_execute", record)
+        try:
+            notes = asyncio.run(accounts.autodelist_for_sales(sale_ids, session_factory=Session))
+        finally:
+            event.remove(migrated_engine, "before_cursor_execute", record)
+        return len(queries), notes
+
+    q5, notes5 = count_queries(5)
+    q25, notes25 = count_queries(25)
+    assert len(notes5) == 5 and len(notes25) == 25
+    assert q25 == q5, f"expected O(1) SQL queries (5 sales={q5}, 25 sales={q25})"
+
+
+def test_autodelist_classify_sales_preserves_duplicates_none_listing_id_and_skips_ineligible(
+    monkeypatch, migrated_engine
+):
+    """Batching stocks_after_sales preserves duplicate-key row handling, listing_id=None, and ineligible skips."""
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy.orm import sessionmaker
+
+    from anteroom.models.conversation import Conversation, utcnow
+    from anteroom.models.marketplace_sale import MarketplaceSale
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services import (
+        listing_persistence,
+        mac_workspace,
+        sale_delist_followup,
+        sale_inventory,
+        sale_quantity_sync,
+        user_settings,
+    )
+
+    Session = sessionmaker(bind=migrated_engine)
+
+    with Session() as db:
+        # 1) Remaining stock with two paid sale rows sharing the exact same (conv_id, marketplace, listing_id) key.
+        conv_rem = Conversation(title="Multi Remaining", status="listed")
+        # 2) Sold-out item with two paid sale rows sharing the exact same key.
+        conv_sold = Conversation(title="Single Sold Out", status="listed")
+        # 3) Unknown stock with two paid sale rows sharing the exact same key.
+        conv_unk = Conversation(title="Multi Unknown", status="listed")
+        # 4) Paid sale with listing_id=None (single-unit -> sold_out).
+        conv_none_lid = Conversation(title="No Listing ID", status="listed")
+        # 5) Cancelled and refunded sales (must never be passed to stocks_after_sales).
+        conv_skip = Conversation(title="Cancelled Or Refunded", status="listed")
+        db.add_all([conv_rem, conv_sold, conv_unk, conv_none_lid, conv_skip])
+        db.flush()
+
+        rev_rem = listing_persistence.save_revision(db, conv_rem.id, {"title": "Multi Remaining", "quantity": 5}, "user", commit=False).id
+        rev_sold = listing_persistence.save_revision(db, conv_sold.id, {"title": "Single Sold Out", "quantity": 1}, "user", commit=False).id
+        rev_unk = listing_persistence.save_revision(db, conv_unk.id, {"title": "Multi Unknown", "quantity": 4}, "user", commit=False).id
+        listing_persistence.save_revision(db, conv_none_lid.id, {"title": "No Listing ID", "quantity": 1}, "user", commit=False)
+        listing_persistence.save_revision(db, conv_skip.id, {"title": "Cancelled Or Refunded", "quantity": 1}, "user", commit=False)
+
+        future_check = (utcnow() + timedelta(minutes=5)).isoformat()
+        MarketplaceListingRepo(db).save(
+            conv_rem.id, "ebay",
+            {"state": "published", "listing_id": "rem-1", "listing_url": "https://www.ebay.com/itm/rem-1",
+             "revision_id": rev_rem,
+             "inventory_observation": {"listing_id": "rem-1", "state": "active", "quantity": 2, "checked_at": future_check}},
+        )
+        MarketplaceListingRepo(db).save(
+            conv_sold.id, "ebay",
+            {"state": "published", "listing_id": "sold-1", "listing_url": "https://www.ebay.com/itm/sold-1", "revision_id": rev_sold},
+        )
+        MarketplaceListingRepo(db).save(
+            conv_unk.id, "ebay",
+            {"state": "published", "listing_id": "unk-1", "listing_url": "https://www.ebay.com/itm/unk-1", "revision_id": rev_unk},
+        )
+
+        s_rem_1 = MarketplaceSale(marketplace="ebay", listing_id="rem-1", order_id="or1", line_id="lr1", quantity=1, order_status="paid", conversation_id=conv_rem.id)
+        s_rem_2 = MarketplaceSale(marketplace="ebay", listing_id="rem-1", order_id="or2", line_id="lr2", quantity=1, order_status="partially_refunded", conversation_id=conv_rem.id)
+        s_sold_1 = MarketplaceSale(marketplace="ebay", listing_id="sold-1", order_id="os1", line_id="ls1", quantity=1, order_status="paid", conversation_id=conv_sold.id)
+        s_sold_2 = MarketplaceSale(marketplace="ebay", listing_id="sold-1", order_id="os2", line_id="ls2", quantity=1, order_status="paid", conversation_id=conv_sold.id)
+        s_unk_1 = MarketplaceSale(marketplace="ebay", listing_id="unk-1", order_id="ou1", line_id="lu1", quantity=1, order_status="paid", conversation_id=conv_unk.id)
+        s_unk_2 = MarketplaceSale(marketplace="ebay", listing_id="unk-1", order_id="ou2", line_id="lu2", quantity=1, order_status="paid", conversation_id=conv_unk.id)
+        s_none_lid = MarketplaceSale(marketplace="poshmark", listing_id=None, order_id="on1", line_id="ln1", quantity=1, order_status="paid", conversation_id=conv_none_lid.id)
+        s_cancelled = MarketplaceSale(marketplace="ebay", listing_id="skip-1", order_id="oc1", line_id="lc1", quantity=1, order_status="cancelled", conversation_id=conv_skip.id)
+        s_refunded = MarketplaceSale(marketplace="ebay", listing_id="skip-2", order_id="orf1", line_id="lrf1", quantity=1, order_status="refunded", conversation_id=conv_skip.id)
+        s_unlinked = MarketplaceSale(marketplace="ebay", listing_id="unlinked-1", order_id="ox1", line_id="lx1", quantity=1, order_status="paid", conversation_id=None)
+
+        all_sales = [s_rem_1, s_rem_2, s_sold_1, s_sold_2, s_unk_1, s_unk_2, s_none_lid, s_cancelled, s_refunded, s_unlinked]
+        db.add_all(all_sales)
+        db.commit()
+        sale_ids = [s.id for s in all_sales]
+        rem_ids = [s_rem_1.id, s_rem_2.id]
+        sold_ids = [s_sold_1.id, s_sold_2.id]
+        unk_ids = [s_unk_1.id, s_unk_2.id]
+        none_lid_id = s_none_lid.id
+        cancelled_id, refunded_id, unlinked_id = s_cancelled.id, s_refunded.id, s_unlinked.id
+        conv_rem_id, conv_sold_id, conv_unk_id, conv_none_lid_id, conv_skip_id = (
+            conv_rem.id, conv_sold.id, conv_unk.id, conv_none_lid.id, conv_skip.id,
+        )
+
+    observed_calls: list[list[tuple[str, str, str | None]]] = []
+    real_stocks_after_sales = sale_inventory.stocks_after_sales
+
+    def spy_stocks_after_sales(db_arg, keys):
+        key_list = list(keys)
+        observed_calls.append(key_list)
+        return real_stocks_after_sales(db_arg, key_list)
+
+    adjust_calls: list[tuple[str, int]] = []
+
+    async def fake_adjust(sale_id: str, remaining: int, *, session_factory=None):
+        adjust_calls.append((sale_id, remaining))
+        return {"note": f"adjusted:{sale_id}:{remaining}"}
+
+    pin_calls: list[tuple[str, list[str]]] = []
+
+    def fake_pin(db_arg, conv_id: str, group_sale_ids: list[str]):
+        pin_calls.append((conv_id, list(group_sale_ids)))
+        return {}, {}
+
+    monkeypatch.setattr(user_settings, "autodelist_enabled", lambda: True)
+    monkeypatch.setattr(user_settings, "auto_adjust_quantity_enabled", lambda: True)
+    monkeypatch.setattr(mac_workspace, "account_shown", lambda: False)
+    monkeypatch.setattr(sale_inventory, "stocks_after_sales", spy_stocks_after_sales)
+    monkeypatch.setattr(sale_quantity_sync, "adjust_quantities_for_sale", AsyncMock(side_effect=fake_adjust))
+    monkeypatch.setattr(sale_delist_followup, "pin_first_delist", fake_pin)
+
+    notes = asyncio.run(accounts.autodelist_for_sales(sale_ids, session_factory=Session))
+
+    # Exactly one batched stocks_after_sales call with strictly pre-filtered keys.
+    assert len(observed_calls) == 1
+    passed_keys = observed_calls[0]
+    assert all(conv_id is not None for conv_id, _m, _l in passed_keys)
+    assert all(conv_id != conv_skip_id for conv_id, _m, _l in passed_keys)
+    assert (conv_none_lid_id, "poshmark", None) in passed_keys
+    assert set(passed_keys) == {
+        (conv_rem_id, "ebay", "rem-1"),
+        (conv_sold_id, "ebay", "sold-1"),
+        (conv_unk_id, "ebay", "unk-1"),
+        (conv_none_lid_id, "poshmark", None),
+    }
+
+    # Duplicate remaining-stock rows both run adjust_quantities_for_sale and get notes.
+    assert sorted(adjust_calls) == sorted([(rem_ids[0], 2), (rem_ids[1], 2)])
+    assert notes[rem_ids[0]] == f"adjusted:{rem_ids[0]}:2"
+    assert notes[rem_ids[1]] == f"adjusted:{rem_ids[1]}:2"
+
+    # Duplicate sold-out rows stay grouped under conv_sold_id; listing_id=None sold-out row is also grouped.
+    assert len(pin_calls) == 2
+    assert {(cid, tuple(sorted(ids))) for cid, ids in pin_calls} == {
+        (conv_sold_id, tuple(sorted(sold_ids))),
+        (conv_none_lid_id, (none_lid_id,)),
+    }
+    assert notes[sold_ids[0]] == "It isn't listed anywhere else."
+    assert notes[sold_ids[1]] == "It isn't listed anywhere else."
+    assert notes[none_lid_id] == "It isn't listed anywhere else."
+
+    # Duplicate unknown-stock rows both receive the review note.
+    for uid in unk_ids:
+        assert "Stock remains or could not be verified" in notes[uid]
+
+    # Cancelled, refunded, and unlinked sales receive their expected notes.
+    assert "cancelled, refunded" in notes[cancelled_id]
+    assert "cancelled, refunded" in notes[refunded_id]
+    assert "doesn't have this listing" in notes[unlinked_id]
