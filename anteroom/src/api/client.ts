@@ -7,6 +7,7 @@ import type { AttentionItem, AttentionPreferencesInput, AttentionPreferencesResu
 import type { SellerEmailPreferences, SellerEmailPreview, SellerEmailPreviewInput, SellerEmailSettings, SellerEmailTestResult } from "./contract.gen";
 import type { SellerPushDeviceInput, SellerPushDeviceResult, SellerPushPreferences, SellerPushSettings, SellerPushTestResult } from "./contract.gen";
 import { ApiRequestError, currentHostedSession, retryAfterMs, studioFetch, studioUpload, hasHostedApiSession } from "./transport";
+import { fetchCatalogCategories, fetchCatalogDropdownOptions } from "./catalogCache";
 import { trackPhotoUpload } from "../photoUploads";
 import type { ListingTemplate, TemplateSource, TemplateSave, TemplateDraft, TemplateApply, TemplateReview, TemplateApproval } from "./listingTemplates";
 import type { CopyPreview, CopyListingRequest, BatchCopyPreviewRow } from "./listingCopy";
@@ -668,15 +669,11 @@ export const api = {
   catalog: {
     choiceList: (name: string, version: string, options?: ReadOptions) =>
       fetchChoiceList(name, version, options),
-    dropdownOptions: () =>
-      request<{ forms: Record<string, Record<string, string[]>> }>("/catalog/dropdown-options"),
+    dropdownOptions: () => fetchCatalogDropdownOptions(),
     searchCategories: (q: string, marketplace: string) =>
       request<{ results: { kind: string; marketplace: string; id: string; path: string; label: string }[] }>(
         `/catalog/search?${new URLSearchParams({ q, marketplace, kind: "category", top_k: "50" })}`),
-    categories: (marketplace: string) =>
-      request<{ coverage: string; complete: boolean; nodes: {
-        id?: string; parent_id?: string; path: string; label: string; is_leaf?: boolean; has_children?: boolean;
-      }[] }>(`/catalog/categories?marketplace=${seg(marketplace)}`),
+    categories: (marketplace: string) => fetchCatalogCategories(marketplace),
   },
   chromeImport: {
     importCandidates: (marketplace: ChromeImportMarketplace, cursor: string | null) =>

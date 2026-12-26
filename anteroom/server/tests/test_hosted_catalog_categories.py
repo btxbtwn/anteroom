@@ -237,3 +237,90 @@ def test_seed_restore_cannot_reuse_mismatched_cached_nodes(cloud, signing_keys, 
     assert restored.status_code == 200
     assert restored.headers['etag'] != first.headers['etag']
     assert 'Seed B' not in {node['label'] for node in restored.json()['nodes']}
+
+
+def test_dropdown_options_cached_with_etag_304_and_invalidated_on_depop_reimport(
+    cloud, signing_keys, tmp_path, monkeypatch,  # noqa: F811
+):
+    from sqlalchemy import event
+
+    client, engine = cloud
+    alice = headers(signing_keys)
+    monkeypatch.setenv('ANTEROOM_TEST_MIGRATION_URL', engine.url.render_as_string(hide_password=False))
+    seed_path = seed(tmp_path)
+    assert category_trees_cli.main(['import', '--database-url-env', 'ANTEROOM_TEST_MIGRATION_URL', '--seed', str(seed_path)]) == 0
+
+    node_queries: list[str] = []
+
+    def count_node_queries(_conn, _cursor, statement, *_args):
+        if 'category_tree_nodes' in statement.lower():
+            node_queries.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', count_node_queries)
+    try:
+        first = client.get('/api/catalog/dropdown-options', headers=alice)
+        assert first.status_code == 200, first.text
+        etag = first.headers.get('etag')
+        assert etag
+        assert first.headers.get('cache-control') == 'private, no-cache'
+        assert 'coats' in first.json()['forms']['depop']['productType']
+        assert len(node_queries) == 1
+
+        second = client.get('/api/catalog/dropdown-options', headers=alice)
+        assert second.status_code == 200
+        assert second.json() == first.json()
+        assert second.headers.get('etag') == etag
+        assert len(node_queries) == 1  # served from cache without scanning category_tree_nodes
+
+        not_modified = client.get(
+            '/api/catalog/dropdown-options',
+            headers={**alice, 'If-None-Match': etag},
+        )
+        assert not_modified.status_code == 304
+        assert not_modified.content == b''
+        assert not_modified.headers.get('etag') == etag
+        assert not_modified.headers.get('cache-control') == 'private, no-cache'
+        assert len(node_queries) == 1
+
+        # An identical re-import keeps the cached ETag and avoids re-scanning nodes.
+        assert category_trees_cli.main(['import', '--database-url-env', 'ANTEROOM_TEST_MIGRATION_URL', '--seed', str(seed_path)]) == 0
+        unchanged = client.get(
+            '/api/catalog/dropdown-options',
+            headers={**alice, 'If-None-Match': etag},
+        )
+        assert unchanged.status_code == 304
+        assert len(node_queries) == 1
+
+        # Importing a new Depop leaf invalidates the cached dropdown options immediately.
+        updated = json.loads(seed_path.read_text())
+        updated['category_tree_nodes'].append({
+            'marketplace': 'depop',
+            'category_id': 'womenswear_cardigans',
+            'parent_id': 'depop-root',
+            'path': 'Womenswear > Cardigans',
+            'label': 'Cardigans',
+            'is_leaf': True,
+            'has_children': False,
+        })
+        seed_path2 = tmp_path / 'seed2.json'
+        seed_path2.write_text(json.dumps(updated))
+        assert category_trees_cli.main(['import', '--database-url-env', 'ANTEROOM_TEST_MIGRATION_URL', '--seed', str(seed_path2)]) == 0
+
+        refreshed = client.get(
+            '/api/catalog/dropdown-options',
+            headers={**alice, 'If-None-Match': etag},
+        )
+        assert refreshed.status_code == 200
+        new_etag = refreshed.headers.get('etag')
+        assert new_etag and new_etag != etag
+        assert 'cardigans' in refreshed.json()['forms']['depop']['productType']
+        assert len(node_queries) == 2
+
+        revalidated = client.get(
+            '/api/catalog/dropdown-options',
+            headers={**alice, 'If-None-Match': new_etag},
+        )
+        assert revalidated.status_code == 304
+        assert len(node_queries) == 2
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_node_queries)
