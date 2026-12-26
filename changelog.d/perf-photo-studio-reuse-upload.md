@@ -1,0 +1,1 @@
+- Sped up AI Studio photo saves and reduced storage usage by reusing the saved studio image directly instead of re-downloading, re-encoding, and uploading a duplicate copy.

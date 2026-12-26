@@ -48,10 +48,9 @@ def _photo_keys(db, identity) -> set[str]:
 
     keys = set()
     for photo in db.scalars(select(Photo).where(Photo.conversation_id == identity)):
-        for key in (photo.stored_filename, photo.source_filename, studio_key(photo.edits)):
-            if key:
-                check_key(key, db.user_id, identity)
-                keys.add(key)
+        for key in dict.fromkeys(k for k in (photo.stored_filename, photo.source_filename, studio_key(photo.edits)) if k):
+            check_key(key, db.user_id, identity)
+            keys.add(key)
     return keys
 
 

@@ -155,7 +155,7 @@ def delete_photo_files(photo) -> None:
 
     from anteroom.services.photo_edits import studio_key
 
-    names = [name for name in (photo.stored_filename, photo.source_filename, studio_key(photo.edits)) if name]
+    names = list(dict.fromkeys(name for name in (photo.stored_filename, photo.source_filename, studio_key(photo.edits)) if name))
     for name in names:
         photo_store().delete(name)
         delete_thumbnails(name)

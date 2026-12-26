@@ -13,6 +13,7 @@ that fails is reported by itself and the others still save.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from io import BytesIO
@@ -83,8 +84,10 @@ def _read_photo(
         db.rollback()
 
 
-def _store_result(key: str, mime_type: str, result: bytes, options: StudioOptions) -> None:
-    """Save Photoroom's answer in the photo's own format."""
+def _store_result(key: str, mime_type: str, result: bytes, options: StudioOptions) -> tuple[dict, bytes]:
+    """Save Photoroom's answer in the photo's own format and return ``(meta, bytes)``."""
+    from anteroom.services.service_context import current
+
     with Image.open(BytesIO(result)) as answer:
         answer.load()
         img = answer.convert("RGBA")
@@ -97,14 +100,29 @@ def _store_result(key: str, mime_type: str, result: bytes, options: StudioOption
         out: Image.Image = flat
     else:
         out = img
+    save_options: dict[str, Any] = {}
+    if fmt == "JPEG":
+        save_options["quality"] = 90 if current() is not None else 92
+    elif fmt == "WEBP":
+        save_options["quality"] = 92
     buffer = BytesIO()
-    out.save(buffer, fmt, **({"quality": 95} if fmt in ("JPEG", "WEBP") else {}))
-    photo_store().put(key, buffer.getvalue())
+    out.save(buffer, fmt, **save_options)
+    contents = buffer.getvalue()
+    photo_store().put(key, contents)
+    meta = {
+        "stored_filename": key,
+        "size_bytes": len(contents),
+        "checksum": hashlib.sha256(contents).hexdigest(),
+        "width": out.width,
+        "height": out.height,
+    }
+    return meta, contents
 
 
 def _save(
     db, conv_id: str, photo_id: str, served: str, key: str, options: StudioOptions,
     reviewed_version: str | None, scheduled_confirmed_at: str | None,
+    precomputed: tuple[dict, bytes] | None = None,
 ) -> Photo:
     """Make ``key`` the photo's AI Studio base, if the photo is still the one sent.
 
@@ -115,6 +133,7 @@ def _save(
         ConversationRepo(db), conv_id, photo_id, lambda _current: PhotoEdits(studio=studio), expected_stored=served,
         validate_save=(lambda: _require_reviewed_draft(db, conv_id, scheduled_confirmed_at, lock=True))
         if reviewed_version is not None else None,
+        precomputed_studio=precomputed,
     )
 
 
@@ -145,8 +164,10 @@ async def _one(
 
     async def persist() -> Photo:
         try:
-            await asyncio.to_thread(_store_result, key, mime_type, result, options)
-            return await run_db(_save, conv_id, photo_id, served, key, options, reviewed_version, scheduled_confirmed_at)
+            precomputed = await asyncio.to_thread(_store_result, key, mime_type, result, options)
+            return await run_db(
+                _save, conv_id, photo_id, served, key, options, reviewed_version, scheduled_confirmed_at, precomputed
+            )
         except Exception:
             # A refresh or acknowledgement can fail after commit. Read through
             # a fresh session; if ownership is unknown, keep the object.

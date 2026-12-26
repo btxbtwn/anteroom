@@ -54,6 +54,7 @@ class _PhotoLockEntry:
 # photos or holding a Postgres transaction open across Storage/Pillow I/O.
 _photo_locks_guard = threading.Lock()
 _photo_locks: dict[tuple[str, str, str], _PhotoLockEntry] = {}
+_last_write_bytes = threading.local()
 
 
 @contextmanager
@@ -600,6 +601,7 @@ def write_edit(source_filename: str, mime_type: str, edits: PhotoEdits) -> dict:
     except Exception:
         cleanup_uploaded(stored_name)
         raise
+    _last_write_bytes.value = (stored_name, contents)
     return {
         "stored_filename": stored_name,
         "size_bytes": len(contents),
@@ -607,6 +609,29 @@ def write_edit(source_filename: str, mime_type: str, edits: PhotoEdits) -> dict:
         "width": img.width,
         "height": img.height,
     }
+
+
+def _studio_file_meta(key: str) -> tuple[dict, bytes]:
+    """Metadata and bytes for an already-stored AI Studio result reused directly."""
+    from fastapi import HTTPException
+
+    try:
+        contents = photo_store().read(key)
+    except (FileNotFoundError, ValueError):
+        raise ValueError(STUDIO_MISSING) from None
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise ValueError(STUDIO_MISSING) from None
+        raise
+    with Image.open(BytesIO(contents)) as img:
+        width, height = img.size
+    return {
+        "stored_filename": key,
+        "size_bytes": len(contents),
+        "checksum": hashlib.sha256(contents).hexdigest(),
+        "width": width,
+        "height": height,
+    }, contents
 
 
 def source_meta(source_filename: str) -> dict:
@@ -690,6 +715,7 @@ def apply_photo_edit(
     expected_stored: str | None = None,
     validate_save: Callable[[], None] | None = None,
     defer_task: Callable[..., None] | None = None,
+    precomputed_studio: tuple[dict, bytes] | None = None,
 ):
     """Apply or reset photo edits with per-photo locking and no DB transaction open during Storage/Pillow I/O.
 
@@ -727,17 +753,43 @@ def apply_photo_edit(
             return noop_snapshot
 
         # Phase 2: Storage download + Pillow render + Storage upload outside any DB transaction.
+        rendered_contents: bytes | None = None
         if target is None:
             assert current_source is not None
             meta = source_meta(current_source)
             uploaded_key: str | None = None
+            warm_key: str | None = None
             new_source: str | None = None
             new_edits: dict | None = None
             previous: str | None = current_stored
+        elif target.studio is not None and target == PhotoEdits(studio=target.studio):
+            # Reuse the stored AI Studio result directly — no source re-download, re-encode, or duplicate upload.
+            if mime_type not in SAVE_FORMATS:
+                raise ValueError("This photo format cannot be edited")
+            source = current_source or current_stored
+            if precomputed_studio is not None and precomputed_studio[0]["stored_filename"] == target.studio.key:
+                meta, rendered_contents = precomputed_studio
+            else:
+                meta, rendered_contents = _studio_file_meta(target.studio.key)
+            # Do not set uploaded_key: Phase 3 rollback must not delete an existing studio base
+            # or double-delete a fresh upload whose cleanup belongs to photo_studio._one.
+            uploaded_key = None
+            warm_key = meta["stored_filename"]
+            new_source = source
+            new_edits = target.model_dump()
+            previous = current_stored if current_source else None
         else:
             source = current_source or current_stored
-            meta = write_edit(source, mime_type, target)
+            _last_write_bytes.value = None
+            try:
+                meta = write_edit(source, mime_type, target)
+            finally:
+                cached_write = getattr(_last_write_bytes, "value", None)
+                _last_write_bytes.value = None
             uploaded_key = meta["stored_filename"]
+            warm_key = uploaded_key
+            if cached_write is not None and cached_write[0] == uploaded_key:
+                rendered_contents = cached_write[1]
             new_source = source
             new_edits = target.model_dump()
             previous = current_stored if current_source else None
@@ -783,36 +835,38 @@ def apply_photo_edit(
         # Phase 4: pre-warm hosted thumbnails and run best-effort cleanup outside any DB transaction.
         store = photo_store()
         context = current()
-        if context is not None and uploaded_key and defer_task is not None:
+        if context is not None and warm_key and defer_task is not None:
             token = getattr(store, "storage_token", lambda: None)()
             if token:
                 try:
                     from anteroom.services import hosted_photos
 
+                    warm_bytes = rendered_contents if rendered_contents is not None else store.read(warm_key)
                     made = hosted_photos.warm_memory_thumbnails(
-                        uploaded_key,
+                        warm_key,
                         meta["checksum"],
-                        store.read(uploaded_key),
+                        warm_bytes,
                         mark_pending=True,
                     )
                     if made:
                         seller_id = context.seller_id
                         defer_task(
                             hosted_photos.upload_warmed_thumbnails,
-                            uploaded_key,
+                            warm_key,
                             made,
                             token,
-                            still_live=lambda: hosted_photos.photo_key_is_live(seller_id, conv_id, photo_id, uploaded_key),
+                            still_live=lambda: hosted_photos.photo_key_is_live(seller_id, conv_id, photo_id, warm_key),
                         )
                 except Exception:
-                    log.warning("Failed to pre-warm thumbnails for edited photo %s", uploaded_key, exc_info=True)
+                    log.warning("Failed to pre-warm thumbnails for edited photo %s", warm_key, exc_info=True)
 
+        kept_studio = target.studio.key if target and target.studio else None
         superseded: list[str] = []
-        if previous:
+        if previous and previous != kept_studio:
             superseded.append(previous)
-        if previous_studio and previous_studio != (target.studio.key if target and target.studio else None):
+        if previous_studio and previous_studio != kept_studio:
             superseded.append(previous_studio)
-        for old_key in superseded:
+        for old_key in list(dict.fromkeys(superseded)):
             if defer_task is not None:
                 defer_task(_cleanup_previous, old_key, store=store)
             else:

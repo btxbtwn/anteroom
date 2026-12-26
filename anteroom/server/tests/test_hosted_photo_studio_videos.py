@@ -68,8 +68,8 @@ def test_hosted_ai_studio_keeps_the_private_original_and_resets(cloud, signing_k
     studio_key = saved['edits']['studio']['key']
     assert studio_key.startswith(f'{USER_ID}/{identity}/')
     assert saved['edits']['studio']['options']['remove_background'] is True
-    # The upload, the AI result and the photo rendered from it.
-    assert len(stored) == 3 and original_key in stored and studio_key in stored
+    # The upload and the AI Studio result (reused directly without a duplicate rendered copy).
+    assert len(stored) == 2 and original_key in stored and studio_key in stored
 
     reset = client.delete(f'/api/conversations/{identity}/photos/{photo_id}/edits', headers=alice)
     assert reset.status_code == 200, reset.text
@@ -97,9 +97,102 @@ def test_hosted_ai_studio_result_is_deleted_with_its_photo(cloud, signing_keys, 
     photo_id = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=_jpeg()).json()['id']
     assert client.post(f'/api/conversations/{identity}/photos/studio', headers=alice,
                        json={'photo_ids': [photo_id], 'options': {'remove_background': True}}).status_code == 200
-    assert len(stored) == 3
+    assert len(stored) == 2
     assert client.delete(f'/api/conversations/{identity}/photos/{photo_id}', headers=alice).status_code == 200
     assert stored == {}
+
+
+def test_hosted_ai_studio_reuses_upload_and_preserves_studio_across_manual_edits(cloud, signing_keys, monkeypatch):  # noqa: F811
+    """AI Studio reuses its uploaded result directly, keeps studio_key alive across manual edits, and resets cleanly."""
+    client, engine = cloud
+    monkeypatch.setenv('ANTEROOM_SANDBOX', '1')
+    alice = headers(signing_keys)
+    identity = client.post('/api/conversations', headers=alice, json={'title': 'Studio lifecycle'}).json()['id']
+    stored: dict[str, bytes] = {}
+    calls: list[tuple[str, str]] = []
+
+    def storage(method, key, token, data=None, **_kw):
+        is_thumb = '.t' in key.rsplit('/', 1)[-1]
+        if not is_thumb:
+            calls.append((method, key))
+        if method == 'POST' and not is_thumb:
+            stored[key] = data
+        elif method == 'DELETE' and not is_thumb:
+            stored.pop(key, None)
+        return stored.get(key, b'')
+
+    monkeypatch.setattr(hosted_photos, 'storage_call', storage)
+    photo_id = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=_jpeg()).json()['id']
+    original_key = next(iter(stored))
+
+    # 1. AI Studio save: 1 GET (to send to Photoroom), 1 PUT (studio result), 0 re-reads of original_key, 2 objects total.
+    calls.clear()
+    studio_resp = client.post(
+        f'/api/conversations/{identity}/photos/studio',
+        headers=alice,
+        json={'photo_ids': [photo_id], 'options': {'remove_background': True, 'background': '#FFFFFF'}},
+    )
+    assert studio_resp.status_code == 200, studio_resp.text
+    saved = studio_resp.json()['photos'][0]
+    studio_key = saved['edits']['studio']['key']
+    assert len(stored) == 2 and original_key in stored and studio_key in stored
+    assert [m for m, _k in calls if m == 'POST'] == ['POST']
+    assert [k for m, k in calls if m == 'GET'] == [original_key]
+    with Session(engine) as db:
+        row = db.get(Photo, photo_id)
+        assert row is not None and row.stored_filename == studio_key and row.source_filename == original_key
+
+    # 2. Manual edit #1 on top (rotate): studio_key MUST remain in Storage (not deleted as superseded).
+    calls.clear()
+    rot_resp = client.put(
+        f'/api/conversations/{identity}/photos/{photo_id}/edits',
+        headers=alice,
+        json={**saved['edits'], 'rotate': 90},
+    )
+    assert rot_resp.status_code == 200, rot_resp.text
+    assert studio_key in stored
+    assert len(stored) == 3
+    assert [k for m, k in calls if m == 'DELETE'] == []
+    with Session(engine) as db:
+        first_manual_key = db.get(Photo, photo_id).stored_filename
+        assert first_manual_key != studio_key
+
+    # 3. Manual edit #2 on top (crop + rotate): succeeds using studio_key and deletes only first_manual_key.
+    calls.clear()
+    crop_resp = client.put(
+        f'/api/conversations/{identity}/photos/{photo_id}/edits',
+        headers=alice,
+        json={**rot_resp.json()['edits'], 'crop': {'x': 0.1, 'y': 0.1, 'width': 0.8, 'height': 0.8}},
+    )
+    assert crop_resp.status_code == 200, crop_resp.text
+    assert studio_key in stored
+    assert first_manual_key not in stored
+    assert len(stored) == 3
+    assert [k for m, k in calls if m == 'DELETE'] == [first_manual_key]
+
+    # 4. Clear manual edits back to studio-only: reuses studio_key with 0 duplicate PUTs, deletes manual edit #2.
+    with Session(engine) as db:
+        second_manual_key = db.get(Photo, photo_id).stored_filename
+    calls.clear()
+    studio_only_resp = client.put(
+        f'/api/conversations/{identity}/photos/{photo_id}/edits',
+        headers=alice,
+        json={'studio': saved['edits']['studio']},
+    )
+    assert studio_only_resp.status_code == 200, studio_only_resp.text
+    assert len(stored) == 2 and studio_key in stored and original_key in stored
+    assert [m for m, _k in calls if m == 'POST'] == []
+    assert [k for m, k in calls if m == 'DELETE'] == [second_manual_key]
+
+    # 5. Reset: deletes studio_key cleanly ONCE and restores original_key.
+    calls.clear()
+    reset_resp = client.delete(f'/api/conversations/{identity}/photos/{photo_id}/edits', headers=alice)
+    assert reset_resp.status_code == 200, reset_resp.text
+    assert list(stored) == [original_key]
+    assert [k for m, k in calls if m == 'DELETE'] == [studio_key]
+    with Session(engine) as db:
+        row = db.get(Photo, photo_id)
+        assert row is not None and row.stored_filename == original_key and row.source_filename is None
 
 
 class FakeStorage:
