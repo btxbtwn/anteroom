@@ -1,1 +1,0 @@
-- Improved test reliability and developer diagnostics by enforcing deterministic, fast test patterns in CI and local checks.

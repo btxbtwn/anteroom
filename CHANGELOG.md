@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1701 — 2026-12-26
+
+- Renaming or deleting an inventory label across many items now saves updates in batches instead of one database write per item.
+
+## 0.1.1700 — 2026-12-26
+
+- Improved test reliability and developer diagnostics by enforcing deterministic, fast test patterns in CI and local checks.
+
 ## 0.1.1699 — 2026-12-26
 
 - Sped up macOS release builds by packaging the standalone Connector in parallel with the desktop app and caching Python dependencies.

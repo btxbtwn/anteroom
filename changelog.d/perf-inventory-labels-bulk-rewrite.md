@@ -1,1 +1,0 @@
-- Renaming or deleting an inventory label across many items now saves updates in batches instead of one database write per item.
