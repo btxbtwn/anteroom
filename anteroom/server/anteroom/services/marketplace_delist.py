@@ -89,7 +89,9 @@ def _current_sales(conv_id: str, rows, notes: dict, native: dict) -> list[tuple[
     """Paid sale lines of the listing each marketplace has now, with their stock keys; a replaced listing's sales are left out."""
     current = []
     for row in rows:
-        mark = _notes_dict(notes, "marketplaceMarks").get(row.marketplace) or {}
+        mark = _notes_dict(notes, "marketplaceMarks").get(row.marketplace)
+        if not isinstance(mark, dict):
+            mark = {}
         deleted = _notes_dict(notes, "marketplaceDelists").get(row.marketplace)
         url, _source = current_listing(row.marketplace, (native.get(row.marketplace) or {}).get("listing_url"),
                                        _notes_dict(notes, "vendooListingUrls").get(row.marketplace), mark,

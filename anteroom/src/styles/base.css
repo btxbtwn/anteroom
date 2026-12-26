@@ -29,23 +29,9 @@
   --color-cobalt-tint: color-mix(in srgb, var(--primary) 14%, var(--background));
   --color-accent-ink: var(--primary-foreground);
 
-  --color-tomato: var(--destructive);
-  --color-tomato-hover: color-mix(in srgb, var(--destructive) 88%, var(--contrast-foreground));
-  --color-tomato-tint: color-mix(in srgb, var(--destructive) 14%, var(--background));
   --color-error: var(--error);
 
   --color-success: var(--success);
-  --color-success-tint: color-mix(in srgb, var(--success) 14%, var(--background));
-  --color-draft: var(--warning);
-  --color-draft-tint: color-mix(in srgb, var(--warning) 14%, var(--background));
-
-  --color-vendoo: #45AD7B;
-  --color-ebay: #B073E8;
-  --color-poshmark: #E07887;
-  --color-mercari: #8290FF;
-  --color-depop: #FF6B6B;
-  --color-etsy: #F08A5D;
-
   --color-message-user: var(--message-surface);
   --color-message-user-text: var(--contrast-message-foreground);
   --color-selection-fill: var(--accent);

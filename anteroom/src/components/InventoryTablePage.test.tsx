@@ -8,6 +8,7 @@ import { WorkspaceRuntimeProvider, type WorkspaceRuntime } from "../app/runtime"
 import { InventoryTablePage } from "./InventoryTablePage";
 import { getListingSearch, setListingSearch } from "./sidebar/listingSearch";
 import {
+  flushInventoryTableScroll,
   getInventoryTableScrollTop,
   resetInventoryTableForTest,
   setInventoryTableScrollTop,
@@ -601,8 +602,16 @@ describe("InventoryTablePage", () => {
   });
 
   it("keeps the table scroll in memory even when storage is unavailable", async () => {
-    setInventoryTableScrollTop(120);
-    expect(getInventoryTableScrollTop()).toBe(120);
+    const setItem = vi.fn(() => { throw new Error("Storage blocked"); });
+    vi.stubGlobal("sessionStorage", { setItem });
+    try {
+      setInventoryTableScrollTop(120);
+      flushInventoryTableScroll();
+      expect(setItem).toHaveBeenCalledWith(expect.stringContaining("inventoryTableScroll"), "120");
+      expect(getInventoryTableScrollTop()).toBe(120);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows Create a listing and Import existing listings actions when inventory is empty", async () => {

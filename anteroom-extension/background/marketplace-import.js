@@ -57,10 +57,6 @@ async function importPace(marketplace) {
   importLast[marketplace] = Date.now();
 }
 
-function importError(message, code = 'rejected') {
-  return marketplaceError(message, { code });
-}
-
 // A GET through the shared fetch: timeouts, retries of safe reads, and the
 // sign-in and bot-check errors every marketplace action reports.
 // Depop's API takes the bearer token rather than cookies, as its own site does.
@@ -156,10 +152,10 @@ async function poshmarkImportListing(id, deadline) {
   const { user_id: account } = await poshmarkAccount();
   const body = await importGet('poshmark', `${POSHMARK}/vm-rest/posts/${id}?${poshmarkQuery()}`, deadline);
   const post = body?.data || body;
-  if (String(post?.id ?? '') !== id) throw importError('Poshmark did not return this listing.');
-  if (!importSame(post.creator_id, account)) throw importError('This listing does not belong to the signed-in Poshmark account.');
-  if (post.inventory?.status !== 'available') throw importError('This Poshmark listing is not available for sale.');
-  if (post.price_amount?.currency_code && post.price_amount.currency_code !== 'USD') throw importError('This import supports listings priced in USD.');
+  if (String(post?.id ?? '') !== id) throw marketplaceError('Poshmark did not return this listing.');
+  if (!importSame(post.creator_id, account)) throw marketplaceError('This listing does not belong to the signed-in Poshmark account.');
+  if (post.inventory?.status !== 'available') throw marketplaceError('This Poshmark listing is not available for sale.');
+  if (post.price_amount?.currency_code && post.price_amount.currency_code !== 'USD') throw marketplaceError('This import supports listings priced in USD.');
   const sizes = Array.isArray(post.inventory?.size_quantities) ? post.inventory.size_quantities : [];
   let catalog = null;
   try { catalog = await poshmarkCatalogData(deadline); } catch { /* Names come from the post when the catalog cannot be read. */ }
@@ -294,9 +290,9 @@ async function mercariImportListing(id, deadline) {
   const data = await mercariRequest({ operationName: 'sellFetchItemsDetails', variables: { itemId: id }, query: MERCARI_ITEM_DETAILS_QUERY },
     { deadline, retry: true });
   const item = data?.item;
-  if (String(item?.itemId ?? '') !== id) throw importError('Mercari did not return this listing.');
-  if (!importSame(item.seller?.id, session.user.userId)) throw importError('This listing does not belong to the signed-in Mercari account.');
-  if (item.status !== 'on_sale') throw importError('This Mercari listing is not on sale.');
+  if (String(item?.itemId ?? '') !== id) throw marketplaceError('Mercari did not return this listing.');
+  if (!importSame(item.seller?.id, session.user.userId)) throw marketplaceError('This listing does not belong to the signed-in Mercari account.');
+  if (item.status !== 'on_sale') throw marketplaceError('This Mercari listing is not on sale.');
   let master = null;
   try { master = await mercariCatalogData(deadline); } catch { /* Ids stay without names. */ }
   const name = (rows, value, key = 'name') => importText(rows?.find(row => String(row.id) === String(value))?.[key], 120) || null;
@@ -345,18 +341,12 @@ function depopShopCacheRecordPage(shop, token, products, next) {
   const entry = isFirst
     ? depopShopCacheEntry(shop, now, { reset: true })
     : depopShopCacheEntry(shop, now);
-  if (!isFirst && entry.nextToken !== token) {
-    // Still index any rows we just read so direct slug lookups benefit, without corrupting cursor state.
-    for (const product of products) {
-      const slug = String(product?.slug ?? '');
-      if (slug) entry.rows.set(slug, product);
-    }
-    return entry;
-  }
   for (const product of products) {
     const slug = String(product?.slug ?? '');
     if (slug) entry.rows.set(slug, product);
   }
+  // Index out-of-order pages for slug lookups without advancing the cursor.
+  if (!isFirst && entry.nextToken !== token) return entry;
   entry.pagesRead += 1;
   if (!products.length || !next || next === token) {
     entry.nextToken = '';
@@ -426,9 +416,9 @@ async function depopImportListing(slug, deadline) {
   const account = await depopImportAccount(deadline);
   const product = await importGet('depop', `${DEPOP_WEBAPI}/presentation/api/v1/products/by-slug/${slug}/`, deadline,
     { Authorization: await depopBearer() });
-  if (String(product?.slug ?? '') !== slug) throw importError('Depop did not return this listing.');
-  if (!importSame(product.user_id ?? product.seller?.id ?? product.user?.id, account)) throw importError('This listing does not belong to the signed-in Depop account.');
-  if (product.status !== 'STATUS_ONSALE' || product.sold === true) throw importError('This Depop listing is not on sale.');
+  if (String(product?.slug ?? '') !== slug) throw marketplaceError('Depop did not return this listing.');
+  if (!importSame(product.user_id ?? product.seller?.id ?? product.user?.id, account)) throw marketplaceError('This listing does not belong to the signed-in Depop account.');
+  if (product.status !== 'STATUS_ONSALE' || product.sold === true) throw marketplaceError('This Depop listing is not on sale.');
   let listed = depopProductPrice(product);
   let shopCurrency = null;
   if (listed == null) {
@@ -437,9 +427,9 @@ async function depopImportListing(slug, deadline) {
     shopCurrency = row?.price?.currency_name ?? row?.price_currency ?? null;
   }
   const currency = String(product.price_currency ?? product.pricing?.currency_name ?? product.currency ?? shopCurrency ?? 'USD').toUpperCase();
-  if (currency !== 'USD') throw importError('This import supports listings priced in USD.');
+  if (currency !== 'USD') throw marketplaceError('This import supports listings priced in USD.');
   const variants = depopImportVariants(product);
-  if (variants.length > 1) throw importError('Listings with several sizes are not supported by this import yet.');
+  if (variants.length > 1) throw marketplaceError('Listings with several sizes are not supported by this import yet.');
   let attributes = null;
   try { attributes = await depopAttributes(deadline); } catch { /* Names stay empty when Depop's list cannot be read. */ }
   const brandId = depopProductBrand(product);

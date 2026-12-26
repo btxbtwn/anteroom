@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
+from test_mcp_http import _rpc, _tool_names
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.database import SessionLocal
@@ -24,26 +24,13 @@ from anteroom.services.error_email_delivery import EmailDeliveryError
 from anteroom.version import app_version
 
 
-def _rpc(client: TestClient, method: str, params: dict | None = None, extra_headers: dict | None = None):
-    payload: dict = {"jsonrpc": "2.0", "id": 1, "method": method}
-    if params is not None:
-        payload["params"] = params
-    return client.post("/api/mcp", json=payload, headers=extra_headers or {})
-
-
 def _send(client: TestClient, arguments: dict, extra_headers: dict | None = None) -> tuple[dict, bool]:
-    resp = _rpc(client, "tools/call", {"name": "send_feedback", "arguments": arguments}, extra_headers)
+    resp = _rpc(client, "tools/call", {"name": "send_feedback", "arguments": arguments}, extra_headers=extra_headers)
     assert resp.status_code == 200, resp.text
     result = resp.json()["result"]
     assert len(result["content"]) == 1, result
     text = result["content"][0]["text"]
     return ({"error": text}, True) if result.get("isError") else (json.loads(text), False)
-
-
-def _tool_names(client: TestClient, extra_headers: dict | None = None) -> set[str]:
-    listed = _rpc(client, "tools/list", extra_headers=extra_headers)
-    assert listed.status_code == 200, listed.text
-    return {tool["name"] for tool in listed.json()["result"]["tools"]}
 
 
 @pytest.fixture(autouse=True)
@@ -58,18 +45,19 @@ def _no_real_mail(monkeypatch):
     monkeypatch.delenv("ANTEROOM_SANDBOX", raising=False)
 
 
-@pytest.fixture
-def desktop():
+def _clear_desktop():
     with SessionLocal() as db:
         for model in (McpFeedback, McpAccessToken, McpOAuthConnection):
             db.query(model).delete()
         db.query(Conversation).filter_by(id="coat-1").delete()
         db.commit()
+
+
+@pytest.fixture
+def desktop():
+    _clear_desktop()
     yield TestClient(app)
-    with SessionLocal() as db:
-        db.query(McpFeedback).delete()
-        db.query(Conversation).filter_by(id="coat-1").delete()
-        db.commit()
+    _clear_desktop()
 
 
 def _rows() -> list[McpFeedback]:

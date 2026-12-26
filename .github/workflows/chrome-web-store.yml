@@ -47,19 +47,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif [ "$EVENT_NAME" = "schedule" ]; then
-            if python3 .github/scripts/chrome-web-store.py verify-ci --repo "$GITHUB_REPOSITORY" --sha "$TARGET_SHA"; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run=false" >> "$GITHUB_OUTPUT"
-            fi
-          elif python3 .github/scripts/chrome-web-store.py changed --sha "$TARGET_SHA"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
+          status=0
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            python3 .github/scripts/chrome-web-store.py verify-ci --repo "$GITHUB_REPOSITORY" --sha "$TARGET_SHA" || status=$?
+          elif [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+            python3 .github/scripts/chrome-web-store.py changed --sha "$TARGET_SHA" || status=$?
           fi
+          case "$status" in
+            0) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "run=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
 
   submit:
     name: Package and submit

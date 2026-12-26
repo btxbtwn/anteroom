@@ -54,12 +54,11 @@ export function useListingSearch(): string {
   return useSyncExternalStore(subscribe, getListingSearch, getListingSearch);
 }
 
-onInventoryViewScopeChange(() => {
-  query = loadSearch();
-  listeners.forEach((listener) => listener());
-});
-
-export function reloadListingSearchForTest(): void {
+function reloadListingSearch(): void {
   query = loadSearch();
   listeners.forEach((listener) => listener());
 }
+
+onInventoryViewScopeChange(reloadListingSearch);
+
+export { reloadListingSearch as reloadListingSearchForTest };

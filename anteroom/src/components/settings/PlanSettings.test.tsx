@@ -105,7 +105,46 @@ const ZERO_BREAKDOWN = {
   comps_refund: { count: 0, credits: 0 },
 };
 
-function renderWithSummary(summary: SubscriptionSummary): string {
+function freePlan(): SubscriptionSummary["plan"] {
+  return {
+    id: "free",
+    name: "Free",
+    tagline: "Try Anteroom with real listings and 25 starter credits",
+    monthly_price_cents: 0,
+    annual_price_cents: 0,
+    monthly_credits: 25,
+    credits_one_time: true,
+    monthly_listed_items: 10,
+    features: FREE_FEATURES,
+    billing_interval: "monthly",
+    unlimited: false,
+  };
+}
+
+function listerPlan(interval: "monthly" | "annual" = "monthly"): SubscriptionSummary["plan"] {
+  return {
+    id: "lister",
+    name: "Lister",
+    tagline: "Casual resellers with auto-delist and full native forms",
+    monthly_price_cents: 1499,
+    annual_price_cents: 14990,
+    monthly_credits: 50,
+    credits_one_time: false,
+    monthly_listed_items: null,
+    features: SYNC_FEATURES,
+    billing_interval: interval,
+    unlimited: false,
+  };
+}
+
+function renderWithSummary(values: Omit<SubscriptionSummary, "period" | "resets_at" | "credit_weights" | "plans">): string {
+  const summary: SubscriptionSummary = {
+    period: "2026-11",
+    resets_at: "2026-12-01T00:00:00Z",
+    credit_weights: WEIGHTS,
+    plans: PUBLIC_PLANS,
+    ...values,
+  };
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   client.setQueryData(["subscription-plan", RUNTIME.account?.id], summary);
   try {
@@ -123,21 +162,7 @@ function renderWithSummary(summary: SubscriptionSummary): string {
 
 it("shows one-time starter Smart Credits, Free item cap, credit rates, and available tiers", () => {
   const html = renderWithSummary({
-    plan: {
-      id: "free",
-      name: "Free",
-      tagline: "Try Anteroom with real listings and 25 starter credits",
-      monthly_price_cents: 0,
-      annual_price_cents: 0,
-      monthly_credits: 25,
-      credits_one_time: true,
-      monthly_listed_items: 10,
-      features: FREE_FEATURES,
-      billing_interval: "monthly",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: freePlan(),
     limits_enforced: false,
     credits: {
       used: 18,
@@ -153,8 +178,6 @@ it("shows one-time starter Smart Credits, Free item cap, credit rates, and avail
       },
     },
     listed_items: { used: 3, limit: 10, remaining: 7 },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
   });
 
   expect(html).toContain("Plan &amp; Smart Credits");
@@ -180,21 +203,7 @@ it("shows one-time starter Smart Credits, Free item cap, credit rates, and avail
 
 it.each([false, true])("explains Free thresholds with enforcement set to %s", (limitsEnforced) => {
   const html = renderWithSummary({
-    plan: {
-      id: "free",
-      name: "Free",
-      tagline: "Try Anteroom with real listings and 25 starter credits",
-      monthly_price_cents: 0,
-      annual_price_cents: 0,
-      monthly_credits: 25,
-      credits_one_time: true,
-      monthly_listed_items: 10,
-      features: FREE_FEATURES,
-      billing_interval: "monthly",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: freePlan(),
     limits_enforced: limitsEnforced,
     credits: {
       used: 35,
@@ -207,8 +216,6 @@ it.each([false, true])("explains Free thresholds with enforcement set to %s", (l
       },
     },
     listed_items: { used: 14, limit: 10, remaining: 0 },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
   });
 
   expect(html).toContain("35 / 25");
@@ -226,21 +233,7 @@ it.each([false, true])("explains Free thresholds with enforcement set to %s", (l
 
 it("counts a refunded AI listing generation in the usage summary", () => {
   const html = renderWithSummary({
-    plan: {
-      id: "free",
-      name: "Free",
-      tagline: "Try Anteroom with real listings and 25 starter credits",
-      monthly_price_cents: 0,
-      annual_price_cents: 0,
-      monthly_credits: 25,
-      credits_one_time: true,
-      monthly_listed_items: 10,
-      features: FREE_FEATURES,
-      billing_interval: "monthly",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: freePlan(),
     limits_enforced: false,
     credits: {
       used: 0,
@@ -254,8 +247,6 @@ it("counts a refunded AI listing generation in the usage summary", () => {
       },
     },
     listed_items: { used: 1, limit: 10, remaining: 9 },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
   });
 
   expect(html).toContain("1 AI listing (5 cr)");
@@ -265,21 +256,7 @@ it("counts a refunded AI listing generation in the usage summary", () => {
 
 it("shows unlimited items when a paid plan runs out of Smart Credits", () => {
   const html = renderWithSummary({
-    plan: {
-      id: "lister",
-      name: "Lister",
-      tagline: "Casual resellers with auto-delist and full native forms",
-      monthly_price_cents: 1499,
-      annual_price_cents: 14990,
-      monthly_credits: 50,
-      credits_one_time: false,
-      monthly_listed_items: null,
-      features: SYNC_FEATURES,
-      billing_interval: "monthly",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: listerPlan(),
     limits_enforced: true,
     credits: {
       used: 50,
@@ -292,8 +269,6 @@ it("shows unlimited items when a paid plan runs out of Smart Credits", () => {
       },
     },
     listed_items: { used: 351, limit: null, remaining: null },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
   });
 
   expect(html).toContain("Resets Dec 1, 2026 (UTC)");
@@ -318,8 +293,6 @@ it("renders Unmetered status for internal Unlimited accounts without cap preview
       billing_interval: "monthly",
       unlimited: true,
     },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
     limits_enforced: false,
     credits: {
       used: 240,
@@ -332,8 +305,6 @@ it("renders Unmetered status for internal Unlimited accounts without cap preview
       },
     },
     listed_items: { used: 42, limit: null, remaining: null },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
   });
 
   expect(html).toContain("Unmetered");
@@ -360,21 +331,7 @@ const PAID_TERMS: NonNullable<SubscriptionSummary["billing_terms"]> = {
 
 it("shows plan price, trial, next renewal, refund terms and one-step cancellation before any checkout", () => {
   const html = renderWithSummary({
-    plan: {
-      id: "lister",
-      name: "Lister",
-      tagline: "Casual resellers with auto-delist and full native forms",
-      monthly_price_cents: 1499,
-      annual_price_cents: 14990,
-      monthly_credits: 50,
-      credits_one_time: false,
-      monthly_listed_items: null,
-      features: SYNC_FEATURES,
-      billing_interval: "monthly",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: listerPlan(),
     limits_enforced: false,
     credits: {
       used: 12,
@@ -388,8 +345,6 @@ it("shows plan price, trial, next renewal, refund terms and one-step cancellatio
       },
     },
     listed_items: { used: 7, limit: null, remaining: null },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
     billing_terms: PAID_TERMS,
   });
 
@@ -417,21 +372,7 @@ it("shows plan price, trial, next renewal, refund terms and one-step cancellatio
 
 it("shows the annual price and next renewal date when billing supplies one", () => {
   const html = renderWithSummary({
-    plan: {
-      id: "lister",
-      name: "Lister",
-      tagline: "Casual resellers with auto-delist and full native forms",
-      monthly_price_cents: 1499,
-      annual_price_cents: 14990,
-      monthly_credits: 50,
-      credits_one_time: false,
-      monthly_listed_items: null,
-      features: SYNC_FEATURES,
-      billing_interval: "annual",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: listerPlan("annual"),
     limits_enforced: true,
     credits: {
       used: 0,
@@ -441,8 +382,6 @@ it("shows the annual price and next renewal date when billing supplies one", () 
       breakdown: ZERO_BREAKDOWN,
     },
     listed_items: { used: 0, limit: null, remaining: null },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
     billing_terms: {
       ...PAID_TERMS,
       billing_enabled: true,
@@ -458,21 +397,7 @@ it("shows the annual price and next renewal date when billing supplies one", () 
 
 it("shows Free terms without a Cancel plan button", () => {
   const html = renderWithSummary({
-    plan: {
-      id: "free",
-      name: "Free",
-      tagline: "Try Anteroom with real listings and 25 starter credits",
-      monthly_price_cents: 0,
-      annual_price_cents: 0,
-      monthly_credits: 25,
-      credits_one_time: true,
-      monthly_listed_items: 10,
-      features: FREE_FEATURES,
-      billing_interval: "monthly",
-      unlimited: false,
-    },
-    period: "2026-11",
-    resets_at: "2026-12-01T00:00:00Z",
+    plan: freePlan(),
     limits_enforced: false,
     credits: {
       used: 0,
@@ -482,8 +407,6 @@ it("shows Free terms without a Cancel plan button", () => {
       breakdown: ZERO_BREAKDOWN,
     },
     listed_items: { used: 0, limit: 10, remaining: 10 },
-    credit_weights: WEIGHTS,
-    plans: PUBLIC_PLANS,
     billing_terms: {
       ...PAID_TERMS,
       price_summary: "Free — $0",

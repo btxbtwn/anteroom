@@ -443,8 +443,6 @@ def _cursor_reasoning_payload(catalog: list, listing_model: str) -> dict | None:
 
 
 async def _cursor_catalog(key: str) -> list:
-    import asyncio
-
     from anteroom.providers.cursor_agent import CursorProvider
 
     return await asyncio.to_thread(CursorProvider(api_key=key).list_models)
@@ -851,12 +849,12 @@ async def claude_login_terminal(ws: WebSocket):
             pass
 
 
-class BraveConfig(BaseModel):
-    api_key: str | None = None
+class BraveConfig(ProviderConfig):
+    pass
 
 
-class CursorConfig(BaseModel):
-    api_key: str | None = None
+class CursorConfig(ProviderConfig):
+    pass
 
 
 def _masked_key_payload(getter) -> dict:
@@ -1362,11 +1360,15 @@ def put_sale_detection(body: SaleDetectionConfig):
     from anteroom.services.chrome_sales import clear_check_error
     from anteroom.services.user_settings import set_auto_adjust_quantity, set_autodelist, set_sale_detection
 
-    if (
-        body.autodelist is None
-        and body.auto_adjust_quantity is None
-        and (body.marketplace is None or body.enabled is None)
-    ):
+    if body.marketplace is not None:
+        if body.enabled is None:
+            raise HTTPException(400, "Specify whether sale detection is enabled.")
+        _call_http(set_sale_detection, body.marketplace, body.enabled)
+        if not body.enabled:
+            clear_check_error(body.marketplace)
+    elif body.enabled is not None:
+        raise HTTPException(400, "Name the marketplace.")
+    elif body.autodelist is None and body.auto_adjust_quantity is None:
         raise HTTPException(
             400,
             "Name the marketplace, or choose whether to delist or adjust quantities on other marketplaces.",
@@ -1375,13 +1377,6 @@ def put_sale_detection(body: SaleDetectionConfig):
         set_autodelist(body.autodelist)
     if body.auto_adjust_quantity is not None:
         set_auto_adjust_quantity(body.auto_adjust_quantity)
-    if body.marketplace is None and body.enabled is None:
-        return _sale_detection_status()
-    if body.marketplace is None or body.enabled is None:
-        raise HTTPException(400, "Name the marketplace.")
-    _call_http(set_sale_detection, body.marketplace, body.enabled)
-    if not body.enabled:
-        clear_check_error(body.marketplace)
     return _sale_detection_status()
 
 

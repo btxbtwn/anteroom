@@ -141,7 +141,6 @@ def delete_listing(db: Session, conv_id: str) -> tuple[int, int]:
     if active_jobs:
         raise ListingBusy("Cannot delete a listing with an active automation job")
 
-    from anteroom.models.listing import Listing
     from anteroom.services import activity, draft_scheduling
 
     was_scheduled = (
@@ -173,7 +172,7 @@ def delete_listing(db: Session, conv_id: str) -> tuple[int, int]:
     for model in (ListingCorrection, SaleSnapshot):
         db.query(model).filter_by(conversation_id=conv_id).delete(synchronize_session=False)
     if was_relist_scheduled:
-        auto_relist._lock_relist_cadence(db)
+        auto_relist.lock_relist_cadence(db)
     db.delete(conv)
     if was_scheduled or was_relist_scheduled:
         db.flush()

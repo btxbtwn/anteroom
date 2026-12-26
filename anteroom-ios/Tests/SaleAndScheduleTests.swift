@@ -10,6 +10,10 @@ struct SaleAndScheduleTests {
         let today = calendar.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 20))!
 
         var form = SaleForm(marketplace: "poshmark", soldOn: today, requestID: String(repeating: "a", count: 32))
+        var buddhist = Calendar(identifier: .buddhist)
+        buddhist.timeZone = calendar.timeZone
+        let localSale = try! form.input(today: today, calendar: buddhist).get()
+        precondition(localSale.soldOn == "2026-11-25", "Use the local day in the Gregorian calendar")
         form.price = "$24.50"
         form.fees = " 4.9 "
         guard case .success(let sale) = form.input(today: today, calendar: calendar) else { fatalError("valid sale refused") }

@@ -155,16 +155,14 @@ export function VirtualListingList<T extends { id: string; cover_photo_url?: str
     const media = window.matchMedia("(max-width: 900px)");
     const resize = () => setMobile(media.matches);
     media.addEventListener("change", resize);
-    const scroll = getScrollElement();
     const list = listRef.current;
     const measure = () => setScrollMargin(mobile && list
       ? list.getBoundingClientRect().top + window.scrollY : 0);
     measure();
     const observer = new ResizeObserver(measure);
-    if (scroll) observer.observe(scroll);
     if (list) observer.observe(list);
     return () => { media.removeEventListener("change", resize); observer.disconnect(); };
-  }, [getScrollElement, mobile]);
+  }, [mobile]);
 
   return <div ref={listRef} onScroll={rememberScroll}
     className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-(--sidebar-content-inset) pb-2 max-[900px]:flex-none max-[900px]:overflow-visible max-[900px]:pb-[calc(72px+env(safe-area-inset-bottom,0px))]">

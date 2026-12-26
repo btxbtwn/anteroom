@@ -32,12 +32,6 @@ type Selection =
   | { kind: "comps"; price: number }
   | { kind: "custom"; price: number };
 
-/** The server weighs prior drops, their recency, and live sold comps; that
- *  answer is the default rather than a fixed percentage off. */
-function defaultSelection(preview: PriceDropPreview): Selection {
-  return { kind: "suggested", price: preview.suggested_price };
-}
-
 type CompsStream = {
   sources: PriceDropCompsSource[];
   step: string;
@@ -148,7 +142,8 @@ export function RegeneratePriceDialog({
       setCustomText("");
       setPicked(false);
     } else if (preview && !picked) {
-      const next = defaultSelection(preview);
+      // The server weighs prior drops, their recency, and live sold comps.
+      const next: Selection = { kind: "suggested", price: preview.suggested_price };
       setSelection(next);
       setSelectionPreview(preview);
       setCustomText(String(next.price));
@@ -265,7 +260,7 @@ export function RegeneratePriceDialog({
       busy={apply.isPending}
       footer={
         <>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" disabled={apply.isPending} onClick={onClose}>
             Cancel
           </Button>
           <Button

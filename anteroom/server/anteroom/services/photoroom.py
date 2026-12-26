@@ -42,14 +42,6 @@ MAX_BATCH = 20
 # Calls in flight for one request. Photoroom's default limit is 60 images a minute.
 CONCURRENCY = 4
 
-MODEL_PRESETS = ("avery", "sam", "taylor", "kendall", "jordan", "casey", "maya", "reece", "lena", "julia",
-                 "jackson", "sophia", "emma", "ava", "zoe", "fiona")
-SCENE_PRESETS = ("street", "bedroom", "sunset", "factory", "studio", "coloredstudio", "concretestudio", "beach",
-                 "tropical", "library", "forest", "businessdistrict", "countryside", "flowers", "goldenlight",
-                 "mountain", "pool", "latincity", "cafe", "asiancity", "nightlights", "desert")
-POSE_PRESETS = ("standing", "34turn", "powerstance", "walkingforward", "handinpocket", "crossedarms", "back",
-                "overtheshoulder", "seated", "adjustingclothing", "playfulspin")
-
 ModelPreset = Literal["auto", "avery", "sam", "taylor", "kendall", "jordan", "casey", "maya", "reece", "lena",
                       "julia", "jackson", "sophia", "emma", "ava", "zoe", "fiona"]
 ScenePreset = Literal["auto", "street", "bedroom", "sunset", "factory", "studio", "coloredstudio", "concretestudio",

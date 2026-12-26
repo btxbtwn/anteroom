@@ -12,7 +12,7 @@ from anteroom.main import app
 from anteroom.services import marketplaces
 
 
-class MarketplaceSettingsTest(unittest.TestCase):
+class _DataDirTest(unittest.TestCase):
     def setUp(self) -> None:
         self._data = os.environ.get("ANTEROOM_DATA_DIR")
         self.tmp = tempfile.TemporaryDirectory()
@@ -25,6 +25,8 @@ class MarketplaceSettingsTest(unittest.TestCase):
         else:
             os.environ["ANTEROOM_DATA_DIR"] = self._data
 
+
+class MarketplaceSettingsTest(_DataDirTest):
     def test_defaults_to_original_five(self):
         self.assertEqual(marketplaces.get_selected_marketplaces(), marketplaces.DEFAULT_SELECTED)
         self.assertEqual(marketplaces.selected_fillable_platforms(), ["ebay", "etsy", "poshmark", "mercari", "depop"])
@@ -67,19 +69,10 @@ class MarketplaceSettingsTest(unittest.TestCase):
         self.assertEqual(marketplaces.selected_fillable_platforms(), [])
 
 
-class MarketplaceSettingsRouteTest(unittest.TestCase):
+class MarketplaceSettingsRouteTest(_DataDirTest):
     def setUp(self) -> None:
-        self._data = os.environ.get("ANTEROOM_DATA_DIR")
-        self.tmp = tempfile.TemporaryDirectory()
-        os.environ["ANTEROOM_DATA_DIR"] = self.tmp.name
+        super().setUp()
         self.client = TestClient(app)
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-        if self._data is None:
-            os.environ.pop("ANTEROOM_DATA_DIR", None)
-        else:
-            os.environ["ANTEROOM_DATA_DIR"] = self._data
 
     def test_get_and_put_marketplaces(self):
         empty = self.client.get("/api/settings/marketplaces")

@@ -151,7 +151,7 @@ def test_review_then_confirmed_share_reaches_only_own_chrome_once(cloud, signing
 @pytest.mark.parametrize('reply,expected', [({'ok': True, 'state': 'done'}, 'done'), ({}, 'unknown')])
 def test_enabled_schedule_uses_own_chrome_and_keeps_desktop_limits(cloud, signing_keys, monkeypatch, reply, expected):  # noqa: F811
     import asyncio
-    from datetime import datetime, timedelta
+    from datetime import UTC, datetime, timedelta
     from anteroom.database import SessionLocal
     from anteroom.models.promotion_automation import PromotionAutomation
     from anteroom.services import hosted_promotion_scheduler
@@ -175,7 +175,7 @@ def test_enabled_schedule_uses_own_chrome_and_keeps_desktop_limits(cloud, signin
     assert hosted_browser_relay.ready_sellers(hosted_browser_relay.MARKETPLACE_PROMOTIONS) == []
     client.get('/api/browser-relay/next?capabilities=' + CAPABLE, headers=alice)
     with use(for_seller(USER_ID)), SessionLocal() as db:
-        db.get(PromotionAutomation, created['id']).next_run_at = datetime.now() - timedelta(minutes=1)
+        db.get(PromotionAutomation, created['id']).next_run_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
         db.commit()
 
     recovered = set()
@@ -219,7 +219,7 @@ def test_timer_only_checks_capable_connected_sellers(monkeypatch):
     hosted_browser_relay._relays.clear()
 
 
-def test_disconnected_seller_is_monitored_without_running_a_round(monkeypatch):
+def _check_disconnected_seller(monkeypatch, *, enabled):
     import asyncio
     from contextlib import nullcontext
     from unittest.mock import AsyncMock, Mock
@@ -232,39 +232,27 @@ def test_disconnected_seller_is_monitored_without_running_a_round(monkeypatch):
     monkeypatch.setattr(scheduler, 'for_seller', lambda owner: owner)
     monkeypatch.setattr(scheduler, 'use', nullcontext)
     monkeypatch.setattr(scheduler, 'SessionLocal', lambda: nullcontext(db))
-    monkeypatch.setattr(scheduler.promotion_automations, 'has_enabled_automations', lambda _db: True)
+    monkeypatch.setattr(scheduler.promotion_automations, 'has_enabled_automations', lambda _db: enabled)
     monkeypatch.setattr(scheduler.promotion_automations, 'report_overdue', report)
     monkeypatch.setattr(scheduler, 'check_seller', run)
     recovered = {USER_ID}
     asyncio.run(scheduler.check_ready_sellers(recovered))
+    run.assert_not_awaited()
+    return db, report, recovered
+
+
+def test_disconnected_seller_is_monitored_without_running_a_round(monkeypatch):
+    db, report, recovered = _check_disconnected_seller(monkeypatch, enabled=True)
     report.assert_called_once()
     assert report.call_args.args == (db,)
     assert report.call_args.kwargs["reason"] == "chrome_disconnected"
-    run.assert_not_awaited()
     assert USER_ID in recovered
 
 
 def test_disconnected_seller_without_enabled_rules_is_forgotten(monkeypatch):
-    import asyncio
-    from contextlib import nullcontext
-    from unittest.mock import AsyncMock, Mock
-    from anteroom.services import hosted_promotion_scheduler as scheduler
-
-    db = object()
-    report = Mock()
-    run = AsyncMock()
-    monkeypatch.setattr(scheduler, 'ready_sellers', lambda _: [])
-    monkeypatch.setattr(scheduler, 'for_seller', lambda owner: owner)
-    monkeypatch.setattr(scheduler, 'use', nullcontext)
-    monkeypatch.setattr(scheduler, 'SessionLocal', lambda: nullcontext(db))
-    monkeypatch.setattr(scheduler.promotion_automations, 'has_enabled_automations', lambda _db: False)
-    monkeypatch.setattr(scheduler.promotion_automations, 'report_overdue', report)
-    monkeypatch.setattr(scheduler, 'check_seller', run)
-    recovered = {USER_ID}
-    asyncio.run(scheduler.check_ready_sellers(recovered))
+    _, report, recovered = _check_disconnected_seller(monkeypatch, enabled=False)
     assert recovered == set()
     report.assert_not_called()
-    run.assert_not_awaited()
 
 
 def test_generic_read_cannot_send_a_promotion():
@@ -424,4 +412,40 @@ def test_cloud_like_checks_pace_to_interval_while_scheduled_ticks_still_run(monk
     assert likes.await_count == 3
     assert tick.await_count == 5
     assert like_checks[(USER_ID, 'poshmark')] == 1810.0
+
+
+def test_recovered_seller_skips_prepare_seller_session_on_repeat_ticks(monkeypatch):
+    import asyncio
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+    from anteroom.services import hosted_promotion_scheduler as scheduler, promotion_automations
+
+    sessions = 0
+
+    async def fake_worker_session(fn, *args, **kwargs):
+        nonlocal sessions
+        sessions += 1
+        fn(object(), *args, **kwargs)
+
+    monkeypatch.setattr(scheduler, 'for_seller', lambda owner: owner)
+    monkeypatch.setattr(scheduler, 'use', lambda _ctx: nullcontext())
+    monkeypatch.setattr(scheduler, 'in_worker_session', fake_worker_session)
+    monkeypatch.setattr(scheduler, 'fail_stalled_jobs', lambda _db: None)
+    monkeypatch.setattr(promotion_automations, 'recover', lambda _db: None)
+    monkeypatch.setattr(promotion_automations, 'check_new_likes', AsyncMock())
+    monkeypatch.setattr(promotion_automations, 'tick', AsyncMock())
+
+    chrome_recovered: set[str] = set()
+    asyncio.run(scheduler.check_seller(USER_ID, chrome_recovered))
+    assert sessions == 1 and USER_ID in chrome_recovered
+    asyncio.run(scheduler.check_seller(USER_ID, chrome_recovered))
+    assert sessions == 1
+
+    sessions = 0
+    cloud_recovered: set[str] = set()
+    asyncio.run(scheduler.check_cloud_seller(USER_ID, ('poshmark',), cloud_recovered))
+    assert sessions == 1 and USER_ID in cloud_recovered
+    asyncio.run(scheduler.check_cloud_seller(USER_ID, ('poshmark',), cloud_recovered))
+    assert sessions == 1
+
 

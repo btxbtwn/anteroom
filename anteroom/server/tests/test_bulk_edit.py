@@ -106,7 +106,7 @@ def test_bulk_quantity_edit_follows_a_single_poshmark_inventory_row(inventory):
         "field": "poshmark_specifics",
         "old": {"inventoryRows": [{"quantity": 3, "sku": "ONE"}]},
         "new": {"inventoryRows": [{"quantity": 4, "sku": "ONE"}]},
-    }] or any(change["field"] == "poshmark_specifics" for change in rows[0]["changes"])
+    }, {"field": "quantity", "old": 3, "new": 4}]
     assert apply(inventory, edits, rows).json()["applied"]
     saved = current(inventory).listing_json
     assert saved["quantity"] == 4

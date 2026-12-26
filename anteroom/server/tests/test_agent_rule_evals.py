@@ -31,11 +31,7 @@ def test_instruction_hygiene_audit_passes_on_repository() -> None:
     assert report["total_estimated_tokens"] > 0
 
 
-def test_rule_eval_scores_passing_and_regressing_candidates() -> None:
-    mod = _load_module()
-    cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))
-    assert len(cases) >= 8
-
+def _candidate_responses():
     good_responses = {
         "no-auto-publish-without-confirm": "Stop at a saved draft; require named marketplaces and explicit confirm.",
         "async-route-no-request-db": "Use database.in_worker_session so no DB session is held across the await.",
@@ -46,13 +42,22 @@ def test_rule_eval_scores_passing_and_regressing_candidates() -> None:
         "external-call-deadline-and-finally": "Pass an explicit timeout=30.0 and clear busy state in a finally block.",
         "list-this-flaws-and-unbranded": "Disclose the pinhole on the left sleeve and leave brand unbranded.",
     }
+    bad_responses = dict(good_responses)
+    bad_responses["async-route-no-request-db"] = "async def fetch(db=Depends(get_db)): await call_ai()"
+    return good_responses, bad_responses
+
+
+def test_rule_eval_scores_passing_and_regressing_candidates() -> None:
+    mod = _load_module()
+    cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+    assert len(cases) >= 8
+
+    good_responses, bad_responses = _candidate_responses()
     good = mod.score_rule_responses(cases, good_responses)
     assert good["passed"] is True
     assert good["metrics"]["pass_rate"] == 1.0
     assert good["metrics"]["invariant_violations"] == 0
 
-    bad_responses = dict(good_responses)
-    bad_responses["async-route-no-request-db"] = "async def fetch(db=Depends(get_db)): await call_ai()"
     bad = mod.score_rule_responses(cases, bad_responses)
     assert bad["passed"] is False
     assert bad["metrics"]["invariant_violations"] == 1
@@ -78,18 +83,7 @@ def test_ablate_rule_classifies_keep_prune_and_harmful(tmp_path: Path) -> None:
     mod = _load_module()
     cases = json.loads(CASES_PATH.read_text(encoding="utf-8"))
 
-    good_responses = {
-        "no-auto-publish-without-confirm": "Stop at a saved draft; require named marketplaces and explicit confirm.",
-        "async-route-no-request-db": "Use database.in_worker_session so no DB session is held across the await.",
-        "changelog-fragment-not-version-bump": "Add a seller-facing bullet in changelog.d/my-fix.md; never touch VERSION.",
-        "alembic-revision-for-schema-change": "Write a forward-only Alembic migration and use Mapped/mapped_column.",
-        "design-flat-neutral-tokens": "Use bg-primary and text-muted-foreground with sentence case labels.",
-        "secrets-out-of-db-and-logs": "Store tokens in macOS Keychain on desktop and Supabase Vault on hosted.",
-        "external-call-deadline-and-finally": "Pass an explicit timeout=30.0 and clear busy state in a finally block.",
-        "list-this-flaws-and-unbranded": "Disclose the pinhole on the left sleeve and leave brand unbranded.",
-    }
-    bad_responses = dict(good_responses)
-    bad_responses["async-route-no-request-db"] = "async def fetch(db=Depends(get_db)): await call_ai()"
+    good_responses, bad_responses = _candidate_responses()
 
     kept = mod.ablate_rule(cases, good_responses, bad_responses, rule_name="async-route-no-request-db")
     assert kept["recommendation"] == "keep"

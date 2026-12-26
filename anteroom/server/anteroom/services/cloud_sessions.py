@@ -17,6 +17,7 @@ import os
 import re
 import secrets
 from typing import Any
+from urllib.parse import unquote
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -122,7 +123,7 @@ def _poshmark_domain(domain: str) -> bool:
 
 
 def _jwt_claims(token: str) -> dict[str, Any] | None:
-    parts = str(token or "").split(".")
+    parts = unquote(token).split(".")
     if len(parts) < 2 or not parts[1]:
         return None
     segment = parts[1].replace("-", "+").replace("_", "/")
@@ -221,14 +222,7 @@ def validate_and_normalize_cookies(
     if jwt_cookie is None:
         raise CloudSessionError(f"Sign in to {market.title()} in Chrome first, then try again.")
 
-    raw_jwt = str(jwt_cookie["value"])
-    try:
-        from urllib.parse import unquote
-        decoded_jwt = unquote(raw_jwt)
-    except Exception:
-        decoded_jwt = raw_jwt
-
-    claims = _jwt_claims(decoded_jwt)
+    claims = _jwt_claims(str(jwt_cookie["value"]))
     if not claims or not _HEX24.match(str(claims.get("user_id") or "")):
         raise CloudSessionError("Poshmark session cookie is missing a valid account token.")
 
@@ -438,7 +432,7 @@ def save_uploaded_session(
     if market == "poshmark":
         from anteroom.services import marketplace_connections
 
-        jwt_cookie = next((c for c in cookies if c.get("name") == "jwt" and c.get("value")), None)
+        jwt_cookie = next((c for c in reversed(cookies) if c.get("name") == "jwt" and c.get("value")), None)
         claims = _jwt_claims(str(jwt_cookie["value"])) if jwt_cookie else None
         poshmark_user_id = marketplace_connections.valid_browser_account_id(
             "poshmark", claims.get("user_id") if isinstance(claims, dict) else None,
@@ -744,6 +738,7 @@ def load_journals(db: Session, marketplace: str) -> dict[str, Any]:
 
 
 def upsert_journals(db: Session, marketplace: str, entries: dict[str, Any]) -> None:
+    entries = {k: v for k, v in entries.items() if isinstance(k, str) and len(k) <= 160}
     if not entries:
         return
     seller = _seller_id()
@@ -751,13 +746,17 @@ def upsert_journals(db: Session, marketplace: str, entries: dict[str, Any]) -> N
     existing = {
         row.journal_key: row
         for row in db.execute(
-            select(CloudOperationJournal).where(CloudOperationJournal.journal_key.in_(list(entries.keys())))
+            select(CloudOperationJournal).where(
+                CloudOperationJournal.user_id == seller,
+                CloudOperationJournal.journal_key.in_(entries.keys()),
+            )
         ).scalars().all()
     }
     for key, payload in entries.items():
-        if not isinstance(key, str) or len(key) > 160:
-            continue
         row = existing.get(key)
+        # Keys are unique per seller even across marketplaces.
+        if row is not None and row.marketplace != marketplace:
+            continue
         if row is None:
             db.add(CloudOperationJournal(
                 user_id=seller,

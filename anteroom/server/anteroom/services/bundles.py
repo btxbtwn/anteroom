@@ -1,23 +1,24 @@
 """Bundle draft listings linked to several inventory items."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from anteroom.models.bundle import BundleComponent
 from anteroom.models.conversation import Conversation, Photo, new_id as new_conversation_id
-from anteroom.models.listing import Listing
+from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_copy import ListingCopyReceipt
 from anteroom.models.marketplace_listing import LIVE_STATES, UNSETTLED_STATES, MarketplaceListing
 from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
-from anteroom.repositories.queries import ConversationRepo, ListingRepo
+from anteroom.repositories.queries import ListingRepo
 from anteroom.services import listing_copy, listing_persistence, photos
 from anteroom.services.api_job_lock import start_gate
 from anteroom.services.etsy_fields import etsy_eligible
@@ -335,18 +336,33 @@ def is_bundle_sold(db: Session, bundle_id: str) -> bool:
     ).first() is not None
 
 
-def marketplace_support_for_bundle(db: Session, bundle_id: str) -> dict[str, dict[str, Any]]:
-    rows = db.query(BundleComponent.component_conversation_id).filter(
-        BundleComponent.bundle_conversation_id == bundle_id
-    ).all()
-    if not rows:
+def marketplace_support_for_bundle(
+    db: Session,
+    bundle_id: str,
+    *,
+    component_ids: list[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    if component_ids is None:
+        rows = db.query(BundleComponent.component_conversation_id).filter(
+            BundleComponent.bundle_conversation_id == bundle_id
+        ).all()
+        comp_ids = [row[0] for row in rows]
+    else:
+        comp_ids = list(component_ids)
+    if not comp_ids:
         return {market: {"supported": True, "reason": None} for market in BUNDLE_MARKETPLACES}
-    comp_ids = [row[0] for row in rows]
-    comp_listings = [
-        body for comp_id in comp_ids
-        if (body := _current_listing_json(db, comp_id)) is not None
-    ]
-    bundle_listing = _current_listing_json(db, bundle_id)
+    revs = ListingRepo(db).current_revisions_for([*comp_ids, bundle_id])
+    comp_listings: list[dict[str, Any]] = []
+    for comp_id in comp_ids:
+        entry = revs.get(comp_id)
+        if entry is not None and entry[1] is not None and isinstance(entry[1].listing_json, dict):
+            comp_listings.append(entry[1].listing_json)
+    bundle_entry = revs.get(bundle_id)
+    bundle_listing = (
+        bundle_entry[1].listing_json
+        if bundle_entry is not None and bundle_entry[1] is not None and isinstance(bundle_entry[1].listing_json, dict)
+        else None
+    )
     return evaluate_bundle_marketplace_support(comp_listings, bundle_listing)
 
 
@@ -360,6 +376,7 @@ def bundle_view(db: Session, bundle_id: str) -> dict:
     )
     if not rows:
         raise BundleError("Bundle not found.", 404)
+    comp_ids = [row.component_conversation_id for row, _title, _status in rows]
     return {
         "conversation_id": bundle_id,
         "components": [
@@ -378,7 +395,7 @@ def bundle_view(db: Session, bundle_id: str) -> dict:
         ),
         "is_live": is_bundle_live(db, bundle_id),
         "is_sold": is_bundle_sold(db, bundle_id),
-        "marketplace_support": marketplace_support_for_bundle(db, bundle_id),
+        "marketplace_support": marketplace_support_for_bundle(db, bundle_id, component_ids=comp_ids),
     }
 
 
@@ -458,34 +475,138 @@ def bundle_summaries(db: Session, conv_ids: set[str]) -> dict[str, dict[str, Any
     return result
 
 
-def _eligibility_error(db: Session, conv: Conversation | None, conv_id: str) -> tuple[str | None, dict[str, Any] | None]:
+@dataclass(frozen=True)
+class _EligibilityData:
+    convs: dict[str, Conversation]
+    in_another_bundle: set[str]
+    is_a_bundle: set[str]
+    live_ids: set[str]
+    scheduled_ids: set[str]
+    listing_json_by_id: dict[str, dict[str, Any]]
+
+
+def _live_ids(db: Session, convs: list[Conversation]) -> set[str]:
+    """Conversation IDs that have a live or unsettled marketplace listing (native or imported)."""
+    if not convs:
+        return set()
+    conv_ids = [conv.id for conv in convs]
+    live: set[str] = set(
+        db.scalars(
+            select(MarketplaceListing.conversation_id)
+            .where(
+                MarketplaceListing.conversation_id.in_(conv_ids),
+                MarketplaceListing.state.in_((*LIVE_STATES, *UNSETTLED_STATES)),
+            )
+            .distinct()
+        ).all()
+    )
+    remaining = [conv for conv in convs if conv.id not in live]
+    if remaining:
+        from anteroom.services import marketplace_delist
+
+        for conv_id, known in marketplace_delist.listings_for(db, remaining).items():
+            if any(
+                entry.get("listing_id") and entry.get("state") != "deleted" and not entry.get("sold_here")
+                for entry in known.values()
+            ):
+                live.add(conv_id)
+    return live
+
+
+def _preload_eligibility(db: Session, conv_ids: list[str]) -> _EligibilityData:
+    if not conv_ids:
+        return _EligibilityData({}, set(), set(), set(), set(), {})
+    convs = list(db.scalars(select(Conversation).where(Conversation.id.in_(conv_ids))).all())
+    conv_by_id = {conv.id: conv for conv in convs}
+    if not convs:
+        return _EligibilityData({}, set(), set(), set(), set(), {})
+    loaded_ids = list(conv_by_id)
+
+    in_another_bundle: set[str] = set()
+    is_a_bundle: set[str] = set()
+    for bundle_cid, comp_cid in db.execute(
+        select(
+            BundleComponent.bundle_conversation_id,
+            BundleComponent.component_conversation_id,
+        ).where(
+            or_(
+                BundleComponent.component_conversation_id.in_(loaded_ids),
+                BundleComponent.bundle_conversation_id.in_(loaded_ids),
+            )
+        )
+    ).all():
+        if comp_cid in conv_by_id:
+            in_another_bundle.add(comp_cid)
+        if bundle_cid in conv_by_id:
+            is_a_bundle.add(bundle_cid)
+
+    scheduled_ids: set[str] = set()
+    listing_json_by_id: dict[str, dict[str, Any]] = {}
+    for conv_id, sched_status, body_json in db.execute(
+        select(Listing.conversation_id, Listing.scheduled_status, ListingRevision.listing_json)
+        .outerjoin(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+        .where(Listing.conversation_id.in_(loaded_ids))
+    ).all():
+        if sched_status in ("scheduled", "publishing"):
+            scheduled_ids.add(conv_id)
+        if isinstance(body_json, dict):
+            listing_json_by_id[conv_id] = body_json
+
+    return _EligibilityData(
+        convs=conv_by_id,
+        in_another_bundle=in_another_bundle,
+        is_a_bundle=is_a_bundle,
+        live_ids=_live_ids(db, convs),
+        scheduled_ids=scheduled_ids,
+        listing_json_by_id=listing_json_by_id,
+    )
+
+
+def _eligibility_error_from_preloaded(
+    preloaded: _EligibilityData, conv_id: str,
+) -> tuple[str | None, dict[str, Any] | None]:
+    conv = preloaded.convs.get(conv_id)
     if conv is None:
         return "This item no longer exists.", None
     title = conv.title or "Untitled"
     if conv.status == "sold" or conv.settled_at is not None:
         return f"“{title}” is sold or finished and cannot be bundled.", None
-    if component_bundle(db, conv_id) is not None:
+    if conv_id in preloaded.in_another_bundle:
         return f"“{title}” is already part of another bundle.", None
-    if is_bundle(db, conv_id):
+    if conv_id in preloaded.is_a_bundle:
         return f"“{title}” is already a bundle and cannot be nested inside another bundle.", None
-    if is_bundle_live(db, conv_id):
+    if conv_id in preloaded.live_ids:
         return f"Delist “{title}” on every marketplace before adding it to a bundle.", None
-    scheduled = db.query(Listing.conversation_id).filter(
-        Listing.conversation_id == conv_id,
-        Listing.scheduled_status.in_(("scheduled", "publishing")),
-    ).first()
-    if scheduled is not None:
+    if conv_id in preloaded.scheduled_ids:
         return f"Unschedule “{title}” before adding it to a bundle.", None
-    body_json = _current_listing_json(db, conv_id)
+    body_json = preloaded.listing_json_by_id.get(conv_id)
     if not isinstance(body_json, dict):
         return f"“{title}” has no saved listing details yet.", None
     return None, body_json
+
+
+def _component_cost(conv: Conversation, listing: dict) -> tuple[int, int | None]:
+    quantity = _component_quantity(listing)
+    unit_cost = _cost_cents(listing, parse_notes(conv.notes))
+    return quantity, unit_cost * quantity if unit_cost is not None else None
 
 
 def preview_bundle(db: Session, body: BundlePreviewRequest) -> dict[str, Any]:
     ids = list(dict.fromkeys(body.component_ids))
     if len(ids) < 2:
         raise BundleError("Choose at least two different items for one bundle.")
+    preloaded = _preload_eligibility(db, ids)
+    loaded_ids = list(preloaded.convs)
+    photo_counts: dict[str, int] = {}
+    if loaded_ids:
+        photo_counts = {
+            cid: int(count)
+            for cid, count in db.execute(
+                select(Photo.conversation_id, func.count(Photo.id))
+                .where(Photo.conversation_id.in_(loaded_ids), Photo.marketplace.is_(None))
+                .group_by(Photo.conversation_id)
+            ).all()
+        }
     rows = []
     eligible_listings: list[dict[str, Any]] = []
     total_price = 0.0
@@ -494,9 +615,9 @@ def preview_bundle(db: Session, body: BundlePreviewRequest) -> dict[str, Any]:
     total_photos = 0
     titles: list[str] = []
     for conv_id in ids:
-        conv = db.get(Conversation, conv_id)
-        skip_reason, body_json = _eligibility_error(db, conv, conv_id)
-        photo_count = len(ConversationRepo(db).get_photos(conv_id)) if conv is not None else 0
+        conv = preloaded.convs.get(conv_id)
+        skip_reason, body_json = _eligibility_error_from_preloaded(preloaded, conv_id)
+        photo_count = photo_counts.get(conv_id, 0) if conv is not None else 0
         if skip_reason or body_json is None or conv is None:
             rows.append({
                 "conversation_id": conv_id,
@@ -508,10 +629,7 @@ def preview_bundle(db: Session, body: BundlePreviewRequest) -> dict[str, Any]:
                 "skip_reason": skip_reason or "Item cannot be bundled.",
             })
             continue
-        notes = parse_notes(conv.notes)
-        quantity = _component_quantity(body_json)
-        unit_cost = _cost_cents(body_json, notes)
-        cost_cents = unit_cost * quantity if unit_cost is not None else None
+        quantity, cost_cents = _component_cost(conv, body_json)
         if cost_cents is not None:
             total_cost_cents += cost_cents
             cost_known = True
@@ -559,31 +677,38 @@ def create_bundle(db: Session, body: BundleCreate) -> dict:
             if not receipt.conversation_id or db.get(Conversation, receipt.conversation_id) is None:
                 raise BundleError("This bundle was already created and then removed. Start a new bundle if needed.", 410)
             return {"conversation_id": receipt.conversation_id, "bundle": bundle_view(db, receipt.conversation_id)}
+        preloaded = _preload_eligibility(db, ids)
         conversations = []
         for conv_id in ids:
-            conv = db.get(Conversation, conv_id)
+            conv = preloaded.convs.get(conv_id)
             if conv is None:
                 raise BundleError("One of the selected items no longer exists.", 404)
-            err, body_json = _eligibility_error(db, conv, conv_id)
+            err, body_json = _eligibility_error_from_preloaded(preloaded, conv_id)
             if err or body_json is None:
-                status = 409 if is_bundle_live(db, conv_id) else 422
+                status = 409 if conv_id in preloaded.live_ids else 422
                 raise BundleError(err or "Item cannot be bundled.", status)
             conversations.append((conv, body_json))
 
         cost_known = False
         total_cost_cents = 0
-        photos_to_copy: list[Photo] = []
         components = []
         for conv, listing in conversations:
-            notes = parse_notes(conv.notes)
-            quantity = _component_quantity(listing)
-            unit_cost = _cost_cents(listing, notes)
-            cost_cents = unit_cost * quantity if unit_cost is not None else None
+            quantity, cost_cents = _component_cost(conv, listing)
             if cost_cents is not None:
                 total_cost_cents += cost_cents
                 cost_known = True
             components.append({"conv": conv, "quantity": quantity, "cost_cents": cost_cents})
-            photos_to_copy.extend(ConversationRepo(db).get_photos(conv.id))
+        photos_to_copy: list[Photo] = []
+        if body.include_photos:
+            photos_by_conv: dict[str, list[Photo]] = {}
+            for photo in db.scalars(
+                select(Photo)
+                .where(Photo.conversation_id.in_(ids), Photo.marketplace.is_(None))
+                .order_by(Photo.display_order)
+            ).all():
+                photos_by_conv.setdefault(photo.conversation_id, []).append(photo)
+            for conv, _listing in conversations:
+                photos_to_copy.extend(photos_by_conv.get(conv.id, ()))
         title = body.title
         description = _build_bundle_description(conversations)
         listing_json: dict[str, Any] = {
@@ -651,16 +776,18 @@ def update_bundle_components(db: Session, bundle_id: str, body: BundleComponents
         for comp_id, row in list(by_comp.items()):
             if comp_id not in keep_ids:
                 db.delete(row)
+        added_ids = [patch.conversation_id for patch in body.components if patch.conversation_id not in by_comp]
+        preloaded_added = _preload_eligibility(db, added_ids) if added_ids else None
         for patch in body.components:
             if patch.conversation_id in by_comp:
                 row = by_comp[patch.conversation_id]
                 row.quantity = patch.quantity
                 row.cost_cents = patch.cost_cents
             else:
-                conv = db.get(Conversation, patch.conversation_id)
-                if conv is None:
+                assert preloaded_added is not None
+                if patch.conversation_id not in preloaded_added.convs:
                     raise BundleError("One of the selected items no longer exists.", 404)
-                err, _json = _eligibility_error(db, conv, patch.conversation_id)
+                err, _json = _eligibility_error_from_preloaded(preloaded_added, patch.conversation_id)
                 if err:
                     raise BundleError(err, 422)
                 db.add(BundleComponent(
@@ -683,13 +810,19 @@ def update_bundle_components(db: Session, bundle_id: str, body: BundleComponents
                 if patched_json.get("cost") != total_cost:
                     patched_json["cost"] = total_cost
                     changed_draft = True
+            elif "cost" in patched_json:
+                del patched_json["cost"]
+                changed_draft = True
             if membership_changed:
+                member_ids = [row.component_conversation_id for row in updated_rows]
+                revs = ListingRepo(db).current_revisions_for(member_ids) if member_ids else {}
                 member_convs: list[tuple[Conversation, dict[str, Any]]] = []
                 for row in updated_rows:
-                    comp_conv = db.get(Conversation, row.component_conversation_id)
-                    comp_json = _current_listing_json(db, row.component_conversation_id)
-                    if comp_conv is not None and comp_json is not None:
-                        member_convs.append((comp_conv, comp_json))
+                    entry = revs.get(row.component_conversation_id)
+                    if entry is not None:
+                        comp_conv, comp_rev = entry
+                        if comp_rev is not None and isinstance(comp_rev.listing_json, dict):
+                            member_convs.append((comp_conv, comp_rev.listing_json))
                 patched_json["description"] = _build_bundle_description(member_convs)
                 changed_draft = True
             if changed_draft:

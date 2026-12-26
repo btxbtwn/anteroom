@@ -253,17 +253,9 @@ HANDLERS = {"send_feedback": _tool_send_feedback}
 
 def pending_deliveries(body: Any) -> list[tuple[list[Any], int]]:
     """Where a response still holds a feedback email to send, as (content list, index) pairs."""
-    responses = body if isinstance(body, list) else [body]
-    found = []
-    for response in responses:
-        result = response.get("result") if isinstance(response, dict) else None
-        content = result.get("content") if isinstance(result, dict) else None
-        if isinstance(content, list):
-            found.extend(
-                (content, index) for index, item in enumerate(content)
-                if isinstance(item, dict) and _PLACEHOLDER in item
-            )
-    return found
+    from anteroom.services.mcp_http import pending_positions
+
+    return pending_positions(body, _PLACEHOLDER)
 
 
 def _record(feedback_id: str, delivery: str) -> None:

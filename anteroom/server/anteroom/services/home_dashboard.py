@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -2125,3 +2126,239 @@ def restore_attention_item(db: Session, *, item_key: str) -> bool:
         ).delete() > 0 or restored
     db.commit()
     return restored
+
+
+def dismiss_attention_items(
+    db: Session,
+    items: Sequence[tuple[str, str]],
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Batch-snooze Needs Attention items in a single upsert and commit."""
+    clock = _utc(now) or datetime.now(UTC)
+    dismissed_at = _naive_utc(clock)
+    expires_at = _naive_utc(clock + timedelta(days=DISMISS_TTL_DAYS))
+    user_id = getattr(db, "user_id", LOCAL_USER_ID)
+
+    rows_by_key: dict[str, dict[str, Any]] = {}
+    for item_key, kind in items:
+        cleaned_key = _clean_key(item_key)
+        rows_by_key[cleaned_key] = {
+            "user_id": user_id,
+            "item_key": cleaned_key,
+            "kind": ((kind or "").strip() or "general")[:40],
+            "dismissed_at": dismissed_at,
+            "expires_at": expires_at,
+            "fingerprint": None,
+        }
+    if not rows_by_key:
+        return []
+
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    statement = insert(AttentionDismissal).values(list(rows_by_key.values()))
+    db.execute(statement.on_conflict_do_update(
+        index_elements=[AttentionDismissal.user_id, AttentionDismissal.item_key],
+        set_={
+            "kind": statement.excluded.kind,
+            "dismissed_at": statement.excluded.dismissed_at,
+            "expires_at": statement.excluded.expires_at,
+            "fingerprint": statement.excluded.fingerprint,
+        },
+    ))
+    db.commit()
+    return [
+        {
+            "item_key": cleaned_key,
+            "dismissed_at": _iso(dismissed_at),
+            "expires_at": _iso(expires_at),
+            "reappears_in_days": DISMISS_TTL_DAYS,
+        }
+        for cleaned_key in rows_by_key
+    ]
+
+
+def resolve_attention_items(
+    db: Session,
+    items: Sequence[tuple[str, str, str]],
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Batch-resolve Needs Attention items in O(1) queries and a single commit.
+
+    Duplicate pairs whose conversations are missing or already merged are routed
+    to ``not_found`` without aborting sibling keys. Exact input ordering is
+    preserved for both ``resolved`` and ``not_found``.
+    """
+    from anteroom.models.similar_item import SimilarItemReview
+
+    if not items:
+        return [], []
+
+    clock = _utc(now) or datetime.now(UTC)
+    resolved_at = _naive_utc(clock)
+    user_id = getattr(db, "user_id", LOCAL_USER_ID)
+
+    ordered_entries: list[tuple[str, tuple[str, str] | None]] = []
+    seen_keys: set[str] = set()
+    non_dup_rows: dict[str, dict[str, Any]] = {}
+    dup_conv_ids: set[str] = set()
+    dup_pairs: list[tuple[str, str]] = []
+
+    for item_key, kind, fingerprint in items:
+        cleaned_key = _clean_key(item_key)
+        pair = _duplicate_pair(cleaned_key)
+        if pair is not None:
+            first, second = sorted(pair)
+            sorted_pair = (first, second)
+            dup_conv_ids.add(first)
+            dup_conv_ids.add(second)
+            dup_pairs.append(sorted_pair)
+            if cleaned_key not in seen_keys:
+                seen_keys.add(cleaned_key)
+                ordered_entries.append((cleaned_key, sorted_pair))
+        else:
+            cleaned_fingerprint = (fingerprint or "").strip()
+            if not cleaned_fingerprint or len(cleaned_fingerprint) > 64:
+                raise ValueError("Invalid attention item fingerprint.")
+            non_dup_rows[cleaned_key] = {
+                "user_id": user_id,
+                "item_key": cleaned_key,
+                "kind": ((kind or "").strip() or "general")[:40],
+                "dismissed_at": resolved_at,
+                "expires_at": None,
+                "fingerprint": cleaned_fingerprint,
+            }
+            if cleaned_key not in seen_keys:
+                seen_keys.add(cleaned_key)
+                ordered_entries.append((cleaned_key, None))
+
+    valid_dup_pairs: set[tuple[str, str]] = set()
+    if dup_pairs:
+        unique_dup_pairs = list(dict.fromkeys(dup_pairs))
+        existing_conv_ids = set(
+            db.scalars(select(Conversation.id).where(Conversation.id.in_(dup_conv_ids))).all()
+        )
+        existing_reviews = {
+            (row.first_id, row.second_id): row
+            for row in db.scalars(
+                select(SimilarItemReview).where(
+                    tuple_(SimilarItemReview.first_id, SimilarItemReview.second_id).in_(unique_dup_pairs)
+                )
+            ).all()
+        }
+        for first, second in unique_dup_pairs:
+            if first == second or first not in existing_conv_ids or second not in existing_conv_ids:
+                continue
+            existing = existing_reviews.get((first, second))
+            if existing is not None and existing.decision == "merged":
+                continue
+            valid_dup_pairs.add((first, second))
+            if existing is None:
+                db.add(SimilarItemReview(first_id=first, second_id=second, decision="dismissed", kept_id=None))
+            else:
+                existing.decision = "dismissed"
+                existing.kept_id = None
+
+        resolved_dup_keys = [
+            cleaned_key
+            for cleaned_key, sorted_pair in ordered_entries
+            if sorted_pair is not None and sorted_pair in valid_dup_pairs
+        ]
+        if resolved_dup_keys:
+            db.execute(delete(AttentionDismissal).where(AttentionDismissal.item_key.in_(resolved_dup_keys)))
+
+    if non_dup_rows:
+        insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+        statement = insert(AttentionDismissal).values(list(non_dup_rows.values()))
+        db.execute(statement.on_conflict_do_update(
+            index_elements=[AttentionDismissal.user_id, AttentionDismissal.item_key],
+            set_={
+                "kind": statement.excluded.kind,
+                "dismissed_at": statement.excluded.dismissed_at,
+                "expires_at": statement.excluded.expires_at,
+                "fingerprint": statement.excluded.fingerprint,
+            },
+        ))
+
+    if non_dup_rows or valid_dup_pairs:
+        db.commit()
+
+    resolved: list[dict[str, Any]] = []
+    not_found: list[str] = []
+    resolved_iso = _iso(resolved_at)
+    for cleaned_key, sorted_pair in ordered_entries:
+        if sorted_pair is not None:
+            if sorted_pair in valid_dup_pairs:
+                resolved.append({"item_key": cleaned_key, "kind": _DUPLICATE_KIND, "resolved_at": resolved_iso})
+            else:
+                not_found.append(cleaned_key)
+        else:
+            resolved.append({
+                "item_key": cleaned_key,
+                "kind": non_dup_rows[cleaned_key]["kind"],
+                "resolved_at": resolved_iso,
+            })
+    return resolved, not_found
+
+
+def restore_attention_items(db: Session, item_keys: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Batch-restore snoozed or resolved Needs Attention items in 1-2 queries and at most 1 commit."""
+    from anteroom.models.similar_item import SimilarItemReview
+
+    if not item_keys:
+        return [], []
+
+    cleaned_list = [(raw or "").strip() for raw in item_keys]
+    unique_keys = list(dict.fromkeys(key for key in cleaned_list if key))
+    if not unique_keys:
+        return [], list(item_keys)
+
+    deleted_keys = set(
+        db.scalars(
+            delete(AttentionDismissal)
+            .where(AttentionDismissal.item_key.in_(unique_keys))
+            .returning(AttentionDismissal.item_key)
+        ).all()
+    )
+
+    dup_pairs = list(dict.fromkeys(
+        (min(pair[0], pair[1]), max(pair[0], pair[1]))
+        for key in unique_keys
+        if (pair := _duplicate_pair(key)) is not None
+    ))
+    deleted_pairs: set[tuple[str, str]] = set()
+    if dup_pairs:
+        deleted_pairs = {
+            (row[0], row[1])
+            for row in db.execute(
+                delete(SimilarItemReview)
+                .where(
+                    SimilarItemReview.decision == "dismissed",
+                    tuple_(SimilarItemReview.first_id, SimilarItemReview.second_id).in_(dup_pairs),
+                )
+                .returning(SimilarItemReview.first_id, SimilarItemReview.second_id)
+            ).all()
+        }
+
+    restored: list[str] = []
+    not_hidden: list[str] = []
+    for raw_key, cleaned_key in zip(item_keys, cleaned_list, strict=True):
+        if not cleaned_key:
+            not_hidden.append(raw_key)
+            continue
+        key_deleted = cleaned_key in deleted_keys
+        deleted_keys.discard(cleaned_key)
+        pair = _duplicate_pair(cleaned_key)
+        pair_deleted = False
+        if pair is not None:
+            sorted_pair = (min(pair[0], pair[1]), max(pair[0], pair[1]))
+            pair_deleted = sorted_pair in deleted_pairs
+            deleted_pairs.discard(sorted_pair)
+        if key_deleted or pair_deleted:
+            restored.append(cleaned_key)
+        else:
+            not_hidden.append(cleaned_key)
+
+    if restored:
+        db.commit()
+    return restored, not_hidden

@@ -16,6 +16,7 @@ export function ConnectorPage({ email, onSignOut }: { email: string; onSignOut: 
   const [bridge, setBridge] = useState(connectorBridge);
   const [status, setStatus] = useState<ConnectorStatus | null>(null);
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [models, setModels] = useState<Record<string, { value: string; label: string }[]>>({});
   const [claudeOpen, setClaudeOpen] = useState(false);
@@ -29,14 +30,20 @@ export function ConnectorPage({ email, onSignOut }: { email: string; onSignOut: 
   const refresh = useCallback(async () => {
     if (!bridge) return;
     const request = ++version.current;
-    const next = await bridge.connector_status();
-    if (request === version.current) setStatus(next);
+    try {
+      const next = await bridge.connector_status();
+      if (request !== version.current) return;
+      setStatus(next);
+      setPollError(false);
+    } catch {
+      if (request === version.current) setPollError(true);
+    }
   }, [bridge]);
   useEffect(() => {
     const polling: { active: boolean; timer?: ReturnType<typeof setTimeout> } = { active: true };
     const requestCounter = version;
     const poll = async () => {
-      try { await refresh(); } catch { if (polling.active) setError("Could not read the connector. Reopen its connection window to try again."); }
+      await refresh();
       if (polling.active) polling.timer = setTimeout(() => { void poll(); }, 3000);
     };
     if (bridge) void poll();
@@ -94,6 +101,7 @@ export function ConnectorPage({ email, onSignOut }: { email: string; onSignOut: 
       </Suspense></div>}
     </SettingsSection>
     <SettingsNote>Keep this computer awake, online, and the connector running. Closing this window keeps it in the menu bar. Subscription credentials stay on this computer.</SettingsNote>
+    {pollError && <p role="alert" className="text-sm text-destructive-foreground">Could not read the connector. Reopen its connection window to try again.</p>}
     {error && <p role="alert" className="text-sm text-destructive-foreground">{error}</p>}
     <Button variant="ghost" size="sm" disabled={busy.account} onClick={() => { void run("account", onSignOut); }}>Disconnect Anteroom account</Button>
   </main></div>;

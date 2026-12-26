@@ -209,7 +209,9 @@ def test_another_sellers_notice_never_shows_that_sellers_progress(hosted, monkey
     woke_alice, alice_saw, intruder = asyncio.run(scenario())
     assert woke_alice == 1  # only Bob's write took a connection
     assert 'Bob private words' not in alice_saw
-    assert isinstance(intruder.error, HTTPException) and intruder.error.status_code == 404
+    assert intruder.error is None
+    assert 'Task not found' in intruder.text()
+    assert intruder.frames[-1] == 'data: [DONE]\n\n'
     assert not any('Bob private words' in frame for frame in intruder.frames)
 
 

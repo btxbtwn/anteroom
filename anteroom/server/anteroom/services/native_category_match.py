@@ -153,13 +153,13 @@ def _parsed(path: str) -> _Path:
     while steps and not _alternatives(steps[-1]):
         steps.pop()
     # The item's own step, then the one right above it when that names an item too.
-    named = [step for step in steps[-2:] if _alternatives(step)] if steps else []
+    named = [step for step in steps[-2:] if _alternatives(step)]
     last = segments(path)[-1] if segments(path) else ""
     return _Path(
         key=_match_key(path),
         department=department(path),
         words=frozenset(words(path)),
-        steps=tuple(reversed(named)) if named and named[-1] == steps[-1] else (),
+        steps=tuple(reversed(named)),
         generic_leaf=not _alternatives(last),
         apparel=bool(segments(path)) and segments(path)[0].casefold() == _APPAREL,
     )

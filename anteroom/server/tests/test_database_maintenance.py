@@ -140,10 +140,6 @@ class TableSizesTest(_DbTest):
         self.assertEqual(sizes, sorted(sizes, key=lambda entry: -(entry["bytes"] or 0)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @pytest.mark.sqlite_only("the Mac's SQLite pool is unbounded; Postgres connections are capped")
 class ConnectionPoolTest(unittest.TestCase):
     def test_a_checkout_never_waits_for_another_session_to_close(self):
@@ -157,3 +153,10 @@ class ConnectionPoolTest(unittest.TestCase):
         finally:
             for connection in held:
                 connection.close()
+
+
+if __name__ == "__main__":
+    from anteroom.database import load_models
+
+    load_models()
+    unittest.main()

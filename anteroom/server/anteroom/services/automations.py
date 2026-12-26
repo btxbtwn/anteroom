@@ -30,6 +30,7 @@ from sqlalchemy import String, cast, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from anteroom.services.marketplace_connections import NAMES as MARKETPLACE_DISPLAY_NAMES
 from anteroom.services import listing_persistence
 from anteroom.models.automation import (
     Automation,
@@ -196,7 +197,7 @@ def draft_prompt(prompt: str, *, timezone: str = "UTC", now: datetime | None = N
 def preview(db: Session, body: dict, *, now: datetime | None = None) -> dict:
     spec = compile_spec(body, now=now, allow_incomplete=True)
     moment = now or utcnow()
-    items = select_items(db, spec, moment, persist_price=False)
+    items = select_items(db, spec, moment)
     affected = [item for item in items if item["include"]]
     return {
         "ready": spec["ready"],
@@ -239,8 +240,6 @@ def proposal_from_block(db: Session, block: str, *, question: str = "", now: dat
 
 
 def _proposal_from_block(db: Session, block: str, *, now: datetime | None = None) -> dict:
-    import json
-
     try:
         data = json.loads(block)
     except ValueError:
@@ -384,7 +383,7 @@ def compile_spec(body: dict, *, now: datetime | None = None, allow_incomplete: b
     }
 
 
-def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str | None = None, persist_price: bool = False) -> list[dict]:
+def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str | None = None) -> list[dict]:
     """Every listing the filters can see, with whether this run would touch it and why not."""
     moment = as_utc(now)
     wanted = set(spec.get("marketplaces") or [])
@@ -435,7 +434,6 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
     )
 
     items = []
-    new_baselines: list[ItemPriceBaseline] = []
     for conv in conversations:
         listing = listings.get(conv.id) or {}
         notes = parse_notes(conv.notes)
@@ -458,11 +456,6 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
             original = first_prices.get(conv.id)
             if original is None:
                 original = price
-            if persist_price and price is not None and original is not None:
-                baselines[conv.id] = original
-                new_baselines.append(
-                    ItemPriceBaseline(conversation_id=conv.id, original_price=original, created_at=_naive(utcnow()))
-                )
         planned = _plan_price(actions, original, price)
         item = {
             "conversation_id": conv.id,
@@ -481,7 +474,7 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
             "skip_reason": None,
         }
         reason = _skip_reason(
-            db, conv, listing, item, filters, wanted, needs_live, moment, automation_id, actions, planned,
+            conv, listing, item, filters, wanted, needs_live, moment, actions, planned,
             conv_id_filter=conv_id_filter,
             has_price_action=has_price_action,
             needs_listing=needs_listing,
@@ -490,9 +483,6 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
         item["skip_reason"] = reason
         item["include"] = reason is None
         items.append(item)
-    if new_baselines:
-        db.add_all(new_baselines)
-        db.commit()
     items.sort(key=lambda item: (not item["include"], item["title"].lower()))
     return items
 
@@ -724,28 +714,6 @@ def approval_snapshot(
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True, default=str).encode()).hexdigest(), targets
 
 
-def live_listing_entries(db: Session, conv_id: str) -> dict:
-    """Each marketplace listing Anteroom knows for this item."""
-    from anteroom.services.marketplace_delist import listings
-
-    return listings(db, conv_id)
-
-
-def should_offer_update_approval(*, local_actions: bool, hold: bool, local_ok: bool, changed: bool) -> bool:
-    """Whether a scheduled run can propose an Update approval at all."""
-    return local_actions and not hold and local_ok and changed
-
-
-def is_live_update_target(entry: object) -> bool:
-    """A live, unsold marketplace entry an Update can be sent to."""
-    return (
-        isinstance(entry, dict)
-        and entry.get("state") == "live"
-        and bool(entry.get("listing_id"))
-        and not entry.get("sold_here")
-    )
-
-
 def update_approval_marketplaces(
     marketplaces: list[str],
     live: dict,
@@ -756,13 +724,19 @@ def update_approval_marketplaces(
     changed: bool,
 ) -> list[str]:
     """Named live marketplaces an Update approval should cover, in seller order."""
-    if not should_offer_update_approval(local_actions=local_actions, hold=hold, local_ok=local_ok, changed=changed):
+    if not (local_actions and not hold and local_ok and changed):
         return []
     result: list[str] = []
     for name in marketplaces:
         if name in result:
             continue
-        if is_live_update_target(live.get(name)):
+        entry = live.get(name)
+        if (
+            isinstance(entry, dict)
+            and entry.get("state") == "live"
+            and entry.get("listing_id")
+            and not entry.get("sold_here")
+        ):
             result.append(name)
     return result
 
@@ -1076,14 +1050,14 @@ def _approval_changes(
     before_price = _number(before.get("price"))
     after_price = _number(after.get("price"))
     price = {"before": before_price, "after": after_price} if before_price != after_price else None
-    market_labels = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
     def before_summary(entries: list[tuple[str, Any]]) -> str | None:
         first = entries[0][1]
         if all(value == first for _name, value in entries):
             return _brief_field(first)
         return "; ".join(
-            f"{market_labels.get(name, name)}: {_brief_field(value) if _brief_field(value) is not None else 'blank'}"
+            f"{MARKETPLACE_DISPLAY_NAMES.get(name, name)}: "
+            f"{_brief_field(value) if _brief_field(value) is not None else 'blank'}"
             for name, value in entries
         )
 
@@ -1721,12 +1695,12 @@ def _plan_price(actions: list[dict], original: float | None, current: float | No
 
 
 def _skip_reason(
-    db, conv, listing, item, filters, wanted, needs_live, now, automation_id, actions, planned,
+    conv, listing, item, filters, wanted, needs_live, now, actions, planned,
     *,
     conv_id_filter: set[str] | None = None,
     has_price_action: bool | None = None,
     needs_listing: bool | None = None,
-    applied_by_conv: dict[str, datetime | None] | None = None,
+    applied_by_conv: dict[str, datetime | None] | None,
 ) -> str | None:
     if (conv.status or "") == "sold":
         return "Sold items are never changed."
@@ -1755,13 +1729,9 @@ def _skip_reason(
             return "It has no listed date."
         if item["age_days"] < min_days:
             return f"Listed {item['age_days']} days, under {filters['min_age_days']}."
-        if automation_id:
-            if applied_by_conv is not None:
-                applied_at = applied_by_conv.get(conv.id)
-                cooled = applied_at is not None and as_utc(applied_at) + timedelta(days=min_days) > as_utc(now)
-            else:
-                cooled = _cooled_down(db, automation_id, conv.id, min_days, now)
-            if cooled:
+        if applied_by_conv is not None:
+            applied_at = applied_by_conv.get(conv.id)
+            if applied_at is not None and as_utc(applied_at) + timedelta(days=min_days) > as_utc(now):
                 return f"Already handled in the last {filters['min_age_days']} days."
     if filters.get("max_age_days") is not None and item["age_days"] is not None and item["age_days"] > int(filters["max_age_days"]):
         return f"Listed {item['age_days']} days, over {filters['max_age_days']}."
@@ -1795,20 +1765,9 @@ def _sold_marketplaces(db: Session, conv_id: str) -> set[str]:
     return sold
 
 
-def _cooled_down(db: Session, automation_id: str, conv_id: str, days: int, now: datetime) -> bool:
-    row = (
-        db.query(AutomationApplication)
-        .filter(AutomationApplication.automation_id == automation_id, AutomationApplication.conversation_id == conv_id)
-        .one_or_none()
-    )
-    if row is None or row.applied_at is None:
-        return False
-    return as_utc(row.applied_at) + timedelta(days=days) > as_utc(now)
-
-
 def _haystack(conv: Conversation, listing: dict) -> str:
     parts = [conv.title or "", listing.get("title"), listing.get("brand"), listing.get("department"), listing.get("category_path"), listing.get("category")]
-    for key in ("ebay_specifics", "poshmark_specifics", "mercari_specifics", "depop_specifics", "etsy_specifics"):
+    for key in _SPECIFICS_KEYS:
         spec = listing.get(key)
         if isinstance(spec, dict):
             path = spec.get("categoryPath") or spec.get("category_path")

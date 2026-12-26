@@ -150,12 +150,6 @@ test('command approval verifier explicitly rejects bridge-config JWT typ', async
 
 test('worker pins config per operation, enforces kill-switches before fetch, and uses configured Poshmark versions', async () => {
   const c = loadWorker();
-  const requests = [];
-  c.fetch = async url => {
-    requests.push(String(url));
-    return reply(200, { data: { styles: [] } });
-  };
-
   // Pin config on an active operation, then mutate store config — running op keeps its pinned snapshot.
   const op = c.claimNativeOperation('poshmark', 'op-1');
   assert.equal(op.config.poshmark.pm_version, BUNDLED_BRIDGE_CONFIG.poshmark.pm_version);

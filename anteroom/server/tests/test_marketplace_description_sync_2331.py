@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
-from contextlib import contextmanager
 
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session
 
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.services import (
@@ -25,15 +24,6 @@ GENERAL = (
     "Flaws:\n- small stain on hem\nSee photos for details.\n\n"
     'Measurements: Pit to pit: 22"; Length: 30"'
 )
-
-
-@contextmanager
-def _db(engine):
-    session = sessionmaker(bind=engine)()
-    try:
-        yield session
-    finally:
-        session.close()
 
 
 def _native_forms() -> dict:
@@ -81,7 +71,7 @@ def _listing(description: str = STALE, *, locks: list[str] | None = None) -> dic
 
 
 def test_general_description_edit_reaches_every_marketplace_and_keeps_locked_copy(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(description="Old general description", locks=["ebay_specifics.description"])
         previous["ebay_specifics"]["description"] = "Seller's own eBay copy"
@@ -126,7 +116,7 @@ def test_unrelated_save_cleans_unlocked_stale_description_copies():
 
 
 def test_generation_syncs_unlocked_marketplace_descriptions_with_flaws_and_measurements(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         ConversationRepo(db).write_notes(conv.id, json.dumps({
             "knownFlaws": "small stain on hem",
@@ -174,7 +164,7 @@ def test_generation_syncs_unlocked_marketplace_descriptions_with_flaws_and_measu
 
 
 def test_automation_general_description_edit_updates_unlocked_marketplace_copies(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(description=STALE, locks=["mercari_specifics.description"])
         previous["mercari_specifics"]["description"] = "Seller's own Mercari copy"
@@ -197,7 +187,7 @@ def test_automation_general_description_edit_updates_unlocked_marketplace_copies
 def test_chat_patch_editing_general_description_updates_unlocked_marketplace_copies(migrated_engine):
     from anteroom.services import chat_listing
 
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(locks=["poshmark_specifics.description"])
         previous["poshmark_specifics"]["description"] = "Seller's own Poshmark copy"
@@ -221,7 +211,7 @@ def test_chat_patch_editing_general_description_updates_unlocked_marketplace_cop
 
 
 def test_direct_update_snapshot_uses_general_for_unlocked_stale_copies_and_keeps_locked(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         listing = _listing(description=GENERAL, locks=["poshmark_specifics.description"])
         listing["poshmark_specifics"]["description"] = "Seller's own Poshmark copy"
@@ -258,7 +248,7 @@ def test_copy_general_action_makes_marketplace_description_follow_again():
 
 
 def test_copy_general_action_leaves_marketplace_description_unlocked(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
         previous["poshmark_specifics"]["description"] = "Poshmark's own copy B"
@@ -287,7 +277,7 @@ def test_copy_general_action_leaves_marketplace_description_unlocked(migrated_en
 
 
 def test_copy_general_action_follows_regeneration(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
         previous["poshmark_specifics"]["description"] = "Poshmark's own copy B"
@@ -321,7 +311,7 @@ def test_copy_general_action_follows_regeneration(migrated_engine):
 
 
 def test_automation_releases_locked_description_matching_old_general(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
         previous["poshmark_specifics"]["description"] = "General copy A"
@@ -340,7 +330,7 @@ def test_automation_releases_locked_description_matching_old_general(migrated_en
 
 
 def test_generation_releases_locked_description_matching_old_general(migrated_engine):
-    with _db(migrated_engine) as db:
+    with Session(migrated_engine) as db:
         conv = ConversationRepo(db).create(title="RedHead L")
         previous = _listing(description="General copy A", locks=["poshmark_specifics.description"])
         previous["poshmark_specifics"]["description"] = "General copy A"

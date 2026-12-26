@@ -11,6 +11,7 @@ struct EbayOffersView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @Environment(SessionStore.self) private var session
+    @State private var loadError: String?
     @State private var status: EbayOffersStatus?
     @State private var form = EbayOffersForm()
     @State private var search = ""
@@ -38,7 +39,7 @@ struct EbayOffersView: View {
                     } footer: {
                         Text("Every 15 minutes, at most one offer per listing a day; US fixed-price listings only.")
                     }
-                    if let error {
+                    if let error = error ?? loadError {
                         Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(WorkspaceStyle.destructive) }
                     }
                     if let notice {
@@ -48,7 +49,7 @@ struct EbayOffersView: View {
                         if status.connected { setup(status) }
                         if let offers { previewSection(offers, status: status) }
                         if !status.history.isEmpty { activity(status.history) }
-                    } else if error == nil {
+                    } else if error == nil && loadError == nil {
                         Section { ProgressView("Reading eBay offers…") }
                     }
                 }
@@ -266,9 +267,13 @@ struct EbayOffersView: View {
 
     private func load() async {
         do {
-            status = try await api.ebayOffers()
+            let next = try await api.ebayOffers()
+            try Task.checkCancellation()
+            status = next
+            loadError = nil
+        } catch let failure where failure.isCancellation {
         } catch {
-            self.error = error.localizedDescription
+            loadError = error.localizedDescription
         }
     }
 
@@ -285,7 +290,7 @@ struct EbayOffersView: View {
 
     private func connect() {
         perform("connect") {
-            let url = try await api.connectEbay()
+            let url = try await api.connectMarketplace("ebay")
             await MarketplaceWebSignIn.run(url, using: webAuthenticationSession, session: session)
         }
     }
@@ -507,7 +512,8 @@ struct PromotionEditorView: View {
 struct PromotionDetailsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let api: AnteroomAPI
-    let automation: PromotionAutomation
+    @State private var automation: PromotionAutomation
+    @State private var loadError: String?
     let maxDailyCap: Int
     let onChange: () -> Void
 
@@ -521,7 +527,7 @@ struct PromotionDetailsView: View {
 
     init(api: AnteroomAPI, automation: PromotionAutomation, maxDailyCap: Int, onChange: @escaping () -> Void) {
         self.api = api
-        self.automation = automation
+        _automation = State(initialValue: automation)
         self.maxDailyCap = maxDailyCap
         self.onChange = onChange
         _form = State(initialValue: PromotionForm(automation: automation))
@@ -540,7 +546,7 @@ struct PromotionDetailsView: View {
                     } footer: {
                         Text(PromotionRunsOn.note)
                     }
-                    if let error {
+                    if let error = error ?? loadError {
                         Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(WorkspaceStyle.destructive) }
                     }
                     listings
@@ -585,7 +591,7 @@ struct PromotionDetailsView: View {
                 if coverage.items.isEmpty {
                     Text("No live \(Marketplaces.name(automation.marketplace)) listings with links in Anteroom.").font(.footnote).foregroundStyle(.secondary)
                 }
-            } else {
+            } else if loadError == nil {
                 ProgressView()
             }
             Button(working == "listings" ? "Saving…" : "Save listings (turns it off)") { saveListings() }
@@ -654,10 +660,13 @@ struct PromotionDetailsView: View {
         do {
             async let readCoverage = api.promotionCoverage(automation.id)
             async let readActivity = api.promotionActivity(automation.id)
-            coverage = try await readCoverage
-            activity = try await readActivity
+            let result = try await (readCoverage, readActivity)
+            try Task.checkCancellation()
+            (coverage, activity) = result
+            loadError = nil
+        } catch let failure where failure.isCancellation {
         } catch {
-            self.error = error.localizedDescription
+            loadError = error.localizedDescription
         }
     }
 
@@ -675,7 +684,11 @@ struct PromotionDetailsView: View {
     private func saveListings() {
         switch form.body(maxDailyCap: maxDailyCap) {
         case .failure(let failure): error = failure.message
-        case .success(let body): perform("listings") { try await api.savePromotionAutomation(body, id: automation.id) }
+        case .success(let body):
+            perform("listings") {
+                try await api.savePromotionAutomation(body, id: automation.id)
+                automation.recordListings(body)
+            }
         }
     }
 

@@ -12,7 +12,7 @@
  *   3. NoBlindDoublePublish — cannot enter "publishing" from "unknown" without
  *      an intervening confirmed check or seller reset/mark.
  *   4. MonotonicSellerTruth — a seller mark committed after a check opened is
- *      never overwritten by a stale unconfirmed check result.
+ *      never overwritten by a stale check result.
  *)
 EXTENDS Integers, FiniteSets
 
@@ -124,11 +124,11 @@ SettleCheck(mach, m, outcome) ==
     /\ checkMarkSnap' = [checkMarkSnap EXCEPT ![m] = -1]
     /\ UNCHANGED <<delistActive, delistOwner, sellerMarkGen>>
 
-\* Seller marks listed/not_listed under listing_mode.guard when no job is running on m and no delist runs.
+\* Seller marks listed/not_listed under listing_mode.guard even while a read-only Check is awaiting a result.
 SellerMark(m, newState) ==
     /\ newState \in {"published", "not_saved"}
     /\ ~delistActive
-    /\ activeJob[m] = "none"
+    /\ activeJob[m] \in {"none", "check"}
     /\ sellerMarkGen[m] < 2
     /\ recState' = [recState EXCEPT ![m] = newState]
     /\ sellerMarkGen' = [sellerMarkGen EXCEPT ![m] = @ + 1]
@@ -173,8 +173,8 @@ Next ==
             \/ SettleCheck(mach, m, "published")
             \/ SettleCheck(mach, m, "not_saved")
             \/ SettleCheck(mach, m, "unknown")
-            \/ WatchdogInterruptMarket(m)
     \/ \E m \in Markets :
+        \/ WatchdogInterruptMarket(m)
         \/ SellerMark(m, "published")
         \/ SellerMark(m, "not_saved")
 
@@ -194,6 +194,14 @@ NoOrphanedLiveLease ==
 
 PublishingHasActiveListJob ==
     \A m \in Markets : (recState[m] = "publishing") =>
-        (activeJob[m] = "list" \/ (activeJob[m] = "none" /\ FALSE))
+        activeJob[m] = "list"
+
+NoBlindDoublePublish ==
+    [][\A m \in Markets : recState[m] = "unknown" => recState'[m] # "publishing"]_vars
+
+MonotonicSellerTruth ==
+    [][\A m \in Markets :
+        (activeJob[m] = "check" /\ activeJob'[m] = "none" /\
+         sellerMarkGen[m] # checkMarkSnap[m]) => recState'[m] = recState[m]]_vars
 
 =============================================================================

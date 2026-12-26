@@ -52,7 +52,6 @@ export interface BulkReviewRow extends BulkReviewToken {
 export interface BulkEditResult { applied: { conversation_id: string; revision_id: string; valid: boolean }[]; skipped: { conversation_id: string; reason: string }[] }
 
 const NUMERIC_FIELDS = new Set<BulkField>(["price", "cost", "quantity", "weight_lb", "weight_oz"]);
-const CLEARABLE_TEXT = new Set<BulkField>(["description", "brand", "sku", "secondaryColor", "department", "package_dimensions_in", "zipCode"]);
 
 export function bulkEditsFromInputs(fields: Partial<Record<BulkField, string>>, labelsMode: ListMode, labelsText: string, extras?: BulkExtras): BulkEdits {
   const values: BulkEdits["values"] = {};
@@ -63,14 +62,15 @@ export function bulkEditsFromInputs(fields: Partial<Record<BulkField, string>>, 
       if (!text && (field === "cost" || field === "weight_lb" || field === "weight_oz")) { values[field] = null; continue; }
       if (!/^\d+(?:\.\d{1,2})?$/.test(text)) throw new Error(`Enter a valid ${labelForError(field)}.`);
       const number = Number(text);
-      if (number > 1000000 || (field !== "cost" && (!Number.isInteger(number) || number < 1))) {
+      if (field === "weight_lb" || field === "weight_oz") {
+        if (!Number.isInteger(number) || number > 10000) throw new Error(`${labelForError(field)} must be a whole number from 0 to 10000.`);
+      } else if (number > 1000000 || (field !== "cost" && (!Number.isInteger(number) || number < 1))) {
         throw new Error(`${labelForError(field)} must be a positive whole number up to 1000000.`);
       }
       values[field] = number;
     } else {
       if (!text && (field === "title" || field === "size")) throw new Error(`${field} cannot be empty.`);
       if (!text && (field === "condition" || field === "primaryColor")) throw new Error(`Choose a ${field === "condition" ? "condition" : "primary color"}.`);
-      if (!text && !CLEARABLE_TEXT.has(field)) throw new Error(`Replacing ${labelForError(field)} cannot be blank.`);
       if (field === "package_dimensions_in" && text && !/^\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?$/i.test(text)) {
         throw new Error("Enter package dimensions in inches like 13x10x3.");
       }
@@ -122,6 +122,12 @@ export function bulkPriceChangeFromInputs(mode: BulkPriceMode, direction: "decre
   return { mode, value: direction === "decrease" ? -amount : amount };
 }
 
+export function isMultiValueField(marketplace: string, folded: string): boolean {
+  return (marketplace === "depop" && ["style", "occasion", "material", "type", "fit", "bodyfit", "attributebottomstyle"].includes(folded))
+    || (marketplace === "ebay" && ["features", "accents"].includes(folded))
+    || (marketplace === "etsy" && ["materials", "tags"].includes(folded));
+}
+
 /** Parse one marketplace field value into the JSON value the bulk edit sends. */
 export function marketplaceFieldValue(marketplace: string, field: string, raw: string): unknown {
   if (raw === "__clear__") return null;
@@ -140,10 +146,7 @@ export function marketplaceFieldValue(marketplace: string, field: string, raw: s
   }
   if (["lotsize", "quantity", "shippingprice", "minprice", "maxprice", "originalprice"].includes(folded)
       && /^\d+(?:\.\d{1,2})?$/.test(text)) return Number(text);
-  const multi = (marketplace === "depop" && ["style", "occasion", "material", "type", "fit", "bodyfit", "attributebottomstyle"].includes(folded))
-    || (marketplace === "ebay" && ["features", "accents"].includes(folded))
-    || (marketplace === "etsy" && ["materials", "tags"].includes(folded));
-  if (multi) return [...new Set(text.split(",").map((item) => item.trim()).filter(Boolean))];
+  if (isMultiValueField(marketplace, folded)) return splitList(text);
   return text;
 }
 export function bulkReviewTokens(rows: BulkReviewRow[]): BulkReviewToken[] {

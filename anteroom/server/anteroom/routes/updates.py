@@ -34,7 +34,7 @@ async def _after_app_replace(result: dict, cancelled_jobs: list[str]) -> dict:
         packaged = bool(result.get("packaged"))
         if not packaged:
             try:
-                install_bundled_extension()
+                await asyncio.to_thread(install_bundled_extension)
             except ChromeBridgeError:
                 pass
             from anteroom.services.extension_connection import request_extension_reload
@@ -55,13 +55,13 @@ def update_status():
 
 @router.post("/apply")
 async def apply_update():
-    cancelled_jobs = await in_worker_session(_cancel_leftover_jobs)
     try:
-        result = update_service.apply_update()
+        result = await asyncio.to_thread(update_service.apply_update)
     except UpdateBlocked as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
+    cancelled_jobs = await in_worker_session(_cancel_leftover_jobs) if result.get("updated") else []
     return await _after_app_replace(result, cancelled_jobs)
 
 
@@ -84,25 +84,25 @@ async def download_update():
 async def restart_with_update():
     if update_service.update_progress().get("status") != "downloaded":
         raise HTTPException(409, "Download the update before restarting to install it.")
-    cancelled_jobs = await in_worker_session(_cancel_leftover_jobs)
     try:
-        result = update_service.install_prepared_update()
+        result = await asyncio.to_thread(update_service.install_prepared_update)
     except UpdateBlocked as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
+    cancelled_jobs = await in_worker_session(_cancel_leftover_jobs) if result.get("updated") else []
     return await _after_app_replace(result, cancelled_jobs)
 
 
 @router.post("/reinstall")
 async def reinstall_app():
-    cancelled_jobs = await in_worker_session(_cancel_leftover_jobs)
     try:
-        result = update_service.reinstall_app()
+        result = await asyncio.to_thread(update_service.reinstall_app)
     except UpdateBlocked as exc:
         raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
+    cancelled_jobs = await in_worker_session(_cancel_leftover_jobs) if result.get("updated") else []
     return await _after_app_replace(result, cancelled_jobs)
 
 

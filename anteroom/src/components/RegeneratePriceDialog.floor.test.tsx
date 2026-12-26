@@ -88,6 +88,21 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+it("disables Cancel while the price change is saving", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  client.setQueryData(["price-drop-preview", "coat"], floorPreview());
+  vi.mocked(api.listings.applyPriceDrop).mockReturnValue(new Promise(() => {}));
+  const host = mount(<QueryClientProvider client={client}>
+    <RegeneratePriceDialog convId="coat" open onClose={vi.fn()} onRewrite={vi.fn()} />
+  </QueryClientProvider>);
+  await settle();
+  click(host, "Confirm");
+  await settle();
+  expect(host.textContent).toContain("Saving…");
+  expect([...host.querySelectorAll("button")].find(button => button.textContent === "Cancel")?.disabled).toBe(true);
+  client.clear();
+});
+
 it("single Regenerate restarts from original price and saves with allow_increase", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["price-drop-preview", "coat"], floorPreview());

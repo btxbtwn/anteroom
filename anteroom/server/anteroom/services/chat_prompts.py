@@ -109,8 +109,7 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
     # and the request heuristics read them as the text the seller sees.
     user_message_text = citations_to_plain_text(user_message)
 
-    skill_rules = await asyncio.to_thread(load_skill_rules, user_message_text)
-
+    rules_query = user_message_text
     photo_analysis_text = ""
     comps_text = ""
     evidence: dict = {}
@@ -118,10 +117,7 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
     existing_analysis = latest_photo_analysis(history, fingerprint=fingerprint)
     if photos and existing_analysis and photo_analysis_usable(existing_analysis):
         photo_analysis_text = analysis_with_photo_count(len(photos), existing_analysis)
-        skill_rules = await asyncio.to_thread(
-            load_skill_rules,
-            f"{user_message_text}\n{photo_analysis_text}\n{seller_item_details(notes)}",
-        )
+        rules_query = f"{user_message_text}\n{photo_analysis_text}\n{seller_item_details(notes)}"
     elif photos:
         provider = get_photo_provider()
         if provider:
@@ -139,10 +135,7 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
             await in_worker_session(lambda db: ConversationRepo(db).add_message(
                 conv_id, "system", analysis_note, photo_fingerprint=fingerprint))
             photo_analysis_text = analysis_with_photo_count(len(photos), analysis_note)
-            skill_rules = await asyncio.to_thread(
-                load_skill_rules,
-                f"{user_message_text}\n{photo_analysis_text}\n{seller_item_details(notes)}",
-            )
+            rules_query = f"{user_message_text}\n{photo_analysis_text}\n{seller_item_details(notes)}"
             if await asyncio.to_thread(generation_comps_enabled):
                 comps_text = await research_sold_comps(photo_analysis_text, evidence)
             if comps_text:
@@ -151,6 +144,7 @@ async def build_chat_messages(conv_id: str, user_message: str, option_catalog=No
         else:
             photo_analysis_text = analysis_with_photo_count(len(photos), existing_analysis)
 
+    skill_rules = await asyncio.to_thread(load_skill_rules, rules_query)
     comps_block = f"\n\n--- Sold comps ---\n\n{comps_text}\n" if comps_text else ""
 
     from anteroom.services.fill_log import is_missing_fields_request

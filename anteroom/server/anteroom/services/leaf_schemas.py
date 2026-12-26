@@ -22,7 +22,6 @@ from anteroom.services.vendoo_specifics import FieldSpec
 
 log = logging.getLogger("anteroom.leaf_schemas")
 
-LOOKUP_TIMEOUT_SEC = 10.0
 # Condition and colour encodings learned from the seller's own items. Direct
 # listing reads it to encode a marketplace form; nothing writes it any more.
 SCHEMA_FILE = "vendoo-item-schema.json"

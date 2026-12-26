@@ -257,8 +257,7 @@ def record_revision(
             overwrite_compared=bool(paths),
         ))
         return
-    if previous is None:
-        return
+    assert previous is not None
     attempt = _attempt(db, previous)
     if attempt is None:
         return

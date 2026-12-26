@@ -6,6 +6,7 @@ new provider, and it does not publish.
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
@@ -57,6 +58,8 @@ def apply_department(listing: dict, department: str) -> dict:
     stored = "Men" if department.casefold() in {"men", "unisex"} else "Women" if department.casefold() == "women" else label
     ebay["department"] = stored
     align_listing_gender(listing)
+    # The eBay mapping for Unisex must not replace the seller’s General department.
+    listing["department"] = label
     paths = listing.get("marketplace_categories")
     if isinstance(paths, dict):
         listing["marketplace_categories"] = {
@@ -93,7 +96,7 @@ def _apply(db: Session, conv_id: str, department: str) -> str | None:
 
     current = ListingRepo(db).get_current(conv_id)
     revision = ListingRepo(db).get_revision(current.current_revision_id) if current and current.current_revision_id else None
-    listing = dict(revision.listing_json) if revision and isinstance(revision.listing_json, dict) else {}
+    listing = copy.deepcopy(revision.listing_json) if revision and isinstance(revision.listing_json, dict) else {}
     apply_department(listing, department)
     try:
         save_listing_edit(conv_id, listing, db, expected_revision_id=revision.id if revision else "")

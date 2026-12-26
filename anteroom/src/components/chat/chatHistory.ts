@@ -8,7 +8,7 @@ interface Dated {
 }
 
 /** The server writes naive UTC timestamps. */
-function parse(value: string | null | undefined): Date | null {
+export function parseTimestamp(value: string | null | undefined): Date | null {
   if (!value) return null;
   const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`;
   const date = new Date(iso);
@@ -16,7 +16,7 @@ function parse(value: string | null | undefined): Date | null {
 }
 
 function lastActive(chat: Dated): Date | null {
-  return parse(chat.updated_at) ?? parse(chat.created_at);
+  return parseTimestamp(chat.updated_at) ?? parseTimestamp(chat.created_at);
 }
 
 /** Whole local calendar days from `date` to `now`. */

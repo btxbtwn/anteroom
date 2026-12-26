@@ -13,7 +13,6 @@ import { BulkActionBar, BulkRunBanner } from "./BulkSelection";
 
 function bar(hosted: boolean, edits = false, selected: string[] = ["coat"]) {
   const client = new QueryClient();
-  client.setQueryData(["settings-ui"], { vendoo_enabled: !hosted });
   const content = <BulkActionBar bulk={{ run: null, running: false } as BulkRegenerate}
     selection={{ selectedIds: new Set(selected), regenerateIds: selected } as ListingSelection} eligibleIds={["coat", "hat"]} />;
   return renderToStaticMarkup(<QueryClientProvider client={client}>{hosted

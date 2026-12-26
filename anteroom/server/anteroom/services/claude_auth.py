@@ -144,20 +144,27 @@ class LoginTerminal:
             raise RuntimeError(f"Claude Code is not installed. Install it with: {INSTALL_COMMAND}")
         forget_status()
         self._fd, child = pty.openpty()
-        self.resize(cols, rows)
         try:
-            self.process = subprocess.Popen(
-                [cli, "auth", "login", "--claudeai"],
-                stdin=child,
-                stdout=child,
-                stderr=child,
-                start_new_session=True,
-                env={**os.environ, "TERM": "xterm-256color"},
-            )
-        finally:
-            os.close(child)
-        self._output: asyncio.Queue[bytes | None] = asyncio.Queue()
-        asyncio.get_running_loop().add_reader(self._fd, self._on_readable)
+            try:
+                self.resize(cols, rows)
+                self.process = subprocess.Popen(
+                    [cli, "auth", "login", "--claudeai"],
+                    stdin=child,
+                    stdout=child,
+                    stderr=child,
+                    start_new_session=True,
+                    env={**os.environ, "TERM": "xterm-256color"},
+                )
+            finally:
+                os.close(child)
+            self._output: asyncio.Queue[bytes | None] = asyncio.Queue()
+            asyncio.get_running_loop().add_reader(self._fd, self._on_readable)
+        except BaseException:
+            os.close(self._fd)
+            if hasattr(self, "process"):
+                self.process.kill()
+                self.process.wait(timeout=5)
+            raise
 
     def _on_readable(self) -> None:
         try:

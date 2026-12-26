@@ -17,7 +17,7 @@ from anteroom.database import Base, get_db, load_models
 from anteroom.models.ad_spend import AdSpend
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.routes import assistant as assistant_route
-from anteroom.services import assistant_changes, assistant_memory, business_assistant
+from anteroom.services import assistant_memory, business_assistant
 
 NOW = datetime(2026, 10, 1, tzinfo=UTC)
 FAILED = re.compile(r"Lookup \w+ failed: ")
@@ -323,7 +323,14 @@ def test_a_question_is_sent_with_the_brief_and_earlier_turns(workspace):
 
 
 def test_every_way_a_model_writes_a_lookup_is_read_as_one():
-    sql = business_assistant.lookup_sql
+    def sql(reply):
+        found = business_assistant.find_lookups(reply)
+        if not found:
+            return None
+        lookup, = found
+        assert lookup.kind == "sql"
+        return lookup.body
+
     assert sql("  ```sql\n-- sales by size\nSELECT 1\n```") == "-- sales by size\nSELECT 1"
     assert sql("```SQL\nSELECT 2") == "SELECT 2"
     # Words before the block, the query on the fence line, another language tag, or no tag at all.
@@ -760,12 +767,12 @@ def test_changes_studio_cannot_read_say_so_and_propose_nothing(workspace, monkey
         assert "nothing is waiting for review" in response.text
 
 
-def test_only_a_changes_fence_is_held_back():
-    assert assistant_changes.visible_text("Use `code` and ``") == "Use `code` and "
-    assert assistant_changes.visible_text("```\ntable\n```\nDone. ```chang") == "```\ntable\n```\nDone. "
-    assert assistant_changes.visible_text("Done.\n```Changes\n[") == "Done.\n"
-    assert assistant_changes.split_reply("Just words. ```") == ("Just words. ```", None)
-    assert assistant_changes.split_reply("Words\n```changes\n[1]") == ("Words\n", "[1]")
+def test_changes_fence_is_held_back():
+    assert assistant_memory.visible_text("Use `code` and ``") == "Use `code` and "
+    assert assistant_memory.visible_text("```\ntable\n```\nDone. ```chang") == "```\ntable\n```\nDone. "
+    assert assistant_memory.visible_text("Done.\n```Changes\n[") == "Done.\n"
+    assert assistant_memory.peel("Just words. ```") == ("Just words. ```", None, None, None, None)
+    assert assistant_memory.peel("Words\n```changes\n[1]") == ("Words", None, "[1]", None, None)
 
 
 def test_sizing_out_of_step_is_pointed_out_and_one_size_fixes_every_form(workspace, monkeypatch):
@@ -1297,11 +1304,10 @@ def test_concurrent_lease_loss_waits_for_save_confirmation(monkeypatch, caplog, 
     caplog.set_level('INFO', logger='anteroom.assistant')
 
     async def exercise():
-        saving, release = asyncio.Event(), asyncio.Event()
+        release = asyncio.Event()
 
         async def answer(journal, *_, settle, **kwargs):
             journal.publish('data: answer\n\n')
-            saving.set()
             await release.wait()
             # The append took frames before settle started.
             settle(None, None)

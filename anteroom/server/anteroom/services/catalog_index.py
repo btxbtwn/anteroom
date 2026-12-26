@@ -13,17 +13,19 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import copy_context
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from anteroom.config import extension_source_dir, skills_dir, user_data_root
 from anteroom.models.catalog import CategorySchema, CategoryTree, CategoryTreeNode
+from anteroom.services.category_lookup import SEARCH_STOPWORDS
 from anteroom.services.category_tree import MARKETPLACES
 from anteroom.services.category_tree_seed import bundled_trees
 
@@ -100,8 +102,7 @@ _META_RE = re.compile(
     r"|^general_path:\s*(?P<general_path>.+?)\s*$"
     r"|^field:\s*(?P<field>.+?)\s*$"
     r"|^symbol:\s*(?P<symbol>.+?)\s*$"
-    r"|^line:\s*(?P<line>\d+)\s*$"
-    r"|^title:\s*(?P<title>.+?)\s*$",
+    r"|^line:\s*(?P<line>\d+)\s*$",
     re.M,
 )
 _HEADING_RE = re.compile(r"(?m)^#{1,3}\s+.+$")
@@ -363,9 +364,7 @@ def _chunk_markdown(text: str) -> list[tuple[str, str]]:
 
 def _marketplace_from_script(path: Path) -> str:
     name = path.stem.casefold().split("-")[0]
-    if name in MARKETPLACES or name == "vendoo":
-        return "general" if name == "vendoo" else name
-    return "extension"
+    return _FORM_MARKETPLACE.get(name, "extension")
 
 
 def _materialize_fill_helpers(root: Path) -> int:
@@ -875,7 +874,7 @@ def ensure_catalog_index(db: Session) -> dict[str, Any]:
 def _parse_doc(content: str) -> dict[str, str]:
     parsed = {
         "kind": "", "marketplace": "", "id": "", "path": "", "general_path": "",
-        "field": "", "symbol": "", "line": "", "title": "",
+        "field": "", "symbol": "", "line": "",
     }
     for match in _META_RE.finditer(content or ""):
         for key, value in match.groupdict().items():
@@ -895,8 +894,7 @@ def _body_after_meta(content: str) -> str:
     return str(content or "").strip()
 
 
-def _verify_category(db: Session, marketplace: str, category_id: str, path_prefix: str = "") -> dict | None:
-    node = db.get(CategoryTreeNode, (marketplace, category_id))
+def _format_category_node(node: CategoryTreeNode | None, path_prefix: str = "") -> dict | None:
     if node is None or not node.is_leaf or node.has_children:
         return None
     if path_prefix and not node.path.startswith(path_prefix.rstrip() + " >") and node.path != path_prefix:
@@ -910,12 +908,7 @@ def _verify_category(db: Session, marketplace: str, category_id: str, path_prefi
     }
 
 
-def _verify_schema(db: Session, schema_id: str, general_path: str = "") -> dict | None:
-    row = None
-    if schema_id:
-        row = db.get(CategorySchema, schema_id)
-    if row is None and general_path:
-        row = db.query(CategorySchema).filter_by(general_path=general_path).first()
+def _format_schema_row(row: CategorySchema | None) -> dict | None:
     if row is None:
         return None
     return {
@@ -926,6 +919,63 @@ def _verify_schema(db: Session, schema_id: str, general_path: str = "") -> dict 
         "general_path": row.general_path,
         "fields": row.fields if isinstance(row.fields, list) else [],
     }
+
+
+def _load_category_nodes(
+    db: Session,
+    pairs: Iterable[tuple[str, str]],
+) -> dict[tuple[str, str], CategoryTreeNode]:
+    """Batch-load CategoryTreeNode rows by (marketplace, category_id) without tuple IN."""
+    by_mp: dict[str, set[str]] = {}
+    for mp, category_id in pairs:
+        if mp and category_id:
+            by_mp.setdefault(mp, set()).add(category_id)
+    if not by_mp:
+        return {}
+    predicates = [
+        and_(CategoryTreeNode.marketplace == mp, CategoryTreeNode.category_id.in_(ids))
+        for mp, ids in by_mp.items()
+    ]
+    condition = predicates[0] if len(predicates) == 1 else or_(*predicates)
+    rows = db.query(CategoryTreeNode).filter(condition).all()
+    return {(row.marketplace, row.category_id): row for row in rows}
+
+
+def _load_category_schemas(
+    db: Session,
+    requests: Iterable[tuple[str, str]],
+) -> tuple[dict[str, CategorySchema], dict[str, CategorySchema]]:
+    """Batch-load CategorySchema rows by PK, falling back to general_path only for misses."""
+    req_list = list(requests)
+    schema_ids = {schema_id for schema_id, _general_path in req_list if schema_id}
+    by_id: dict[str, CategorySchema] = {}
+    if schema_ids:
+        for row in db.query(CategorySchema).filter(CategorySchema.id.in_(schema_ids)).all():
+            by_id[row.id] = row
+
+    fallback_paths = {
+        general_path
+        for schema_id, general_path in req_list
+        if general_path and (not schema_id or schema_id not in by_id)
+    }
+    by_general_path: dict[str, CategorySchema] = {}
+    if fallback_paths:
+        for row in db.query(CategorySchema).filter(CategorySchema.general_path.in_(fallback_paths)).all():
+            by_general_path.setdefault(row.general_path, row)
+    return by_id, by_general_path
+
+
+def _verify_category(db: Session, marketplace: str, category_id: str, path_prefix: str = "") -> dict | None:
+    return _format_category_node(db.get(CategoryTreeNode, (marketplace, category_id)), path_prefix)
+
+
+def _verify_schema(db: Session, schema_id: str, general_path: str = "") -> dict | None:
+    row = None
+    if schema_id:
+        row = db.get(CategorySchema, schema_id)
+    if row is None and general_path:
+        row = db.query(CategorySchema).filter_by(general_path=general_path).first()
+    return _format_schema_row(row)
 
 
 def _verify_option(meta: dict[str, str], content: str) -> dict | None:
@@ -1034,14 +1084,9 @@ def _lexical_docs(
 
 
 # Tokens that pollute category search when the query is a raw photo-analysis dump.
-_LEXICAL_STOPWORDS = frozenset({
-    "photo", "photos", "photograph", "photographed", "photography", "analysis", "detailed",
-    "images", "image", "background", "visible", "appears", "appear", "seller", "details",
-    "json", "condition", "notes", "please", "classify", "product", "type", "across",
-    "marketplaces", "additional", "observations", "lighting", "wrinkles", "removed",
-    "pair", "flat", "white", "show", "shows", "shown", "item", "based", "about",
+_LEXICAL_STOPWORDS = SEARCH_STOPWORDS | {
     "the", "and", "with", "from", "this", "that", "for", "are", "was", "were", "have",
-})
+}
 
 
 def _lexical_tokens(query: str) -> list[str]:
@@ -1185,6 +1230,9 @@ def search_catalog(
                 log.exception("semble catalog search failed; using lexical fallback")
         if len(indexes) > 1:
             raw.sort(key=lambda item: -float(getattr(item, "score", 0.0) or 0.0))
+        parsed_hits: list[tuple[Any, dict[str, str], str]] = []
+        cat_pairs: list[tuple[str, str]] = []
+        schema_reqs: list[tuple[str, str]] = []
         for item in raw:
             chunk = getattr(item, "chunk", None)
             content = getattr(chunk, "content", "") if chunk is not None else ""
@@ -1195,7 +1243,29 @@ def search_catalog(
             mp = meta.get("marketplace") or ""
             if marketplace and mp and mp != marketplace:
                 continue
-            verified = _verify_hit(db, meta, content, path_prefix)
+            parsed_hits.append((item, meta, content))
+            if hit_kind == "category":
+                cat_pairs.append((mp, meta.get("id") or ""))
+            elif hit_kind == "schema":
+                schema_reqs.append((meta.get("id") or "", meta.get("general_path") or ""))
+
+        nodes_by_key = _load_category_nodes(db, cat_pairs) if cat_pairs else {}
+        schemas_by_id, schemas_by_path = _load_category_schemas(db, schema_reqs) if schema_reqs else ({}, {})
+
+        for item, meta, content in parsed_hits:
+            hit_kind = meta.get("kind") or ""
+            if hit_kind == "category":
+                node = nodes_by_key.get((meta.get("marketplace") or "", meta.get("id") or ""))
+                verified = _format_category_node(node, path_prefix)
+            elif hit_kind == "schema":
+                schema_id = meta.get("id") or ""
+                general_path = meta.get("general_path") or ""
+                row = schemas_by_id.get(schema_id) if schema_id else None
+                if row is None and general_path:
+                    row = schemas_by_path.get(general_path)
+                verified = _format_schema_row(row)
+            else:
+                verified = _verify_hit(None, meta, content, path_prefix)
             if not verified:
                 continue
             key = (verified["kind"], verified.get("marketplace") or "", verified.get("id") or verified.get("path") or "")

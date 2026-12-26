@@ -124,10 +124,10 @@ struct EbayActionSheet: View {
                 case .url:
                     TextField(field.label, text: binding).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 case .dateTime:
-                    DatePicker(field.label, selection: dateBinding(binding, format: "yyyy-MM-dd'T'HH:mm", utc: false))
+                    DatePicker(field.label, selection: dateBinding(binding))
                         .labelsHidden()
                 case .date:
-                    DatePicker(field.label, selection: dateBinding(binding, format: "yyyy-MM-dd", utc: true), displayedComponents: .date)
+                    DatePicker(field.label, selection: dateBinding(binding, dayOnly: true), displayedComponents: .date)
                         .labelsHidden()
                 case .text:
                     TextField(field.label, text: binding)
@@ -138,11 +138,8 @@ struct EbayActionSheet: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func dateBinding(_ text: Binding<String>, format: String, utc: Bool) -> Binding<Date> {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = utc ? TimeZone(identifier: "UTC") : .current
-        formatter.dateFormat = format
+    private func dateBinding(_ text: Binding<String>, dayOnly: Bool = false) -> Binding<Date> {
+        let formatter = EbayActionDates.formatter(dayOnly: dayOnly)
         return Binding(get: { formatter.date(from: text.wrappedValue) ?? Date() },
                        set: { text.wrappedValue = formatter.string(from: $0) })
     }
@@ -169,11 +166,12 @@ struct EbayActionSheet: View {
         Section("Review") {
             ForEach(Array(review.summary.enumerated()), id: \.offset) { _, line in Text(line) }
         }
-        if let expiry = ISO8601DateFormatter().date(from: review.expiresAt) ?? Self.fractional.date(from: review.expiresAt) {
+        if let expiry = Self.whole.date(from: review.expiresAt) ?? Self.fractional.date(from: review.expiresAt) {
             Section { Text("This review expires at \(expiry.formatted(date: .omitted, time: .shortened)).").font(.footnote).foregroundStyle(.secondary) }
         }
     }
 
+    private static let whole = ISO8601DateFormatter()
     private static let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

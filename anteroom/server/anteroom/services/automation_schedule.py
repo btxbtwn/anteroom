@@ -87,10 +87,8 @@ def parse_cron(expression: str) -> dict:
         number = int(part.strip())
         if number in {0, 7}:
             weekdays.append(6)
-        elif 1 <= number <= 6:
-            weekdays.append(number - 1)
         else:
-            raise ScheduleError("Cron weekdays are 0–7, with 0 and 7 meaning Sunday.")
+            weekdays.append(number - 1)
     return {"kind": "weekly", "time": clock, "weekdays": sorted(set(weekdays))}
 
 

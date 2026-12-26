@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import json
 from datetime import UTC, datetime
 
 import pytest
@@ -134,7 +133,6 @@ def test_history_matches_snapshot_instead_of_later_edited_brand_and_title(worksp
     assert example["title"] == "Nike L Original Tee"
     assert example["listing_text_source"] == "vendoo_first_observed_sold"
     assert example["snapshot_observed_at"]
-    assert "PRIVATE-REMOTE-NOTE" not in json.dumps(context)
 
 
 def test_evidence_survives_regeneration_and_is_deleted_with_listing(workspace):

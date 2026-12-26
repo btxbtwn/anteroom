@@ -312,7 +312,7 @@ class MarketplaceListingRepo:
             if state in LIVE_STATES and observed_inactive(observation, listing_id):
                 # Only set when true: the contract's default is False.
                 record["inactive"] = True
-            if state in LIVE_STATES and (marketplace != "depop" or state != "published" or (url is not None and url != "")):
+            if effective_state in LIVE_STATES:
                 revisions = live_revs.setdefault(conversation_id, set())
                 if revision_id:
                     revisions.add(revision_id)

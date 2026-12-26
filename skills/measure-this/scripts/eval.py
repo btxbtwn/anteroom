@@ -53,7 +53,7 @@ def score(manifest: dict, first: dict, second: dict) -> dict:
         for measure in case["measures"]:
             reads = (first.get(case["id"], {}).get(measure), second.get(case["id"], {}).get(measure))
             settled = settle_one(*reads)
-            truth = case["truth"].get(measure)
+            truth = (case.get("truth") or {}).get(measure)
             row = {"case": case["id"], "measure": measure, "truth": truth, **settled}
             if truth is not None and settled["status"] == "accepted":
                 row["error"] = round(settled["value"] - truth, 3)
@@ -187,8 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     scorer.add_argument("--manifest", type=Path, required=True)
     scorer.add_argument("--reads", type=Path, nargs=2, required=True)
     runner = commands.add_parser("run-provider", help="run measure_read against the manifest")
-    runner.add_argument("--manifest", type=Path, required=True)
-    runner.add_argument("--max-confidently-wrong", type=float, default=MAX_CONFIDENTLY_WRONG_SHARE)
+    runner.add_argument("--manifest", type=Path, default=argparse.SUPPRESS)
+    runner.add_argument("--max-confidently-wrong", type=float, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.run_provider or args.command == "run-provider":

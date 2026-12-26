@@ -289,7 +289,6 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.assertEqual(self.client.post(f"{self.base}/ebay/mark", json={"state": "listed", "url": URLS["ebay"]}).status_code, 200)
 
     def test_a_direct_listing_matches_relay_sales(self):
-        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
         from anteroom.services.relay_sales import find_listing
 
         self.conv.notes = merge_notes(self.conv.notes, {"vendooListingUrls": {}})
@@ -317,7 +316,6 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.assertEqual(self.client.post(f"{self.base}/ebay/mark", json={"state": "gone"}).status_code, 400)
 
     def test_marks_settle_unconfirmed_records_and_wait_only_for_a_running_one(self):
-        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
         from anteroom.services.api_job_lock import claim_api_job, release_api_job
 
         records = MarketplaceListingRepo(self.db)
@@ -342,7 +340,6 @@ class MarketplaceDelistTest(unittest.TestCase):
 
     def test_marking_listed_revives_a_record_reset_to_draft(self):
         """A publish Anteroom could not confirm is reset to draft; the seller's Looked mark still makes it live."""
-        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
         from anteroom.services.native_marketplaces import reset
 
         records = MarketplaceListingRepo(self.db)
@@ -359,8 +356,6 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.assertIn("depop", self.client.get(f"{self.base}").json())
 
     def test_marking_sold_does_not_revive_a_settled_draft(self):
-        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
-
         records = MarketplaceListingRepo(self.db)
         self.conv.notes = merge_notes(self.conv.notes, {"vendooListingUrls": {}})
         self.db.commit()
@@ -422,8 +417,6 @@ class MarketplaceDelistTest(unittest.TestCase):
         self.assertEqual(self._status(), "draft")
 
     def test_delist_everywhere_moves_directly_listed_item_to_draft(self):
-        from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
-
         for marketplace, url in URLS.items():
             MarketplaceListingRepo(self.db).save(self.conv.id, marketplace, {
                 "state": "published", "listing_url": url, "listing_id": listing_id(marketplace, url)})

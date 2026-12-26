@@ -370,14 +370,9 @@ def call_timeout(payload: Any, default: float) -> float:
 
 def pending_lot_media(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """``(tool_result, media_spec)`` pairs waiting to fetch external lot media after the DB session closes."""
-    pending: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for response in body if isinstance(body, list) else [body]:
-        result = response.get("result") if isinstance(response, dict) else None
-        if isinstance(result, dict):
-            for item in result.get("content", []):
-                if isinstance(item, dict) and _MEDIA_PLACEHOLDER in item:
-                    pending.append((result, item[_MEDIA_PLACEHOLDER]))
-    return pending
+    from anteroom.services.mcp_http import pending_results
+
+    return pending_results(body, _MEDIA_PLACEHOLDER)
 
 
 async def finish_lot_media(

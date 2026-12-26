@@ -238,8 +238,6 @@ def statuses(
     from anteroom.services.marketplace_delist import MARKETPLACES, removed_marketplaces
 
     ids = {conv_id for conv_id, _notes in conversations}
-    if not ids:
-        return {}
     if not whole_shop and len(ids) > 500:
         result = {}
         for start in range(0, len(conversations), 500):
@@ -287,25 +285,14 @@ def statuses(
     # established quantity == 1 (exact match with max(1, quantities.get(id, 1))).
     # Checking only conversations that ever held quantity > 1 avoids large VALUES CTE
     # window scans across single-quantity thrift inventory.
-    if whole_shop:
-        multi_ids = {
-            conv_id
-            for (conv_id,) in db.execute(
-                select(ListingRevision.conversation_id)
-                .where(ListingRevision.inventory_quantity > 1)
-                .distinct()
-            )
-            if conv_id in ids
-        }
-    else:
-        multi_ids = {
-            conv_id
-            for (conv_id,) in db.execute(
-                select(ListingRevision.conversation_id)
-                .where(ListingRevision.conversation_id.in_(ids), ListingRevision.inventory_quantity > 1)
-                .distinct()
-            )
-        }
+    multi_query = (
+        select(ListingRevision.conversation_id)
+        .where(ListingRevision.inventory_quantity > 1)
+        .distinct()
+    )
+    if not whole_shop:
+        multi_query = multi_query.where(ListingRevision.conversation_id.in_(ids))
+    multi_ids = {conv_id for (conv_id,) in db.execute(multi_query) if conv_id in ids}
     if multi_ids:
         if len(multi_ids) > 500:
             quantities: dict[str, int] = {}

@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { ConversationActivity, Job } from "../../api/types";
+import { isActiveProbe } from "../../api/polling";
 import { isStreamError } from "./assistantDisplay";
 import {
   consumeResponseSse,
@@ -76,15 +77,10 @@ export function useChatStream({
       const probe = [
         ...(queryClient.getQueryData<Job[]>(["jobs"]) || []),
         ...(queryClient.getQueryData<Job[]>(["jobs", convId]) || []),
-      ].find(
-        (j) =>
-          j.conversation_id === convId
-          && j.mode === "schema_probe"
-          && ["queued", "awaiting_extension", "dispatched"].includes(String(j.status || "")),
-      );
+      ].find((job) => isActiveProbe(job, convId));
       return {
         action: "generate" as const,
-        lastStatus: live.streamStatus || initialStatus,
+        lastStatus: live.streamStatus?.replace(RECONNECTING, "") || initialStatus,
         probeActive: Boolean(probe),
         probeStep: String(probe?.current_step || ""),
       };
@@ -98,13 +94,7 @@ export function useChatStream({
       // the server answers [DONE] instead of starting a second generation.
       const target = resume ? `${url}${url.includes("?") ? "&" : "?"}resume=1` : url;
       const res = await studioFetch(target, { ...SSE_FETCH, signal: controller.signal });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: "Request failed" }));
-        throw Object.assign(new Error(detailFromResponseBody(err) || "Request failed"), {
-          httpStatus: res.status,
-          body: err,
-        });
-      }
+      if (!res.ok) await throwRequestError(res);
       const { parts, sawDone } = await consumeResponseSse(
         res,
         (event, nextParts) => applySseToLive(convId, event, nextParts),
@@ -300,13 +290,7 @@ export function useChatStream({
           cache: "no-store",
           signal: controller.signal,
         });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: "Request failed" }));
-        throw Object.assign(new Error(detailFromResponseBody(err) || "Request failed"), {
-          httpStatus: res.status,
-          body: err,
-        });
-      }
+      if (!res.ok) await throwRequestError(res);
       taskId = res.headers.get(TASK_HEADER) || taskId;
       return res;
     };
@@ -559,4 +543,12 @@ export function useGenerateRecovery(
       thinkingStarted: false,
     });
   }, [convId, hasListingJson]);
+}
+
+async function throwRequestError(res: Response): Promise<never> {
+  const err = await res.json().catch(() => ({ detail: "Request failed" }));
+  throw Object.assign(new Error(detailFromResponseBody(err) || "Request failed"), {
+    httpStatus: res.status,
+    body: err,
+  });
 }

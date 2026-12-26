@@ -150,7 +150,6 @@ def test_frozen_vendoo_sale_does_not_read_later_note_changes(ledger):
 def test_marketplace_order_keeps_seller_corrections_when_replacing_manual_sale(ledger):
     from decimal import Decimal
 
-    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
     from anteroom.services.order_history import Line, Order, save_orders
 
     slug = "shop-wool-coat-136d"

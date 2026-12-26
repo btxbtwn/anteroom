@@ -463,12 +463,6 @@ def form(listing: dict, shipping_classes: list[dict] | None = None, *, notes: li
                 from anteroom.services.mercari_shipping_label import automatic_instead_message
 
                 label_note = automatic_instead_message(saved_name)
-    else:
-        default = None
-        if not selected:
-            default = offered_for(saved_name) or offered_for("USPS Ground Advantage")
-            if default:
-                selected = str(default["id"])
     if not label_note and persisted_notice:
         label_note = persisted_notice
     if label_note:

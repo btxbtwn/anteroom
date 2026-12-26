@@ -33,7 +33,6 @@ from anteroom.models.ownership import SellerOwned
 # not_saved and draft are resting states the seller can List from; published
 # and pending_review are live; the rest mean an action is running or its result
 # is unconfirmed.
-STATES = ("not_saved", "draft", "saving", "publishing", "updating", "unknown", "published", "pending_review")
 BUSY_STATES = ("saving", "publishing", "updating")
 UNSETTLED_STATES = (*BUSY_STATES, "unknown")
 # Published, or submitted and waiting on the marketplace. Inventory treats both as listed.

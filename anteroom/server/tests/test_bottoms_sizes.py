@@ -230,7 +230,7 @@ class BottomsAndOfferRouteTest(unittest.TestCase):
         self.assertEqual(listing["ebay_specifics"]["inseam"], "30")
         saved = self.client.put(
             f"/api/conversations/{self.conv.id}/listing",
-            json={"expected_revision_id": ConversationRepo(self.db).current_revision_id(self.conv.id) or "", "listing": {**listing, "title": listing["title"]}},
+            json={"expected_revision_id": ConversationRepo(self.db).current_revision_id(self.conv.id) or "", "listing": listing},
         )
         self.assertEqual(saved.status_code, 200, saved.text)
         again = self.client.get(f"/api/conversations/{self.conv.id}/listing").json()["listing"]
@@ -277,8 +277,6 @@ class BottomsAndOfferRouteTest(unittest.TestCase):
             '{"path":"ebay_specifics.bestOffer.minimumOfferPrice","value":15}]}\n```',
         )
         self.assertFalse(saved)
-        from anteroom.repositories.queries import ConversationRepo
-
         notes = [message.text for message in ConversationRepo(self.db).get_messages(self.conv.id)]
         self.assertTrue(any("minimum offer" in note for note in notes), notes)
         kept = ListingRepo(self.db).get_revision(

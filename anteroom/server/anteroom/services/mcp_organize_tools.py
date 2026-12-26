@@ -167,24 +167,17 @@ def _get_labels(db: Session, _args: dict[str, Any], **_kw: Any) -> dict[str, Any
     return {"total": len(labels), "labels": labels}
 
 
-def _rename_label(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    return {"ok": True, **inventory_labels.rename_label(db, args.get("label"), args.get("new_label")),
-            "pushed_to_marketplaces": False}
-
-
-def _delete_label(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    if args.get("confirm") is not True:
-        raise ValueError("Set confirm=true to remove this label from every item that wears it.")
-    return {"ok": True, **inventory_labels.delete_label(db, args.get("label")), "pushed_to_marketplaces": False}
-
-
-def _manage_label(db: Session, args: dict[str, Any], **kw: Any) -> dict[str, Any]:
+def _manage_label(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
     action = args.get("action")
     if action == "rename":
-        return _rename_label(db, args, **kw)
-    if action == "delete":
-        return _delete_label(db, args, **kw)
-    raise ValueError("action is required and must be 'rename' or 'delete'.")
+        result = inventory_labels.rename_label(db, args.get("label"), args.get("new_label"))
+    elif action == "delete":
+        if args.get("confirm") is not True:
+            raise ValueError("Set confirm=true to remove this label from every item that wears it.")
+        result = inventory_labels.delete_label(db, args.get("label"))
+    else:
+        raise ValueError("action is required and must be 'rename' or 'delete'.")
+    return {"ok": True, **result, "pushed_to_marketplaces": False}
 
 
 HANDLERS = {

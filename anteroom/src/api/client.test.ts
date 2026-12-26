@@ -314,42 +314,7 @@ describe("Reading measurements from photos", () => {
   });
 
   it("paces hosted uploads one at a time while letting model reads run concurrently and skipping aborted waiters", async () => {
-    const requests: FakeUploadXhr[] = [];
-    class FakeUploadXhr {
-      status = 0;
-      statusText = "";
-      responseText = "";
-      readyState = 0;
-      aborted = false;
-      sentBody: FormData | null = null;
-      private uploadLoadend: (() => void) | null = null;
-      upload = {
-        addEventListener: (event: string, cb: () => void) => {
-          if (event === "loadend") this.uploadLoadend = cb;
-        },
-      };
-      onreadystatechange: (() => void) | null = null;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      ontimeout: (() => void) | null = null;
-      onabort: (() => void) | null = null;
-      constructor() { requests.push(this); }
-      open() {}
-      setRequestHeader() {}
-      getAllResponseHeaders() { return "Content-Type: application/json\r\n"; }
-      send(body: FormData) { this.sentBody = body; }
-      finishUpload() { this.uploadLoadend?.(); }
-      respond(status: number, body: unknown) {
-        this.status = status;
-        this.responseText = JSON.stringify(body);
-        this.readyState = 4;
-        this.onreadystatechange?.();
-        this.onload?.();
-      }
-      abort() { this.aborted = true; this.onabort?.(); }
-    }
-
-    vi.stubGlobal("XMLHttpRequest", FakeUploadXhr);
+    const { requests } = stubUploads();
     const uninstall = installHostedApiSession({
       seller: "seller-1",
       origin: "https://anteroom.example",
@@ -389,43 +354,7 @@ describe("Reading measurements from photos", () => {
   });
 
   it("pins queued hosted uploads and retries to the submission session when accounts switch", async () => {
-    const sent: Array<{ auth: string | undefined; file: string }> = [];
-    const requests: FakeAuthXhr[] = [];
-    class FakeAuthXhr {
-      headers: Record<string, string> = {};
-      status = 0;
-      statusText = "";
-      responseText = "";
-      readyState = 0;
-      private uploadLoadend: (() => void) | null = null;
-      upload = {
-        addEventListener: (event: string, cb: () => void) => {
-          if (event === "loadend") this.uploadLoadend = cb;
-        },
-      };
-      onreadystatechange: (() => void) | null = null;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      ontimeout: (() => void) | null = null;
-      onabort: (() => void) | null = null;
-      constructor() { requests.push(this); }
-      open() {}
-      setRequestHeader(key: string, value: string) { this.headers[key] = value; }
-      getAllResponseHeaders() { return "Content-Type: application/json\r\nRetry-After: 0\r\n"; }
-      send(body: FormData) {
-        sent.push({ auth: this.headers.Authorization, file: (body.get("files") as File).name });
-      }
-      finishUpload() { this.uploadLoadend?.(); }
-      respond(status: number, body: unknown) {
-        this.status = status;
-        this.responseText = JSON.stringify(body);
-        this.readyState = 4;
-        this.onreadystatechange?.();
-        this.onload?.();
-      }
-      abort() { this.onabort?.(); }
-    }
-    vi.stubGlobal("XMLHttpRequest", FakeAuthXhr);
+    const { requests, sent } = stubUploads(true);
     let uninstall = installHostedApiSession({
       seller: "seller-A",
       origin: "https://anteroom.example",
@@ -470,39 +399,7 @@ describe("Reading measurements from photos", () => {
   });
 
   it("releases the hosted upload gate immediately when aborted during token lookup", async () => {
-    const requests: FakeTokenGateXhr[] = [];
-    class FakeTokenGateXhr {
-      status = 0;
-      statusText = "";
-      responseText = "";
-      readyState = 0;
-      private uploadLoadend: (() => void) | null = null;
-      upload = {
-        addEventListener: (event: string, cb: () => void) => {
-          if (event === "loadend") this.uploadLoadend = cb;
-        },
-      };
-      onreadystatechange: (() => void) | null = null;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      ontimeout: (() => void) | null = null;
-      onabort: (() => void) | null = null;
-      constructor() { requests.push(this); }
-      open() {}
-      setRequestHeader() {}
-      getAllResponseHeaders() { return "Content-Type: application/json\r\n"; }
-      send() {}
-      finishUpload() { this.uploadLoadend?.(); }
-      respond(status: number, body: unknown) {
-        this.status = status;
-        this.responseText = JSON.stringify(body);
-        this.readyState = 4;
-        this.onreadystatechange?.();
-        this.onload?.();
-      }
-      abort() { this.onabort?.(); }
-    }
-    vi.stubGlobal("XMLHttpRequest", FakeTokenGateXhr);
+    const { requests } = stubUploads();
     let tokenCalls = 0;
     let releaseFirstToken!: (token: string | null) => void;
     const uninstall = installHostedApiSession({
@@ -887,3 +784,59 @@ it("aborts a stalled hosted photo upload after the deadline and releases its glo
     vi.unstubAllGlobals();
   }
 });
+
+it("reports upload errors even when a proxy sends HTML", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>", { status: 413 })));
+  try {
+    const file = new File(["fixture"], "large");
+    await expect(api.listingVideos.upload("coat", file)).rejects.toThrow("The video could not be uploaded.");
+    await expect(api.conversations.uploadPhotos("coat", [file])).rejects.toThrow("Upload failed: 413");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+function stubUploads(trackAuth = false) {
+  const sent: Array<{ auth: string | undefined; file: string }> = [];
+  const requests: FakeUploadXhr[] = [];
+  class FakeUploadXhr {
+    headers: Record<string, string> = {};
+    status = 0;
+    statusText = "";
+    responseText = "";
+    readyState = 0;
+    aborted = false;
+    sentBody: FormData | null = null;
+    private uploadLoadend: (() => void) | null = null;
+    upload = {
+      addEventListener: (event: string, cb: () => void) => {
+        if (event === "loadend") this.uploadLoadend = cb;
+      },
+    };
+    onreadystatechange: (() => void) | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    constructor() { requests.push(this); }
+    open() {}
+    setRequestHeader(key: string, value: string) { this.headers[key] = value; }
+    getAllResponseHeaders() { return "Content-Type: application/json\r\n" + (trackAuth ? "Retry-After: 0\r\n" : ""); }
+    send(body: FormData) {
+      this.sentBody = body;
+      if (trackAuth) sent.push({ auth: this.headers.Authorization, file: (body.get("files") as File).name });
+    }
+    finishUpload() { this.uploadLoadend?.(); }
+    respond(status: number, body: unknown) {
+      this.status = status;
+      this.responseText = JSON.stringify(body);
+      this.readyState = 4;
+      this.onreadystatechange?.();
+      this.onload?.();
+    }
+    abort() { this.aborted = true; this.onabort?.(); }
+  }
+
+  vi.stubGlobal("XMLHttpRequest", FakeUploadXhr);
+  return { requests, sent };
+}

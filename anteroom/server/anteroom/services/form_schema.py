@@ -110,10 +110,8 @@ def _scale_matches(item: tuple[str, dict], bucket: str) -> bool:
     if not bucket:
         return False
     scale_id, scale = item
-    return not {bucket}.isdisjoint(
-        {name for name, pattern in _BUCKET_RE.items() if pattern.search(f"{scale_id} {scale.get('display') or ''}")}
-        & _COMPATIBLE[bucket]
-    )
+    text = f"{scale_id} {scale.get('display') or ''}"
+    return any(_BUCKET_RE[name].search(text) for name in _COMPATIBLE[bucket])
 
 
 def form_schema_prompt(listing: dict | None, *, exclude=()) -> str:
@@ -148,6 +146,14 @@ def form_schema_prompt(listing: dict | None, *, exclude=()) -> str:
     )
 
 
+def _form_line(name: str, required: bool, options: list[str]) -> str:
+    line = f"- {name}" + (" (required)" if required else "")
+    if options:
+        shown = ", ".join(options[:12])
+        line += f" — {shown}" + ("…" if len(options) > 12 else "")
+    return line
+
+
 def _cached_form_rows(marketplace: str, category_id: str, listing: dict, load_fields, load_rows) -> list[str]:
     live_key = {"ebay": "ebay_aspects", "etsy": "etsy_properties"}.get(marketplace)
     live = load_rows(live_key, category_id) if live_key else None
@@ -161,21 +167,12 @@ def _cached_form_rows(marketplace: str, category_id: str, listing: dict, load_fi
             if not name or not field_applies(name, listing):
                 continue
             options = [str(value.get("label") or "") for value in row.get("values") or [] if isinstance(value, dict) and value.get("label")]
-            line = f"- {name}" + (" (required)" if row.get("required") else "")
-            if options:
-                shown = ", ".join(options[:12])
-                line += f" — {shown}" + ("…" if len(options) > 12 else "")
-            lines.append(line)
+            lines.append(_form_line(name, bool(row.get("required")), options))
         return lines
     specs = load_fields(marketplace, category_id) or {}
     lines = []
     for spec in specs.values():
         if not field_applies(spec.display, listing):
             continue
-        options = labels_for_spec(spec, listing)
-        line = f"- {spec.display}" + (" (required)" if spec.required else "")
-        if options:
-            shown = ", ".join(options[:12])
-            line += f" — {shown}" + ("…" if len(options) > 12 else "")
-        lines.append(line)
+        lines.append(_form_line(spec.display, spec.required, labels_for_spec(spec, listing)))
     return lines

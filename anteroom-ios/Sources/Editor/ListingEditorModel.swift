@@ -363,15 +363,34 @@ final class ListingEditorModel {
         return failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
+    private func applyListingFields(from document: [String: JSONValue]) {
+        let reloaded = Self.form(from: document)
+        form.fields = reloaded.fields
+        form.price = reloaded.price
+        form.cost = reloaded.cost
+        form.quantity = reloaded.quantity
+        form.weightLb = reloaded.weightLb
+        form.weightOz = reloaded.weightOz
+        form.labels = reloaded.labels
+        saved.fields = reloaded.fields
+        saved.price = reloaded.price
+        saved.cost = reloaded.cost
+        saved.quantity = reloaded.quantity
+        saved.weightLb = reloaded.weightLb
+        saved.weightOz = reloaded.weightOz
+        saved.labels = reloaded.labels
+    }
+
     /// Saves the listing, then the seller's notes. Returns true when both saved.
     func save() async -> Bool {
         var fields: GeneralFields
+        var inputs = form.sellerInputs
         let noteChanges: [String: JSONValue]
         do {
             fields = try validatedFields()
             // A General Size edit supersedes the original photo tag, even when notes save too.
-            if fields.size != saved.fields.size { form.sellerInputs.size = "" }
-            noteChanges = try form.sellerInputs.noteChanges(since: saved.sellerInputs)
+            if fields.size != saved.fields.size { inputs.size = "" }
+            noteChanges = try inputs.noteChanges(since: saved.sellerInputs)
         } catch {
             saveError = error.localizedDescription
             return false
@@ -389,6 +408,7 @@ final class ListingEditorModel {
             do {
                 let result = try await api.saveListing(listingID, ListingSave(
                     listing: listing, expectedRevisionID: revisionID ?? ""))
+                form.sellerInputs.size = inputs.size
                 pending = [:]
                 document = result.listing
                 revisionID = result.revisionID
@@ -396,21 +416,7 @@ final class ListingEditorModel {
                 // The server recomputes marketplace rows (earnings, category
                 // fields); the tabs keep showing theirs until the new ones arrive.
                 prefetchForms(refresh: true)
-                let reloaded = Self.form(from: document)
-                form.fields = reloaded.fields
-                form.price = reloaded.price
-                form.cost = reloaded.cost
-                form.quantity = reloaded.quantity
-                form.weightLb = reloaded.weightLb
-                form.weightOz = reloaded.weightOz
-                form.labels = reloaded.labels
-                saved.fields = reloaded.fields
-                saved.price = reloaded.price
-                saved.cost = reloaded.cost
-                saved.quantity = reloaded.quantity
-                saved.weightLb = reloaded.weightLb
-                saved.weightOz = reloaded.weightOz
-                saved.labels = reloaded.labels
+                applyListingFields(from: document)
             } catch let error as APIError where error.isConflict {
                 hasConflict = true
                 return false
@@ -477,21 +483,7 @@ final class ListingEditorModel {
                 // the refreshed marketplace contract instead of replacing it.
                 let doc = try await api.listing(listingID)
                 if !hasChanges {
-                    let reloaded = Self.form(from: doc.listing)
-                    form.fields = reloaded.fields
-                    form.price = reloaded.price
-                    form.cost = reloaded.cost
-                    form.quantity = reloaded.quantity
-                    form.weightLb = reloaded.weightLb
-                    form.weightOz = reloaded.weightOz
-                    form.labels = reloaded.labels
-                    saved.fields = reloaded.fields
-                    saved.price = reloaded.price
-                    saved.cost = reloaded.cost
-                    saved.quantity = reloaded.quantity
-                    saved.weightLb = reloaded.weightLb
-                    saved.weightOz = reloaded.weightOz
-                    saved.labels = reloaded.labels
+                    applyListingFields(from: doc.listing)
                 }
                 document = doc.listing
                 revisionID = doc.currentRevisionID ?? result.revisionID

@@ -14,6 +14,16 @@ import type { Listing } from "./listingShelves";
 
 export type ListingSelection = ReturnType<typeof useListingSelection>;
 
+function eligibleSelection(picked: Set<string>, eligibleIds: string[]): Set<string> {
+  if (!picked.size) return picked;
+  const eligible = new Set(eligibleIds);
+  const next = new Set<string>();
+  for (const id of picked) {
+    if (eligible.has(id)) next.add(id);
+  }
+  return next.size === picked.size ? picked : next;
+}
+
 /**
  * Select mode in the sidebar: which listings are picked for a bulk Regenerate
  * or Mark down, and the price and review prompts that run before a rewrite.
@@ -50,17 +60,7 @@ export function useListingSelection({
   const selectionAnchor = useRef<string | null>(null);
   const selectionVersion = useRef(0);
 
-  const selectedIds = useMemo(() => {
-    if (pickedIds.size === 0) return pickedIds;
-    const eligible = new Set(eligibleIds);
-    let changed = false;
-    const next = new Set<string>();
-    for (const id of pickedIds) {
-      if (eligible.has(id)) next.add(id);
-      else changed = true;
-    }
-    return changed ? next : pickedIds;
-  }, [eligibleIds, pickedIds]);
+  const selectedIds = useMemo(() => eligibleSelection(pickedIds, eligibleIds), [eligibleIds, pickedIds]);
 
   const exitSelecting = useCallback(() => {
     selectionVersion.current += 1;
@@ -82,11 +82,7 @@ export function useListingSelection({
   const toggleSelect = useCallback((id: string, shift: boolean, orderedIds: readonly string[]) => {
     selectionVersion.current += 1;
     setPickedIds((prev) => {
-      const eligible = new Set(eligibleIds);
-      const visible = new Set<string>();
-      for (const picked of prev) {
-        if (eligible.has(picked)) visible.add(picked);
-      }
+      const visible = eligibleSelection(prev, eligibleIds);
       const next = toggleListingSelection(visible, id, orderedIds, shift, selectionAnchor.current);
       selectionAnchor.current = next.anchorId;
       return next.selected;
@@ -126,7 +122,7 @@ export function useListingSelection({
     listingsById.has(id) && listingCanRegenerate(listingsById.get(id)!)
   )), [eligibleIds, listingsById, selectedIds]);
 
-  const regenerateSelected = useCallback(async () => {
+  const regenerateSelected = useCallback( () => {
     const ids = regenerateIds;
     if (!ids.length) return;
     const rows: BulkRegenerateListing[] = ids.map((id) => {

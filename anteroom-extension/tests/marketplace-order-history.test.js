@@ -97,12 +97,7 @@ test('Depop marks a refund that left the seller nothing as refunded, with the re
 });
 
 test('Depop reads older unsettled orders beyond a page of settled orders', async () => {
-  const { c, calls } = worker({
-    'receipts/?role=seller': key => key.includes('after=next')
-      ? [200, { objects: [{ purchase_id: 479150329953 }], page_info: { has_more: false } }]
-      : [200, { objects: [{ purchase_id: 1 }], page_info: { has_more: true, last: 'next' } }],
-    'receipts/479150329953/': [200, depopReceipt],
-  }, { access_token: 'token' });
+  const { c, calls } = depopTwoPages();
   assert.equal((await read(c, 'depop', ['1'])).orders.length, 1);
   assert.equal(calls.filter(call => call.url.includes('role=seller')).length, 2);
   assert.equal(calls.some(call => call.url.includes('receipts/1/')), false);

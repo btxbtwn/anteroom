@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from alembic import command
 from sqlalchemy import MetaData, Table, select, text
 
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+from test_seller_ownership import migration_config
 
 SELLER = "11111111-1111-4111-8111-111111111111"
 MERCARI_SECRET = "22222222-2222-4222-8222-222222222222"

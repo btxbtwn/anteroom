@@ -129,17 +129,7 @@ export function GettingStartedCardView({
           </div>
         </div>
         <RowList className="rounded-none border-0 bg-transparent">
-          <li className="flex flex-col gap-2.5 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              <StepBadge index={1} done={aiReady} />
-              <div className="min-w-0 flex-1">
-                <p className={cn("text-sm leading-5", aiReady ? "text-muted-foreground" : "font-medium text-foreground")}>
-                  {aiReady ? <span className="sr-only">Done: </span> : null}
-                  AI ready
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{aiNote}</p>
-              </div>
-            </div>
+          <GettingStartedStep index={1} done={aiReady} label="AI ready" note={aiNote}>
             {!aiReady ? (
               <div className="flex shrink-0 flex-wrap items-center gap-2 pl-8 sm:pl-0">
                 <Button type="button" variant="default" size="xs" onClick={onOpenProviders}>
@@ -147,19 +137,9 @@ export function GettingStartedCardView({
                 </Button>
               </div>
             ) : null}
-          </li>
+          </GettingStartedStep>
 
-          <li className="flex flex-col gap-2.5 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              <StepBadge index={2} done={marketplaceConnected} />
-              <div className="min-w-0 flex-1">
-                <p className={cn("text-sm leading-5", marketplaceConnected ? "text-muted-foreground" : "font-medium text-foreground")}>
-                  {marketplaceConnected ? <span className="sr-only">Done: </span> : null}
-                  Connect a marketplace
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{marketplaceNote}</p>
-              </div>
-            </div>
+          <GettingStartedStep index={2} done={marketplaceConnected} label="Connect a marketplace" note={marketplaceNote}>
             {!marketplaceConnected ? (
               <div className="flex shrink-0 flex-wrap items-center gap-2 pl-8 sm:pl-0">
                 <Button
@@ -183,19 +163,9 @@ export function GettingStartedCardView({
                 </Button>
               </div>
             ) : null}
-          </li>
+          </GettingStartedStep>
 
-          <li className="flex flex-col gap-2.5 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              <StepBadge index={3} done={hasInventory} />
-              <div className="min-w-0 flex-1">
-                <p className={cn("text-sm leading-5", hasInventory ? "text-muted-foreground" : "font-medium text-foreground")}>
-                  {hasInventory ? <span className="sr-only">Done: </span> : null}
-                  Add your first inventory
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground">{inventoryNote}</p>
-              </div>
-            </div>
+          <GettingStartedStep index={3} done={hasInventory} label="Add your first inventory" note={inventoryNote}>
             <div className="flex shrink-0 flex-wrap items-center gap-2 pl-8 sm:pl-0">
               <Button
                 type="button"
@@ -212,7 +182,7 @@ export function GettingStartedCardView({
                 Import existing listings
               </Button>
             </div>
-          </li>
+          </GettingStartedStep>
         </RowList>
       </Panel>
     </section>
@@ -483,5 +453,29 @@ export function SetupChecklist({
         </ol>
       </div>
     </Empty>
+  );
+}
+
+function GettingStartedStep({ index, done, label, note, children }: {
+  index: number;
+  done: boolean;
+  label: string;
+  note: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <li className="flex flex-col gap-2.5 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+      <div className="flex min-w-0 flex-1 items-start gap-3">
+        <StepBadge index={index} done={done} />
+        <div className="min-w-0 flex-1">
+          <p className={cn("text-sm leading-5", done ? "text-muted-foreground" : "font-medium text-foreground")}>
+            {done ? <span className="sr-only">Done: </span> : null}
+            {label}
+          </p>
+          <p className="mt-0.5 text-xs text-muted-foreground">{note}</p>
+        </div>
+      </div>
+      {children}
+    </li>
   );
 }

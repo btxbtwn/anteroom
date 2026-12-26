@@ -101,16 +101,16 @@ struct AutomationsView: View {
                     }
                     Section {
                         if let automations {
-                            if automations.isEmpty && ebayOffers == nil && promotions.isEmpty {
+                            if error == nil && automations.isEmpty && ebayOffers == nil && promotions.isEmpty {
                                 ContentUnavailableView("No automations yet", systemImage: "calendar.badge.clock",
                                                        description: Text("Tap New to schedule a price drop, send eBay offers or share your closet."))
                             }
                             ForEach(automations) { task in row(task) }
-                            if let ebayOffers { ebayRow(ebayOffers) }
-                            ForEach(promotions) { rule in promotionRow(rule) }
                         } else if error == nil {
                             ProgressView("Reading automations…")
                         }
+                        if let ebayOffers { ebayRow(ebayOffers) }
+                        ForEach(promotions) { rule in promotionRow(rule) }
                     } header: {
                         Text("Your automations")
                     } footer: {
@@ -178,17 +178,17 @@ struct AutomationsView: View {
                                 isPresented: Binding(get: { deletingPromotion != nil }, set: { if !$0 { deletingPromotion = nil } }),
                                 titleVisibility: .visible) {
                 Button("Delete", role: .destructive) {
-                    if let rule = deletingPromotion { run { try await api.deletePromotionAutomation(rule.id) } }
+                    if let rule = deletingPromotion { change { try await api.deletePromotionAutomation(rule.id) } }
                 }
             } message: {
                 Text("Its activity log goes with it.")
             }
             .sheet(item: $history) { target in
-                AutomationHistoryView(api: api, automation: target.automation, runs: target.runs)
+                AutomationHistoryView(automation: target.automation, runs: target.runs)
             }
             .confirmationDialog("Delete \"\(deleting?.name ?? "")\"?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { if let task = deleting { run { try await api.deleteAutomation(task.id) } } }
+                Button("Delete", role: .destructive) { if let task = deleting { change { try await api.deleteAutomation(task.id) } } }
             } message: {
                 Text("Its run history goes with it.")
             }
@@ -197,11 +197,11 @@ struct AutomationsView: View {
 
     /// Name, plain-language trigger, last and next run, an on/off switch and a menu (AutomationsPage.tsx AutomationRow).
     private func row(_ task: Automation) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        let view = AutomationRowModel(automation: task, name: Marketplaces.name)
+        return HStack(alignment: .center, spacing: 12) {
             Button { editing = EditTarget(automation: task) } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(task.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                    let view = AutomationRowModel(automation: task, name: Marketplaces.name)
                     Text("\(view.type) · \(view.when)").font(.caption).foregroundStyle(.secondary)
                     if task.actions.contains(where: { $0.type == "price" }) {
                         Text(AutomationFormat.actions(task.actions)).font(.caption).foregroundStyle(.secondary)
@@ -209,7 +209,7 @@ struct AutomationsView: View {
                     if let note = AutomationFormat.approvalNote(task.actions, marketplaces: task.marketplaces) {
                         Label(note, systemImage: "hand.raised").font(.caption).foregroundStyle(WorkspaceStyle.warning)
                     }
-                    if let runs = runs(task) {
+                    if let runs = AutomationFormat.runsLine(last: view.lastRun, next: view.nextRun) {
                         Text(runs).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
@@ -217,13 +217,19 @@ struct AutomationsView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if task.status == "active" || task.status == "paused" {
-                Toggle(task.status == "active" ? "Pause \(task.name)" : "Turn on \(task.name)",
-                       isOn: Binding(get: { task.status == "active" }, set: { on in setActive(task, on: on) }))
+            if let active = view.on {
+                Toggle(active ? "Pause \(task.name)" : "Turn on \(task.name)", isOn: Binding(
+                    get: { active },
+                    set: { on in
+                        change(task.id) {
+                            if on { try await api.resumeAutomation(task.id) } else { try await api.pauseAutomation(task.id) }
+                        }
+                    }
+                ))
                     .labelsHidden()
                     .disabled(busy == task.id)
             } else {
-                Text(task.status == "draft" ? "Draft" : "Done").font(.caption).foregroundStyle(.secondary)
+                Text(view.state).font(.caption).foregroundStyle(.secondary)
             }
             Menu {
                 Button("Edit", systemImage: "pencil") { editing = EditTarget(automation: task) }
@@ -341,9 +347,9 @@ struct AutomationsView: View {
         .padding(.vertical, 2)
     }
 
-    /// Runs one change for one row, keeping its switch busy until it lands.
-    private func change(_ key: String, _ work: @escaping () async throws -> Void) {
-        busy = key
+    /// Keep the row switch busy for changes that have a row key.
+    private func change(_ key: String? = nil, _ work: @escaping () async throws -> Void) {
+        if let key { busy = key }
         error = nil
         Task {
             do {
@@ -352,53 +358,36 @@ struct AutomationsView: View {
             } catch {
                 self.error = error.localizedDescription
             }
-            busy = nil
+            if key != nil { busy = nil }
         }
     }
 
     private func connectEbay() {
         change("ebay_offers") {
-            let url = try await api.connectEbay()
+            let url = try await api.connectMarketplace("ebay")
             await MarketplaceWebSignIn.run(url, using: webAuthenticationSession, session: session)
         }
     }
 
-    private func runs(_ task: Automation) -> String? {
-        let next = task.status == "active" ? AutomationFormat.runTime(task.nextRunAt, timezone: task.timezone) : "—"
-        return AutomationFormat.runsLine(last: AutomationFormat.runTime(task.lastRunAt, timezone: task.timezone), next: next)
-    }
-
-    /// On resumes a paused automation, off pauses it. Neither runs anything now.
-    private func setActive(_ task: Automation, on: Bool) {
-        busy = task.id
-        error = nil
-        Task {
-            do {
-                if on { try await api.resumeAutomation(task.id) } else { try await api.pauseAutomation(task.id) }
-                await load()
-            } catch {
-                self.error = error.localizedDescription
-            }
-            busy = nil
-        }
-    }
-
     private func load() async {
-        do {
-            async let list = api.automations()
-            async let waiting = api.automationApprovals()
-            async let down = api.relistGaps()
-            async let offers = showsEbayOffers ? (try? api.ebayOffers()) : nil
-            async let rules = showsPromotions ? (try? api.promotionAutomations()) : nil
-            automations = try await list
-            approvals = (try? await waiting) ?? []
-            gaps = (try? await down) ?? []
-            ebayOffers = await offers
-            promotionList = await rules
-            error = nil
-        } catch {
-            self.error = error.localizedDescription
+        async let list = api.automations()
+        async let waiting = api.automationApprovals()
+        async let down = api.relistGaps()
+        async let offers = showsEbayOffers ? try api.ebayOffers() : nil
+        async let rules = showsPromotions ? try api.promotionAutomations() : nil
+
+        // Refresh independent sections even if one fails. Keep its last known rows.
+        var failures: [String] = []
+        func record(_ section: String, _ failure: Error) {
+            if !failure.isCancellation { failures.append("\(section): \(failure.localizedDescription)") }
         }
+        do { automations = try await list } catch { record("Automations", error) }
+        do { approvals = try await waiting } catch { record("Approvals", error) }
+        do { gaps = try await down } catch { record("Relists", error) }
+        do { ebayOffers = try await offers } catch { record("eBay offers", error) }
+        do { promotionList = try await rules } catch { record("Promotions", error) }
+        guard !Task.isCancelled else { return }
+        error = failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
     private func dismiss(_ row: AutomationApproval) async {
@@ -408,18 +397,6 @@ struct AutomationsView: View {
             await load()
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-
-    private func run(_ change: @escaping () async throws -> Void) {
-        error = nil
-        Task {
-            do {
-                try await change()
-                await load()
-            } catch {
-                self.error = error.localizedDescription
-            }
         }
     }
 
@@ -512,7 +489,6 @@ private struct AutomationTypePicker: View {
 
 /// Runs and what each did to each item.
 private struct AutomationHistoryView: View {
-    let api: AnteroomAPI
     let automation: Automation
     let runs: [AutomationRun]
     @Environment(\.dismiss) private var dismiss
@@ -730,52 +706,40 @@ private struct AutomationEditorView: View {
         }
     }
 
-    private func draftFromPrompt() {
-        working = "draft"
+    private func perform(_ action: String, _ work: @escaping () async throws -> Void) {
+        working = action
         error = nil
         Task {
             defer { working = nil }
-            do {
-                let draft = try await api.draftAutomation(prompt: form.prompt, timezone: form.timezone)
-                apply(AutomationForm(draft: draft))
-                manual = true
-                issues = draft.issues ?? []
-                preview = nil
-            } catch {
-                self.error = error.localizedDescription
-            }
+            do { try await work() } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func draftFromPrompt() {
+        perform("draft") {
+            let draft = try await api.draftAutomation(prompt: form.prompt, timezone: form.timezone)
+            apply(AutomationForm(draft: draft))
+            manual = true
+            issues = draft.issues ?? []
+            preview = nil
         }
     }
 
     private func showPreview() {
         syncDates()
-        working = "preview"
-        error = nil
-        Task {
-            defer { working = nil }
-            do {
-                let result = try await api.previewAutomation(form.body(activate: false))
-                preview = result
-                issues = result.issues ?? []
-            } catch {
-                self.error = error.localizedDescription
-            }
+        perform("preview") {
+            let result = try await api.previewAutomation(form.body(activate: false))
+            preview = result
+            issues = result.issues ?? []
         }
     }
 
     private func save(activate: Bool) {
         syncDates()
-        working = "save"
-        error = nil
-        Task {
-            defer { working = nil }
-            do {
-                try await api.saveAutomation(form.body(activate: activate), id: automation?.id)
-                onSaved()
-                dismiss()
-            } catch {
-                self.error = error.localizedDescription
-            }
+        perform("save") {
+            try await api.saveAutomation(form.body(activate: activate), id: automation?.id)
+            onSaved()
+            dismiss()
         }
     }
 }

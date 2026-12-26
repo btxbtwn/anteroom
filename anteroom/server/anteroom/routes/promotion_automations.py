@@ -15,6 +15,7 @@ Ids = Annotated[list[Annotated[str, Field(max_length=64)]], Field(max_length=pro
 
 
 class WaterfallStepBody(BaseModel):
+    shipping_label: Annotated[str, Field(max_length=80)] | None = None
     discount_percent: Annotated[int, Field(strict=True, ge=1, le=99)]
     delay_minutes: Annotated[int, Field(strict=True, ge=0, le=43200)]
 

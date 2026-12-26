@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from anteroom.models.conversation import Conversation, Photo
+from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.models.marketplace_sale import MarketplaceSale
@@ -32,25 +32,18 @@ def _add_item(
     notes: dict | None = None,
     listing: dict | None = None,
     updated_at: datetime | None = None,
-    favorite: bool = False,
-    photos: int = 0,
     live: dict[str, str] | None = None,
     sale: tuple[str, str, str] | None = None,
-    scheduled_status: str | None = None,
-    validation_status: str | None = None,
-    validation_errors: list | None = None,
     draft_hold_reason: str | None = None,
-    revision_id: str | None = None,
 ) -> str:
-    conv_id = conv_id
-    rev_id = revision_id or f"{conv_id}-rev"
+    rev_id = f"{conv_id}-rev"
     db.add(Conversation(
         id=conv_id,
         user_id=owner,
         title=title if title is not None else f"Title {conv_id}",
         notes=json.dumps(notes) if notes is not None else None,
         status=status,
-        favorite=favorite,
+        favorite=False,
         updated_at=updated_at or NOW,
     ))
     db.flush()
@@ -67,23 +60,15 @@ def _add_item(
             conversation_id=conv_id,
             user_id=owner,
             current_revision_id=rev_id,
-            scheduled_status=scheduled_status,
-            validation_status=validation_status,
-            validation_errors=validation_errors,
+            validation_errors=None,
             draft_hold_reason=draft_hold_reason,
         ))
-    elif (
-        scheduled_status is not None
-        or validation_status is not None
-        or draft_hold_reason is not None
-    ):
+    elif draft_hold_reason is not None:
         db.add(Listing(
             conversation_id=conv_id,
             user_id=owner,
             current_revision_id=None,
-            scheduled_status=scheduled_status,
-            validation_status=validation_status,
-            validation_errors=validation_errors,
+            validation_errors=None,
             draft_hold_reason=draft_hold_reason,
         ))
     for marketplace, state in (live or {}).items():
@@ -110,18 +95,6 @@ def _add_item(
             source="marketplace",
             sold_at=NOW,
             received_at=NOW,
-        ))
-    for order in range(photos):
-        db.add(Photo(
-            id=f"{conv_id}-photo-{order}",
-            user_id=owner,
-            conversation_id=conv_id,
-            original_filename=f"{order}.jpg",
-            stored_filename=f"{conv_id}-{order}.jpg",
-            mime_type="image/jpeg",
-            size_bytes=100,
-            display_order=order,
-            checksum=f"chk-{conv_id}-{order}",
         ))
     db.flush()
     return conv_id

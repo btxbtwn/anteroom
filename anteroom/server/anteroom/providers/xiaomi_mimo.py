@@ -13,7 +13,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from anteroom.providers.base import (
-    BaseProvider,
+    parse_json_response,
     has_images as _has_images,
     iter_sse_json,
     normalize_api_key as normalize_mimo_api_key,
@@ -36,6 +36,11 @@ def mimo_base_url_for_key(api_key: str) -> str:
     if key.lower().startswith("tp-"):
         return MIMO_TOKEN_PLAN_BASE_URL
     return MIMO_BASE_URL
+
+
+def _check_chat_response(resp: httpx.Response) -> None:
+    if resp.status_code >= 400:
+        raise RuntimeError(f"MiMo HTTP {resp.status_code}: {resp.text[:500]}")
 
 
 def _mimo_http_error(resp: httpx.Response) -> str:
@@ -223,7 +228,7 @@ WEB_SEARCH_TOOL = {
 }
 
 
-class MiMoProvider(BaseProvider):
+class MiMoProvider:
     name = "xiaomi-mimo"
     vision_model = "mimo-v2.5"
     listing_model = "mimo-v2.5-pro"
@@ -276,7 +281,7 @@ class MiMoProvider(BaseProvider):
                         f"{self.base_url}/chat/completions",
                         headers=self._headers(),
                         json={
-                            "model": "mimo-v2.5",
+                            "model": self.vision_model,
                             "messages": messages,
                             "max_tokens": 8192,
                             "temperature": 0.3,
@@ -286,7 +291,7 @@ class MiMoProvider(BaseProvider):
                     data = resp.json()
                     call.usage(data.get("usage"))
                     content = data["choices"][0]["message"]["content"]
-                    return self._parse_json_response(content)
+                    return parse_json_response(content)
             except Exception as e:
                 return {"error": str(e), "evidence": {}}
 
@@ -326,8 +331,7 @@ class MiMoProvider(BaseProvider):
                         "thinking": {"type": "disabled"},
                     },
                 )
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"MiMo HTTP {resp.status_code}: {resp.text[:500]}")
+                _check_chat_response(resp)
                 payload = resp.json()
                 call.usage(payload.get("usage"))
                 text = chunk_text(payload)
@@ -343,7 +347,7 @@ class MiMoProvider(BaseProvider):
                     f"{self.base_url}/chat/completions",
                     headers=self._headers(),
                     json={
-                        "model": "mimo-v2.5-pro",
+                        "model": self.listing_model,
                         "messages": messages,
                         "max_tokens": 8192,
                         "temperature": 0.7,
@@ -352,7 +356,7 @@ class MiMoProvider(BaseProvider):
                 ) as resp:
                     if resp.status_code >= 400:
                         await resp.aread()
-                        raise RuntimeError(f"MiMo HTTP {resp.status_code}: {resp.text[:500]}")
+                    _check_chat_response(resp)
                     async for payload in iter_sse_json(resp):
                         call.usage(payload.get("usage"))
                         thinking = chunk_thinking(payload)
@@ -402,7 +406,8 @@ class MiMoProvider(BaseProvider):
         async for content in self._complete_chat(messages, model=self.vision_model):
             yield content
 
-    async def _complete_chat(self, messages: list[dict], model: str = "mimo-v2.5-pro"):
+    async def _complete_chat(self, messages: list[dict], model: str | None = None):
+        model = model or self.listing_model
         with model_usage.observe(self.name, model) as call:
             async with httpx.AsyncClient(timeout=300) as client:
                 resp = await client.post(
@@ -415,8 +420,7 @@ class MiMoProvider(BaseProvider):
                         "temperature": 0.7,
                     },
                 )
-                if resp.status_code >= 400:
-                    raise RuntimeError(f"MiMo HTTP {resp.status_code}: {resp.text[:500]}")
+                _check_chat_response(resp)
                 data = resp.json()
                 call.usage(data.get("usage"))
                 text = chunk_text(data)

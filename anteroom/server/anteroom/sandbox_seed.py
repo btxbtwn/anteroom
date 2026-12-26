@@ -1,6 +1,6 @@
 """Fill a running sandbox with sample listings through the API.
 
-    python -m anteroom.sandbox_seed http://127.0.0.1:4319
+    Run ./sandbox.sh to start and seed the sandbox with an isolated data directory.
 
 Goes through the same routes the UI uses, so a seeded sandbox looks like one a
 seller built by hand. Photos are drawn on the fly; no image files are kept in
@@ -10,6 +10,7 @@ the repo. Refuses to run against anything but a sandbox.
 from __future__ import annotations
 
 import io
+import os
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -59,6 +60,8 @@ SAMPLES = (
             "size": "S",
             "condition": "Like New",
             "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Dresses",
+            # The iPhone confirmation test needs a listable eBay draft.
+            "direct_category_ids": {"ebay": "63861"},
             "primaryColor": "Pink",
             "quantity": 1,
         },
@@ -92,6 +95,7 @@ LIVE = {
 
 
 def _seed_live(client: httpx.Client, conv_id: str, title: str) -> None:
+    _require_local_sandbox()
     from sqlalchemy import update
 
     from anteroom.database import engine
@@ -231,7 +235,15 @@ def _photo(label: str, color: tuple[int, int, int], index: int) -> bytes:
     return buffer.getvalue()
 
 
+def _require_local_sandbox() -> None:
+    from anteroom import sandbox
+
+    if not sandbox.enabled() or not os.environ.get("ANTEROOM_DATA_DIR"):
+        raise RuntimeError("Seeding requires sandbox mode and an explicit ANTEROOM_DATA_DIR")
+
+
 def seed(base_url: str) -> list[str]:
+    _require_local_sandbox()
     with httpx.Client(base_url=base_url, timeout=30) as client:
         status = client.get("/api/status").raise_for_status().json()
         if not status.get("sandbox"):
@@ -282,7 +294,12 @@ def seed_hosted(base_url: str) -> list[str]:
             }).raise_for_status().json()
             client.post(f"/api/drafts/{draft['id']}/photos", content=_photo(sample['title'], sample['color'], 1),
                         headers={'Content-Type': 'image/jpeg'}).raise_for_status()
-            if listing:
+            if listing.get('direct_category_ids'):
+                # The General draft endpoint accepts only shared fields.
+                client.put(f"/api/conversations/{draft['id']}/listing", json={
+                    'listing': listing, 'expected_revision_id': '',
+                }).raise_for_status()
+            elif listing:
                 client.patch(f"/api/drafts/{draft['id']}", json={
                     'title': listing['title'], 'notes': '', 'expected_updated_at': draft['updated_at'],
                     'fields': {key: value for key, value in listing.items() if key != 'title'},

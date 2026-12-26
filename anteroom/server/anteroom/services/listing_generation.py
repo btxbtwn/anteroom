@@ -138,7 +138,6 @@ async def run_listing_generation(
     model_slots.bind()
     run.publish(sse_event("status", "Analyzing photos…"))
     full_text = ""
-    prompt_analysis: str | None = None
     expected_revision_id: str | None = None
     child_tasks: list[asyncio.Task] = []
     run_started = time.monotonic()
@@ -246,7 +245,6 @@ async def run_listing_generation(
                 raise
             except Exception as exc:
                 raise photo_analysis_failure(exc) from exc
-            prompt_analysis = analysis_with_photo_count(photo_count, analysis_text)
             still_current()
             analysis_message_id = await in_worker_session(lambda db: _post(
                 db, conv_id, "system", analysis_text, provider=vision_name, model=vision_model,
@@ -254,10 +252,7 @@ async def run_listing_generation(
             ))
             run.publish(sse_event("posted", analysis_message_id))
 
-        if existing:
-            prompt_analysis = analysis_with_photo_count(photo_count, analysis_text)
-
-        assert prompt_analysis is not None
+        prompt_analysis = analysis_with_photo_count(photo_count, analysis_text)
         mark("photo_analysis")
         listing_rules = await asyncio.to_thread(
             load_skill_rules, f"{prompt_analysis}\n{item_details}",
@@ -353,9 +348,9 @@ async def run_listing_generation(
         mark("listing_stream")
         if not full_text.strip() or full_text.lstrip().lower().startswith("error:"):
             raise RuntimeError(full_text.strip() or "Listing generation returned no text")
-        if not extract_listing_json(full_text):
-            run.publish(sse_event("status", "Repairing listing JSON…"))
         needed_repair = not extract_listing_json(full_text)
+        if needed_repair:
+            run.publish(sse_event("status", "Repairing listing JSON…"))
         still_current()
         if await in_worker_session(_photos_fingerprint, conv_id) != analysis_fingerprint:
             raise RuntimeError("Photos changed during generation. Generate again to read the current photos.")
@@ -552,7 +547,6 @@ async def _finish_generation_background(
                 agent.result("Filled category fields" if filled else "No category fields to fill")
                 return filled
 
-        await check_photos()
         native = await timed("native_fields", fill_native())
         if native is not None:
             current = native

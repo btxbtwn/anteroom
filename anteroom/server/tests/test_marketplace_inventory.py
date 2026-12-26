@@ -143,7 +143,6 @@ def test_replaced_link_during_a_read_discards_stale_values(etsy_imported):
 
 
 def test_a_sale_of_a_multi_unit_item_reads_its_stock_once(etsy_imported):
-    from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.services.sale_inventory import stock_after_sale
 
     conv_id = import_item(etsy_imported, "etsy")
@@ -161,8 +160,6 @@ def test_a_sale_of_a_multi_unit_item_reads_its_stock_once(etsy_imported):
 
 
 def test_a_one_of_a_kind_sale_is_not_read(etsy_imported):
-    from anteroom.models.marketplace_sale import MarketplaceSale
-
     etsy_imported.remote.offering["quantity"] = 1
     conv_id = import_item(etsy_imported, "etsy")
     sale = MarketplaceSale(marketplace="etsy", listing_id="555", order_id="order", line_id="line", quantity=1, conversation_id=conv_id)
@@ -174,7 +171,6 @@ def test_a_one_of_a_kind_sale_is_not_read(etsy_imported):
 
 
 def test_a_failed_read_after_a_sale_leaves_stock_unknown(etsy_imported, monkeypatch):
-    from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.services.sale_inventory import stock_after_sale
 
     conv_id = import_item(etsy_imported, "etsy")
@@ -199,7 +195,6 @@ def test_a_sale_reads_stock_before_deciding_to_delist_elsewhere(monkeypatch):
 
 def test_stock_read_after_a_sale_holds_no_transaction_during_the_remote_read(etsy_imported):
     """Hosted Postgres ends a connection idle in a transaction after 30 s; the read can take longer."""
-    from anteroom.models.marketplace_sale import MarketplaceSale
 
     conv_id = import_item(etsy_imported, "etsy")
     sale = MarketplaceSale(marketplace="etsy", listing_id="555", order_id="order", line_id="line", quantity=1, conversation_id=conv_id)
@@ -242,3 +237,88 @@ def test_stock_read_after_a_sale_keeps_database_steps_off_the_event_loop(etsy_im
     asyncio.run(run())
     assert on_loop, "expected database statements"
     assert not any(on_loop), f"{sum(on_loop)} of {len(on_loop)} statements ran on the event loop thread"
+
+
+def test_unknown_stock_batches_queries_in_constant_count(monkeypatch, migrated_engine):
+    """_unknown_stock runs O(1) SQL queries regardless of batch size and keeps sorted target order."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import sessionmaker
+
+    from anteroom.models.conversation import Conversation
+    from anteroom.services import sale_inventory
+
+    Session = sessionmaker(bind=migrated_engine)
+
+    def count_queries(n: int) -> tuple[int, list[tuple[str, str, str]]]:
+        sale_ids: list[str] = []
+        with Session() as db:
+            for i in range(n):
+                conv = Conversation(title=f"Item {n}-{i}", status="listed")
+                db.add(conv)
+                db.flush()
+                rev_id = listing_persistence.save_revision(
+                    db, conv.id, {"title": f"Item {n}-{i}", "quantity": 3}, "user", commit=False
+                ).id
+                MarketplaceListingRepo(db).save(
+                    conv.id, "ebay",
+                    {"state": "published", "listing_id": f"ebay-{n}-{i:02d}",
+                     "listing_url": f"https://www.ebay.com/itm/ebay-{n}-{i:02d}", "revision_id": rev_id},
+                )
+                sale = MarketplaceSale(
+                    marketplace="ebay", listing_id=f"ebay-{n}-{i:02d}", order_id=f"ord-{n}-{i}", line_id=f"line-{n}-{i}",
+                    quantity=1, order_status="paid", conversation_id=conv.id,
+                )
+                db.add(sale)
+                db.flush()
+                sale_ids.append(sale.id)
+            db.commit()
+
+        queries: list[str] = []
+
+        def record(*args):
+            queries.append(args[2])
+
+        event.listen(migrated_engine, "before_cursor_execute", record)
+        try:
+            result = marketplace_inventory._unknown_stock(Session, sale_ids)
+        finally:
+            event.remove(migrated_engine, "before_cursor_execute", record)
+        return len(queries), result
+
+    q5, targets5 = count_queries(5)
+    q25, targets25 = count_queries(25)
+    assert len(targets5) == 5 and targets5 == sorted(targets5)
+    assert len(targets25) == 25 and targets25 == sorted(targets25)
+    assert q25 == q5, f"expected O(1) SQL queries (5 sales={q5}, 25 sales={q25})"
+
+    # Short-circuit when no paid eBay/Etsy targets qualify (no stocks_after_sales call).
+    with Session() as db:
+        conv = Conversation(title="Skipped", status="listed")
+        db.add(conv)
+        db.flush()
+        s_cancelled = MarketplaceSale(
+            marketplace="ebay", listing_id="e1", order_id="o1", line_id="l1",
+            quantity=1, order_status="cancelled", conversation_id=conv.id,
+        )
+        s_unlinked = MarketplaceSale(
+            marketplace="etsy", listing_id="e2", order_id="o2", line_id="l2",
+            quantity=1, order_status="paid", conversation_id=None,
+        )
+        s_posh = MarketplaceSale(
+            marketplace="poshmark", listing_id="p1", order_id="o3", line_id="l3",
+            quantity=1, order_status="paid", conversation_id=conv.id,
+        )
+        db.add_all([s_cancelled, s_unlinked, s_posh])
+        db.commit()
+        skipped_ids = [s_cancelled.id, s_unlinked.id, s_posh.id]
+
+    called = False
+
+    def fail_if_called(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("stocks_after_sales should not be called when targets is empty")
+
+    monkeypatch.setattr(sale_inventory, "stocks_after_sales", fail_if_called)
+    assert marketplace_inventory._unknown_stock(Session, skipped_ids) == []
+    assert not called

@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
@@ -52,7 +52,6 @@ def test_calendar_bounds_include_dst_and_exclude_next_day():
     assert start == datetime(2026, 11, 1, 4)
     assert end - start == timedelta(hours=25)
     assert start.tzinfo is None
-    assert datetime.now(UTC).tzinfo is not None
 
 
 def test_ebay_send_date_not_preview_date_and_repeated_reads():
@@ -108,21 +107,28 @@ def test_upgrade_previous_release_keeps_historical_dates_unknown(tmp_path):
     assert 'ix_listing_promotions_seller_sent' in {index['name'] for index in inspect(engine).get_indexes('listing_promotions')}
 
 
-def test_endpoint_validates_dates_and_returns_no_store():
+def _analytics_client():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from anteroom.database import get_db
     from anteroom.routes.analytics import router
     from sqlalchemy.pool import StaticPool
+
     engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     app = FastAPI()
     app.include_router(router)
+
     def session():
         with Session(engine) as db:
             yield db
+
     app.dependency_overrides[get_db] = session
-    with TestClient(app) as client:
+    return TestClient(app)
+
+
+def test_endpoint_validates_dates_and_returns_no_store():
+    with _analytics_client() as client:
         response = client.get('/api/analytics/offers?start=2026-11-16&end=2026-11-16&timezone=UTC')
         assert response.status_code == 200
         assert response.headers['cache-control'] == 'no-store'
@@ -265,20 +271,7 @@ def test_offer_log_pages_with_a_cursor_without_repeats():
 
 
 def test_offer_log_endpoint_rejects_a_bad_cursor():
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from anteroom.database import get_db
-    from anteroom.routes.analytics import router
-    from sqlalchemy.pool import StaticPool
-    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    app = FastAPI()
-    app.include_router(router)
-    def session():
-        with Session(engine) as db:
-            yield db
-    app.dependency_overrides[get_db] = session
-    with TestClient(app) as client:
+    with _analytics_client() as client:
         response = client.get('/api/analytics/offers/log')
         assert response.status_code == 200
         assert response.headers['cache-control'] == 'no-store'

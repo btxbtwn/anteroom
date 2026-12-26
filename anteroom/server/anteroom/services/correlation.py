@@ -66,14 +66,6 @@ def current_correlation_id() -> str | None:
     return _current_id.get()
 
 
-def ensure_correlation_id(preferred: str | None = None) -> str:
-    """Return the active correlation ID, or sanitize/mint one without mutating context."""
-    active = _current_id.get()
-    if active is not None:
-        return active
-    return sanitize_correlation_id(preferred) or mint_correlation_id()
-
-
 @contextmanager
 def bind_correlation_id(correlation_id: str | None = None) -> Iterator[str]:
     """Bind a sanitized or newly minted correlation ID for the enclosed scope."""
@@ -83,11 +75,3 @@ def bind_correlation_id(correlation_id: str | None = None) -> Iterator[str]:
         yield cid
     finally:
         _current_id.reset(token)
-
-
-def outbound_headers(correlation_id: str | None = None) -> dict[str, str]:
-    """Return outbound HTTP headers carrying the active correlation ID, if any."""
-    cid = sanitize_correlation_id(correlation_id) or _current_id.get()
-    if cid is None:
-        return {}
-    return {CORRELATION_HEADER: cid}

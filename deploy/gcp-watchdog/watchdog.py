@@ -553,31 +553,19 @@ def run_once(
     issues_acted: list[dict[str, Any]] = []
 
     if not cfg["dry_run"]:
-        if act_now_rows:
-            subject, body = _render_alert_email(act_now_rows, signal.iso(ts))
-            try:
-                send_resend_email(
-                    client,
-                    api_key=cfg["resend_api_key"],
-                    sender_email=cfg["email_from"],
-                    operator_email=cfg["operator_email"],
-                    subject=subject,
-                    body=body,
-                )
-                email_sent = True
-                last_email_ok = ts
-            except Exception as exc:  # noqa: BLE001
-                email_failed_reason = str(exc) or type(exc).__name__
-        elif heartbeat_due:
-            subject = "[Anteroom hosted] Daily alert-delivery heartbeat"
-            body = "\n".join([
-                f"Checked at: {signal.iso(ts)}",
-                f"Release:    {release or 'unknown'}",
-                f"Machines:   {len(machines)} watched (all healthy)",
-                f"Probes:     /api/health={health_detail}, /api/ready={ready_detail}",
-                "",
-                "This daily message proves Resend alert delivery is working (#2373).",
-            ])
+        if act_now_rows or heartbeat_due:
+            if act_now_rows:
+                subject, body = _render_alert_email(act_now_rows, signal.iso(ts))
+            else:
+                subject = "[Anteroom hosted] Daily alert-delivery heartbeat"
+                body = "\n".join([
+                    f"Checked at: {signal.iso(ts)}",
+                    f"Release:    {release or 'unknown'}",
+                    f"Machines:   {len(machines)} watched (all healthy)",
+                    f"Probes:     /api/health={health_detail}, /api/ready={ready_detail}",
+                    "",
+                    "This daily message proves Resend alert delivery is working (#2373).",
+                ])
             try:
                 send_resend_email(
                     client,

@@ -8,6 +8,13 @@ final class PhotoUploadTests: XCTestCase {
         var errorDescription: String? { "The server is busy." }
     }
 
+    func testSuccessDoesNotHideEarlierRetry() {
+        var report = PhotoUploadReport(attempted: 1, failed: [Data([1])])
+        report.appendBatch(PhotoUploadReport(attempted: 1, uploaded: 1))
+        XCTAssertEqual(report.failed, [Data([1])])
+        XCTAssertEqual(report.message, "1 of 2 photos didn't upload.")
+    }
+
     func testEveryFailureIsCountedAndKeptForRetry() async {
         var uploaded: [Int] = []
         var finished = 0

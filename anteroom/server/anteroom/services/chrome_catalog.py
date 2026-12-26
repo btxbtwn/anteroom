@@ -33,10 +33,6 @@ def name_key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower().replace("&", "and"))
 
 
-def parcel_key(value: Any) -> str:
-    return name_key(value)
-
-
 def apply_direct_ids(listing: dict, categories: dict | None) -> bool:
     """Remember Poshmark's and Depop's ids on the listing. Vendoo's ids stay as they are."""
     if not isinstance(listing, dict) or not isinstance(categories, dict):

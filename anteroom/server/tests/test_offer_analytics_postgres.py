@@ -10,7 +10,6 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from test_seller_ownership import migration_engine  # noqa: F401
 from anteroom.models.ebay_offer import EbayOfferAttempt, EbayOfferRule
 from anteroom.models.listing_promotion import ListingPromotion
 from anteroom.repositories.offer_analytics import ebay_counts, promotion_counts

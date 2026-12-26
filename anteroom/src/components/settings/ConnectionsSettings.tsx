@@ -5,7 +5,7 @@ import { isUnsupportedBridgeBrowser } from "../../cloud/chromeNotice";
 import { HOSTED_ORIGIN, useMacApp } from "../../lib/macApp";
 import { extensionConnection } from "../ExtensionStatus";
 import { StatusDot } from "../StatusDot";
-import { CheckIcon, ChevronRightIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
+import { ChevronRightIcon, ExternalLinkIcon } from "lucide-react";
 import { CHROME_WEB_STORE_URL } from "../../api/chromeBridge";
 import { api } from "../../api/client";
 import type { MarketplaceCloudResult, MarketplaceCloudSessions, MarketplaceCloudStatus } from "../../api/contract.gen";
@@ -24,7 +24,8 @@ import { Button, buttonVariants } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
-import { SettingsCode, SettingsGroup, SettingsNote, SettingsRow, SettingsSection } from "./SettingsLayout";
+import { CopyableSettingsCode } from "./CopyableSettingsCode";
+import { SettingsGroup, SettingsNote, SettingsRow, SettingsSection } from "./SettingsLayout";
 import { SaleDetectionTracker } from "./SaleDetectionTracker";
 import { useWorkspaceRuntime } from "../../app/runtime";
 import { useChromeBridge } from "../../app/chromeBridge";
@@ -419,6 +420,7 @@ function ChromeSessionRow({
       setFailedAttempt({ session, updatedAt: sessionUpdatedAt });
     },
   });
+  const reset = connect.reset;
   const waiting = Boolean(connect.data && !connect.data.signed_in);
   const confirmedSinceFailure = Boolean(failedAttempt) && session?.state === "signed_in" && (
     failedAttempt!.session?.state !== "signed_in"
@@ -427,10 +429,12 @@ function ChromeSessionRow({
   );
   const activeConnectError = connect.error && !confirmedSinceFailure ? connect.error : null;
   const activeFailedAttempt = Boolean(failedAttempt) && !confirmedSinceFailure;
+  // Once the mutation has reset, retire its failure even if Chrome later signs out.
+  if (confirmedSinceFailure && !connect.error) setFailedAttempt(null);
   useEffect(() => {
     if (!waiting && !connect.error && !activeFailedAttempt) return;
     if (session?.state === "signed_in" && (waiting || confirmedSinceFailure)) {
-      if (connect.data || connect.error) connect.reset();
+      if (connect.data || connect.error) reset();
       return;
     }
     const recheck = () => {
@@ -438,7 +442,7 @@ function ChromeSessionRow({
     };
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
-  }, [waiting, connect.error, connect.data, activeFailedAttempt, confirmedSinceFailure, session?.state, connect, queryClient]);
+  }, [waiting, connect.error, connect.data, activeFailedAttempt, confirmedSinceFailure, session?.state, reset, queryClient]);
   const state = activeConnectError || (activeFailedAttempt && connect.isPending)
     ? { tone: "warning" as const, label: "Sign-in not confirmed" }
     : connect.isPending || waiting
@@ -1168,7 +1172,6 @@ type TailscaleStatus = Awaited<ReturnType<typeof api.settings.tailscale>>;
 
 function TailscaleHttpsRow() {
   const queryClient = useQueryClient();
-  const [copied, setCopied] = useState(false);
   const { data, isPending, isError, error } = useQuery({
     queryKey: ["settings-tailscale"],
     queryFn: api.settings.tailscale,
@@ -1191,16 +1194,6 @@ function TailscaleHttpsRow() {
     (enableMutation.error as Error | null)?.message ||
     (disableMutation.error as Error | null)?.message ||
     null;
-
-  async function copyUrl(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
-  }
 
   const control = (() => {
     if (isPending || !data) {
@@ -1243,21 +1236,13 @@ function TailscaleHttpsRow() {
       {isError ? (
         <SettingsNote tone="error">{(error as Error).message || "Could not read Tailscale status"}</SettingsNote>
       ) : null}
-      {data ? <TailscaleStatusDetails data={data} copied={copied} onCopy={copyUrl} /> : null}
+      {data ? <TailscaleStatusDetails data={data} /> : null}
       {actionError ? <SettingsNote tone="error">{actionError}</SettingsNote> : null}
     </SettingsRow>
   );
 }
 
-function TailscaleStatusDetails({
-  data,
-  copied,
-  onCopy,
-}: {
-  data: TailscaleStatus;
-  copied: boolean;
-  onCopy: (url: string) => void;
-}) {
+function TailscaleStatusDetails({ data }: { data: TailscaleStatus }) {
   if (!data.installed) {
     return (
       <SettingsNote>
@@ -1280,12 +1265,7 @@ function TailscaleStatusDetails({
   }
   return (
     <div className="space-y-2">
-      <div className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 pr-0.5 pl-2">
-        <SettingsCode className="min-w-0 flex-1 truncate bg-transparent px-0">{data.url}</SettingsCode>
-        <Button size="xs" variant="ghost-muted" onClick={() => onCopy(data.url!)}>
-          {copied ? <CheckIcon /> : <CopyIcon />}
-          {copied ? "Copied" : "Copy link"}
-        </Button>
+      <CopyableSettingsCode value={data.url} label="Copy link" resetMs={2000}>
         <Button
           size="xs"
           variant="ghost-muted"
@@ -1294,7 +1274,7 @@ function TailscaleStatusDetails({
           <ExternalLinkIcon />
           Open
         </Button>
-      </div>
+      </CopyableSettingsCode>
       <SettingsNote>
         On your phone: Tailscale app signed in → Safari/Chrome → paste this link. You are not running a second copy of Anteroom.
       </SettingsNote>

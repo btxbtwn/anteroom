@@ -39,8 +39,6 @@ def _legacy_database(engine):
     load_models()
     Base.metadata.create_all(bind=engine)
     with engine.begin() as connection:
-        from sqlalchemy import text
-
         connection.execute(
             text("INSERT INTO conversations (id, title) VALUES ('keep-me', 'vintage coat')")
         )
@@ -717,3 +715,12 @@ def test_revisions_keep_a_single_head():
 
     heads = ScriptDirectory.from_config(schema_migrations.alembic_config("sqlite://")).get_heads()
     assert len(heads) == 1, f"Join these heads with `alembic merge`: {sorted(heads)}"
+
+
+def test_poshmark_backfill_compares_mixed_offsets_in_utc():
+    from datetime import datetime
+    from importlib import import_module
+
+    migration = import_module("anteroom.migrations.versions.c9a4f2d7e1b6_poshmark_activity_and_pause_health")
+    for value in ("2026-10-01T08:00:00-05:00", datetime.fromisoformat("2026-10-01T13:00:00Z")):
+        assert migration._later(migration._dt(value), migration._dt("2026-10-01 12:00:00")) == datetime(2026, 10, 1, 13)

@@ -13,8 +13,8 @@ Seller-enabled automations (``promotion_automations``) review and send through
 the same functions. Nothing here lists, publishes or delists.
 """
 from __future__ import annotations
+from collections.abc import Iterable, Mapping
 from typing import cast as type_cast
-from sqlalchemy.engine import CursorResult
 
 import asyncio
 import contextlib
@@ -104,6 +104,8 @@ def normalize_waterfall_steps(steps: list[dict] | None, *, min_discount: int = 1
         if delay < prev_delay:
             raise PromotionError(400, "Waterfall step delays cannot go backward.")
         normalized.append({"step": idx, "discount_percent": discount, "delay_minutes": delay})
+        if label := str(raw.get("shipping_label") or "").strip():
+            normalized[-1]["shipping_label"] = label
         prev_discount = discount
         prev_delay = delay
     return normalized
@@ -247,20 +249,17 @@ def live_entry(entry: dict, marketplace: str) -> tuple[str | None, str | None]:
     return str(entry["listing_id"]), None
 
 
-def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new_like_at: datetime | None = None) -> str | None:
-    """Why this action may not be sent on this listing now, if anything stops it."""
-    now = _now()
-    eligible = ListingPromotion.state.in_(("sending", "unknown", "done"))
-    if (marketplace, action) == ("mercari", "offer"):
-        # Do not load the listing's lifetime of skipped previews. Recognized
-        # hints last at most 72 hours plus the rounding allowance.
-        eligible = or_(eligible, and_(ListingPromotion.state == "skipped",
-                                      ListingPromotion.finished_at > now - timedelta(hours=73),
-                                      ListingPromotion.finished_at <= now))
-    rows = db.query(ListingPromotion).filter(
-        ListingPromotion.marketplace == marketplace, ListingPromotion.listing_id == listing_id,
-        ListingPromotion.action == action, eligible,
-    ).all()
+_BLOCKING_QUERY_CHUNK_SIZE = 400
+
+
+def _blocking_reason(
+    rows: list[ListingPromotion],
+    marketplace: str,
+    action: str,
+    now: datetime,
+    *,
+    new_like_at: datetime | None = None,
+) -> str | None:
     if any(row.state in ("sending", "unknown") for row in rows):
         return f"An earlier {action} on this listing is unconfirmed. Check it first."
     if marketplace == "mercari" and action == "offer":
@@ -273,10 +272,56 @@ def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new
                     and isinstance(row.finished_at, datetime) and row.finished_at.tzinfo is None
                     and timedelta(0) <= now - row.finished_at < wait):
                 return MERCARI_COOLDOWN_NOTE
-    if action in ("offer", "bundle_offer") and any(row.sent_at and row.sent_at > _now() - OFFER_COOLDOWN
-                                 and (new_like_at is None or row.sent_at >= new_like_at) for row in rows):
+    if action in ("offer", "bundle_offer") and any(
+        row.sent_at and row.sent_at > now - OFFER_COOLDOWN
+        and (new_like_at is None or row.sent_at >= new_like_at)
+        for row in rows
+    ):
         return "An offer was sent on this listing in the last 24 hours."
     return None
+
+
+def blocking_many(
+    db: Session,
+    marketplace: str,
+    listing_ids: Iterable[str],
+    action: str,
+    *,
+    new_like_ats: Mapping[str, datetime | None] | None = None,
+) -> dict[str, str]:
+    """Map each blocked listing_id to why this action may not be sent now."""
+    unique_ids = list(dict.fromkeys(listing_ids))
+    if not unique_ids:
+        return {}
+    now = _now()
+    eligible = ListingPromotion.state.in_(("sending", "unknown", "done"))
+    if (marketplace, action) == ("mercari", "offer"):
+        # Do not load the listing's lifetime of skipped previews. Recognized
+        # hints last at most 72 hours plus the rounding allowance.
+        eligible = or_(eligible, and_(ListingPromotion.state == "skipped",
+                                      ListingPromotion.finished_at > now - timedelta(hours=73),
+                                      ListingPromotion.finished_at <= now))
+    rows_by_listing: dict[str, list[ListingPromotion]] = {}
+    for start in range(0, len(unique_ids), _BLOCKING_QUERY_CHUNK_SIZE):
+        chunk = unique_ids[start:start + _BLOCKING_QUERY_CHUNK_SIZE]
+        for row in db.query(ListingPromotion).filter(
+            ListingPromotion.marketplace == marketplace,
+            ListingPromotion.listing_id.in_(chunk),
+            ListingPromotion.action == action,
+            eligible,
+        ).all():
+            rows_by_listing.setdefault(row.listing_id, []).append(row)
+    blocked: dict[str, str] = {}
+    for listing_id, rows in rows_by_listing.items():
+        new_like_at = new_like_ats.get(listing_id) if new_like_ats is not None else None
+        if reason := _blocking_reason(rows, marketplace, action, now, new_like_at=new_like_at):
+            blocked[listing_id] = reason
+    return blocked
+
+
+def blocking(db: Session, marketplace: str, listing_id: str, action: str, *, new_like_at: datetime | None = None) -> str | None:
+    """Why this action may not be sent on this listing now, if anything stops it."""
+    return blocking_many(db, marketplace, [listing_id], action, new_like_ats={listing_id: new_like_at}).get(listing_id)
 
 
 def likes_at_last_offer(db: Session, marketplace: str, listing_id: str) -> int | None:
@@ -435,9 +480,10 @@ def require_chrome(marketplace: str | None = None, *, db: Session | None = None)
 
 def new_row(conv: Conversation, marketplace: str, action: str, batch_id: str, discount_percent: int | None = None,
             automation_id: str | None = None, waterfall_step: int | None = None) -> ListingPromotion:
+    now = _now()
     return ListingPromotion(batch_id=batch_id, conversation_id=conv.id, marketplace=marketplace, action=action, listing_id="",
                             title=conv.title, discount_percent=discount_percent, waterfall_step=waterfall_step,
-                            automation_id=automation_id, state="preview", expires_at=_now() + PREVIEW_TTL)
+                            automation_id=automation_id, state="preview", created_at=now, expires_at=now + PREVIEW_TTL)
 
 
 def offer_floor(db: Session, row: ListingPromotion) -> int:
@@ -492,7 +538,7 @@ def _review_local(db: Session, row: ListingPromotion, conv: Conversation, floor_
     return listing_id
 
 
-async def _review_remote(row: ListingPromotion, listing_id: str) -> None:
+async def _review_remote(row: ListingPromotion, listing_id: str, *, use_cloud: bool | None = None) -> None:
     """Ask Cloud or Chrome for the listing's live facts and fill them in. Uses no database session."""
     from anteroom.services import cloud_marketplace, cloud_sessions
 
@@ -504,7 +550,8 @@ async def _review_remote(row: ListingPromotion, listing_id: str) -> None:
     }
     diagnostic_inputs = {**payload, "floor_cents": row.floor_cents}
     started = time.monotonic()
-    use_cloud = await run_worker_db_step(cloud_sessions.has_active_write_session, row.marketplace)
+    if use_cloud is None:
+        use_cloud = await run_worker_db_step(cloud_sessions.has_active_write_session, row.marketplace)
     try:
         if use_cloud:
             facts = await cloud_marketplace.execute(
@@ -594,51 +641,130 @@ async def preview(conversation_ids: list[str], marketplace: str, action: str,
         raise PromotionError(400, "Enter the discount for the offer.")
     await run_worker_db_step(require_chrome, marketplace)
     batch = new_id()
-    rows = []
+    prepared, use_cloud = await in_worker_session(
+        _preview_locals, ids, marketplace, action, batch, discount_percent, floor_prices or {},
+    )
     # A refusal in STOP_CODES applies to every item that follows: the rest are not read.
     stopped: str | None = None
-    for conv_id in ids:
-        started = await in_worker_session(_preview_local, conv_id, marketplace, action, batch, discount_percent,
-                                          (floor_prices or {}).get(conv_id))
-        if started is None:
+    for row, listing_id in prepared:
+        if listing_id is None:
             continue
-        row, listing_id, saved = started
-        if saved is None:
-            if stopped is not None:
-                row.state, row.note = "skipped", f"Not checked: {stopped}"[:300]
-            else:
-                try:
-                    await _review_remote(row, listing_id)
-                except PromotionError as exc:
-                    row.state, row.note = "skipped", str(exc)[:300]
-                    if exc.code in STOP_CODES:
-                        stopped = str(exc)
-            saved = await in_worker_session(_save_row, row)
-        rows.append(saved)
+        now = _now()
+        row.created_at = now
+        row.expires_at = now + PREVIEW_TTL
+        if stopped is not None:
+            row.state, row.note = "skipped", f"Not checked: {stopped}"[:300]
+            continue
+        try:
+            await _review_remote(row, listing_id, use_cloud=use_cloud)
+        except PromotionError as exc:
+            row.state, row.note = "skipped", str(exc)[:300]
+            if exc.code in STOP_CODES:
+                stopped = str(exc)
+    rows = await in_worker_session(_save_rows, [row for row, _ in prepared]) if prepared else []
     return {"batch_id": batch, "marketplace": marketplace, "action": action, "rows": rows}
 
 
-def _preview_local(db: Session, conv_id: str, marketplace: str, action: str, batch: str, discount_percent: int | None,
-                   floor_price: str | None) -> tuple[ListingPromotion, str, dict | None] | None:
-    """A new review row and its listing, or the saved row when it is already skipped. None for a missing item."""
-    conv = db.get(Conversation, conv_id)
-    if not conv:
-        return None
-    row = new_row(conv, marketplace, action, batch, discount_percent)
-    try:
-        listing_id = _review_local(db, row, conv, floor_price, new_like_at=None)
-    except PromotionError as exc:
-        db.rollback()
-        row.state, row.note = "skipped", str(exc)[:300]
-        return row, "", _save_row(db, row)
-    db.commit()
-    return row, listing_id, None
+def _preview_locals(
+    db: Session,
+    ids: list[str],
+    marketplace: str,
+    action: str,
+    batch: str,
+    discount_percent: int | None,
+    floor_prices: dict[str, str],
+) -> tuple[list[tuple[ListingPromotion, str | None]], bool]:
+    """Batch-load conversations, live listings, offer floors, and blocking rows for ``preview()``."""
+    from anteroom.services import cloud_sessions
+    from anteroom.services.marketplace_delist import listings_for
+
+    use_cloud = cloud_sessions.has_active_write_session(marketplace, db)
+    convs = db.query(Conversation).filter(Conversation.id.in_(ids)).all()
+    by_id = {conv.id: conv for conv in convs}
+    ordered = [by_id[conv_id] for conv_id in ids if conv_id in by_id]
+    if not ordered:
+        return [], use_cloud
+
+    known = listings_for(db, ordered)
+    chosen: dict[str, tuple[str | None, str | None]] = {}
+    listing_ids: set[str] = set()
+    for conv in ordered:
+        if conv.status == "sold":
+            listing_id, reason = None, "This item sold. Nothing is shared or offered."
+        else:
+            listing_id, reason = live_entry(known.get(conv.id, {}).get(marketplace) or {}, marketplace)
+        chosen[conv.id] = (listing_id, reason)
+        if listing_id:
+            listing_ids.add(listing_id)
+
+    floors_by_listing: dict[str, MarketplaceOfferFloor] = {}
+    if action in ("offer", "bundle_offer") and listing_ids:
+        for saved in db.query(MarketplaceOfferFloor).filter(
+            MarketplaceOfferFloor.marketplace == marketplace,
+            MarketplaceOfferFloor.listing_id.in_(listing_ids),
+        ):
+            floors_by_listing[saved.listing_id] = saved
+
+    blocked_by_listing = blocking_many(db, marketplace, listing_ids, action)
+
+    prepared: list[tuple[ListingPromotion, str | None]] = []
+    mutated_floors = False
+    for conv in ordered:
+        row = new_row(conv, marketplace, action, batch, discount_percent)
+        listing_id, reason = chosen[conv.id]
+        row.listing_id = listing_id or ""
+        if reason:
+            row.state, row.note = "skipped", reason[:300]
+            prepared.append((row, None))
+            continue
+        assert listing_id is not None
+        if action in ("offer", "bundle_offer"):
+            floor_price = floor_prices.get(conv.id)
+            if floor_price not in (None, ""):
+                # Validate before mutating ORM state so one bad floor skips only this item.
+                try:
+                    cents = money_cents(floor_price)
+                except ValueError:
+                    row.state, row.note = "skipped", "Enter the floor as a price, such as 25 or 25.00."
+                    prepared.append((row, None))
+                    continue
+                existing_floor = floors_by_listing.get(listing_id)
+                if existing_floor is not None:
+                    existing_floor.floor_cents, existing_floor.conversation_id = cents, conv.id
+                else:
+                    floor_row = MarketplaceOfferFloor(
+                        marketplace=marketplace,
+                        listing_id=listing_id,
+                        conversation_id=conv.id,
+                        floor_cents=cents,
+                    )
+                    db.add(floor_row)
+                    floors_by_listing[listing_id] = floor_row
+                mutated_floors = True
+            saved_floor = floors_by_listing.get(listing_id)
+            if saved_floor is None:
+                row.state, row.note = "skipped", "Set the lowest price you accept for this listing before sending offers."
+                prepared.append((row, None))
+                continue
+            row.floor_cents = saved_floor.floor_cents
+        if blocked := blocked_by_listing.get(listing_id):
+            row.state, row.note = "skipped", blocked[:300]
+            prepared.append((row, None))
+            continue
+        prepared.append((row, listing_id))
+
+    if mutated_floors:
+        db.commit()
+    return prepared, use_cloud
 
 
-def _save_row(db: Session, row: ListingPromotion) -> dict:
-    db.add(row)
+def _save_rows(db: Session, rows: list[ListingPromotion]) -> list[dict]:
+    db.add_all(rows)
+    db.flush()
+    # Read serialized dicts before commit() expires ORM instances.
+    saved = [out(row) for row in rows]
     db.commit()
-    return out(row)
+    return saved
 
 
 def _get(db: Session, promotion_id: str) -> ListingPromotion:
@@ -915,6 +1041,18 @@ async def _abandon_send(promotion_id: str, started: tuple[str, dict, bool]) -> N
         release_api_job(job_id)
 
 
+def _offer_matches_rule(row: ListingPromotion, discount: int | None, label: str | None, steps: list[dict] | None) -> bool:
+    if steps:
+        step = next((item for item in steps if item.get("step") == row.waterfall_step), None)
+        if not step:
+            return False
+        discount = step["discount_percent"]
+        label = step.get("shipping_label") or label
+    elif row.waterfall_step is not None:
+        return False
+    return row.discount_percent == discount and label == (row.shipping_discount_label if row.shipping_discount_id else None)
+
+
 def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None,
                 new_like_at: datetime | None) -> tuple[str, dict, bool]:
     """Check the reviewed row, claim the job and mark the row ``sending``. Returns the job, payload and cloud flag."""
@@ -964,32 +1102,23 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
     job_id = job.id
     try:
         if row.automation_id:
-            automation = db.get(PromotionAutomation, row.automation_id)
-            allowed_discounts: set[int | None] = set()
-            if automation is not None:
-                allowed_discounts.add(automation.discount_percent)
-                for step in automation.waterfall_steps or []:
-                    if isinstance(step, dict) and isinstance(step.get("discount_percent"), int):
-                        allowed_discounts.add(step["discount_percent"])
             # Committed with ``sending`` below, so a pause either lands first and stops this send or waits for it.
             approval = update(PromotionAutomation).where(
                 PromotionAutomation.id == row.automation_id, PromotionAutomation.enabled.is_(True),
             )
             if row.action in ("offer", "bundle_offer"):
-                if row.discount_percent not in allowed_discounts:
-                    db.rollback()
-                    with quiet_changes(db, enabled=automated):
-                        repo.update_status(job_id, "failed", STEP, error="The automation discount changed before this was sent.")
-                    raise PromotionError(409, "This automation changed or was turned off. Nothing was sent.", "paused")
                 approval = approval.where(
                     or_(PromotionAutomation.min_likes.is_(None),
                         PromotionAutomation.min_likes <= (row.like_count or 0)),
-                    PromotionAutomation.shipping_label == (row.shipping_discount_label if row.shipping_discount_id else None),
                     or_(PromotionAutomation.minimum_price_cents.is_(None),
                         PromotionAutomation.minimum_price_cents <= row.offer_price_cents),
                 )
-            still_on = db.execute(approval.values(enabled=True))
-            if type_cast(CursorResult, still_on).rowcount != 1:
+            # Read the exact step from the rule locked by this update. A changed
+            # shipping choice or discount during review must stop the send.
+            current = db.execute(approval.values(enabled=True).returning(
+                PromotionAutomation.discount_percent, PromotionAutomation.shipping_label, PromotionAutomation.waterfall_steps,
+            )).one_or_none()
+            if current is None or (row.action in ("offer", "bundle_offer") and not _offer_matches_rule(row, *current)):
                 db.rollback()
                 with quiet_changes(db, enabled=automated):
                     repo.update_status(job_id, "failed", STEP, error="The automation changed or was turned off before this was sent.")

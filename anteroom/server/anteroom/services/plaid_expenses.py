@@ -314,7 +314,7 @@ def _category(detail: str, vendor: str) -> Category:
         return "advertising"
     if detail.startswith("TRANSPORTATION_"):
         return "sourcing_transportation"
-    if detail == "BANK_FEES" or detail.endswith("_BANK_FEES") or detail.startswith("BANK_FEES_"):
+    if _is_bank_fee("", detail):
         return "platform_fees"
     if detail.endswith("_OFFICE_SUPPLIES"):
         return "home_office"

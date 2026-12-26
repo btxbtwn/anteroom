@@ -405,14 +405,7 @@ def find_similar(
         j = packed & mask
         tok_i = tokens_list[i]
         tok_j = tokens_list[j]
-        li = len(tok_i)
-        lj = len(tok_j)
-        min_req = 2
-        if li < min_req:
-            min_req = li
-        if lj < min_req:
-            min_req = lj
-        if count < min_req:
+        if count < min(2, len(tok_i), len(tok_j)):
             continue
         first = titled_ids[i]
         second = titled_ids[j]
@@ -472,8 +465,9 @@ def find_similar(
         found.items(),
         key=lambda entry: (-entry[1]["score"], -len(entry[1]["reasons"]), entry[0]),
     )
-    selected = ranked[:limit]
-    if include_beyond_limit is not None:
+    if include_beyond_limit is None:
+        selected = ranked[:limit]
+    else:
         selected = []
         active = 0
         for pair, entry in ranked:

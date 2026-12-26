@@ -67,12 +67,7 @@ export function chromeSessionPresentation(
 ): { tone: "success" | "warning" | "error" | "muted"; label: string } {
   if (session?.mode === "cloud") {
     if (session.state === "expired") return { tone: "error", label: "Cloud session expired" };
-    if (session.state === "signed_in") {
-      const expiry = expiryPhrase(session.expires_at, now);
-      const who = session.label ? `Connected in Cloud as ${session.label}` : "Connected in Cloud";
-      if (sessionIsExpiring(session, now)) return { tone: "warning", label: expiry ? `${who} · ${expiry}` : `${who} · expires soon` };
-      return { tone: "success", label: expiry ? `${who} · ${expiry}` : who };
-    }
+    if (session.state === "signed_in") return signedIn(session, "Connected in Cloud", now);
     if (!chromeReady) return { tone: "muted", label: "Not connected in Cloud" };
   }
   if (!chromeReady) {
@@ -83,10 +78,14 @@ export function chromeSessionPresentation(
   if (!session || session.state === "unknown") return { tone: "muted", label: "Could not check" };
   if (session.state === "expired") return { tone: "error", label: "Sign-in expired" };
   if (session.state === "signed_out") return { tone: "muted", label: "Not signed in" };
+  return signedIn(session, "Signed in", now);
+}
+
+function signedIn(session: ExtensionSession, prefix: string, now: number) {
   const expiry = expiryPhrase(session.expires_at, now);
-  const who = session.label ? `Signed in as ${session.label}` : "Signed in";
-  if (sessionIsExpiring(session, now)) return { tone: "warning", label: expiry ? `${who} · ${expiry}` : `${who} · expires soon` };
-  return { tone: "success", label: expiry ? `${who} · ${expiry}` : who };
+  const who = session.label ? `${prefix} as ${session.label}` : prefix;
+  if (sessionIsExpiring(session, now)) return { tone: "warning" as const, label: expiry ? `${who} · ${expiry}` : `${who} · expires soon` };
+  return { tone: "success" as const, label: expiry ? `${who} · ${expiry}` : who };
 }
 
 function expiryPhrase(expiresAt: number | null, now: number): string | null {

@@ -24,7 +24,7 @@ import contextvars
 import re
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Literal, TypedDict
 
 from anteroom.services.category_fields import load_rows, save_rows
@@ -434,12 +434,7 @@ async def fields(marketplace: SchemaMarketplace, category_id: str) -> list[dict]
         if _category(category_id) not in await etsy_leaves():
             raise ValueError("Etsy does not list items in that category. Choose a current, most specific Etsy category.")
         return await etsy_properties(category_id)
-    if _ebay_client_holder.get() is None:
-        with schema_session():
-            aspects, conditions = await asyncio.gather(
-                ebay_aspects(None, category_id), ebay_conditions(None, category_id),
-            )
-    else:
+    with schema_session() if _ebay_client_holder.get() is None else nullcontext():
         aspects, conditions = await asyncio.gather(
             ebay_aspects(None, category_id), ebay_conditions(None, category_id),
         )

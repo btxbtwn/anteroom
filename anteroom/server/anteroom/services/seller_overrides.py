@@ -17,7 +17,6 @@ SELLER_FIELDS = "seller_fields"
 PRICE_FOLLOWERS = "_price_followers"
 
 MARKETPLACES = ("ebay", "poshmark", "mercari", "depop", "etsy")
-FORM_MARKETPLACES = MARKETPLACES
 
 
 # Shared General fields a marketplace form shows until that form edits them.
@@ -111,14 +110,7 @@ def is_locked(listing: dict | None, path: str) -> bool:
 
 def field_locked(listing: dict | None, marketplace: str, field: str) -> bool:
     """True when any seller lock names this marketplace field, whatever its capitalization."""
-    want = fold_key(field)
-    prefix = f"{marketplace}_specifics."
-    for path in locked_paths(listing):
-        if not path.startswith(prefix):
-            continue
-        if fold_key(path.split(".")[-1]) == want:
-            return True
-    return False
+    return _field_lock_present(locked_paths(listing), marketplace, field)
 
 
 def write_locks(listing: dict, paths: set[str]) -> None:
@@ -126,9 +118,6 @@ def write_locks(listing: dict, paths: set[str]) -> None:
         listing[SELLER_FIELDS] = sorted(paths)
     else:
         listing.pop(SELLER_FIELDS, None)
-
-
-_write_locks = write_locks
 
 
 def get_path(listing: dict, path: str) -> Any:
@@ -219,10 +208,6 @@ def followed_price(listing: dict, marketplace: str, rules: dict | None) -> Decim
     return money(listing.get("price"))
 
 
-def _as_number(amount: Decimal | None) -> int | float | None:
-    return None if amount is None else price_number(str(amount))
-
-
 def price_for(listing: dict | None, marketplace: str, *, rules: dict | None | bool = True) -> int | float | None:
     """The price a marketplace is sent: an explicit override, else the item price through the pricing rules.
 
@@ -239,7 +224,7 @@ def price_for(listing: dict | None, marketplace: str, *, rules: dict | None | bo
 
     active = (listing[SNAPSHOT_RULES] if SNAPSHOT_RULES in listing else _active_rules()) if rules is True else rules
     if active and marketplace in CANONICAL_PRICE:
-        return _as_number(followed_price(listing, marketplace, active))
+        return price_number(followed_price(listing, marketplace, active))
     return price_number(listing.get("price"))
 
 
@@ -300,7 +285,7 @@ def capture_locked(listing: dict) -> dict[str, Any]:
 def restore_locked(listing: dict, captured: dict[str, Any]) -> None:
     for path, value in captured.items():
         set_path(listing, path, copy.deepcopy(value))
-    _write_locks(listing, set(captured) | locked_paths(listing))
+    write_locks(listing, set(captured) | locked_paths(listing))
 
 
 def preserving_locks(listing: dict, mutate) -> None:
@@ -353,18 +338,9 @@ def _changed_paths(previous: dict, submitted: dict) -> set[str]:
     for key in _TOP_LEVEL:
         if _stable(previous.get(key)) != _stable(submitted.get(key)):
             changed.add(key)
-    for marketplace in MARKETPLACES:
-        bucket = f"{marketplace}_specifics"
-        prev = previous.get(bucket)
-        if not isinstance(prev, dict):
-            prev = {}
-        sub = submitted.get(bucket)
-        if not isinstance(sub, dict):
-            sub = {}
-        for key in set(prev) | set(sub):
-            if _stable(prev.get(key)) != _stable(sub.get(key)):
-                changed.add(f"{bucket}.{key}")
-    for bucket in ("marketplace_category_ids", "marketplace_categories", "direct_category_ids", "marketplace_photos"):
+    buckets = [f"{marketplace}_specifics" for marketplace in MARKETPLACES]
+    buckets.extend(("marketplace_category_ids", "marketplace_categories", "direct_category_ids", "marketplace_photos"))
+    for bucket in buckets:
         prev = previous.get(bucket)
         if not isinstance(prev, dict):
             prev = {}
@@ -412,7 +388,7 @@ def apply_price_policy(previous: dict, submitted: dict) -> None:
         # Classify the anchor against its unlocked fallback, not its own held value.
         basis_locks = locks if market != anchor else {key for key in locks if not is_price_path(key) or marketplace_of(key) != market}
         new = followed_price({**submitted, SELLER_FIELDS: sorted(basis_locks)}, market, rules)
-        new_number = _as_number(new)
+        new_number = price_number(new)
         parent = ".".join(path.split(".")[:-1])
         parent_exists = isinstance(get_path(previous, parent), dict) or isinstance(get_path(submitted, parent), dict)
         if not parent_exists:
@@ -462,7 +438,7 @@ def apply_price_policy(previous: dict, submitted: dict) -> None:
             followers[path] = new_number
         elif previous_amount is not None and old is not None and previous_amount != old and not touched:
             locks.add(path)
-    _write_locks(submitted, locks)
+    write_locks(submitted, locks)
     _write_price_followers(submitted, followers, rules)
 
 
@@ -501,7 +477,7 @@ def sync_unlocked_prices(listing: dict) -> bool:
                 set_path(listing, path, held)
                 changed = True
             continue
-        general = _as_number(followed_price(listing, market, rules))
+        general = price_number(followed_price(listing, market, rules))
         value = get_path(listing, path)
         if value is None:
             continue
@@ -532,7 +508,7 @@ def lock_seller_edits(previous: dict, submitted: dict) -> None:
         if is_price_path(path):
             continue
         locks.add(path)
-    _write_locks(submitted, locks)
+    write_locks(submitted, locks)
 
 
 def _suggestion_path(path: str) -> bool:
@@ -587,7 +563,7 @@ def lock_native_edits(previous: dict, submitted: dict, markets, *, edited: dict 
         and not is_price_path(path)
         and (edited is None or _stable(get_path(submitted, path)) == _stable(get_path(source, path)))
     }
-    _write_locks(submitted, locks)
+    write_locks(submitted, locks)
 
 
 def _specifics_block(listing: dict | None, marketplace: str) -> dict | None:
@@ -664,7 +640,7 @@ def unlock_seller_field(listing: dict, marketplace: str, field: str) -> bool:
     remaining = _unlock_field(locks, marketplace, field)
     if remaining == locks:
         return False
-    _write_locks(listing, remaining)
+    write_locks(listing, remaining)
     return True
 
 
@@ -677,7 +653,7 @@ def drop_followed_description_locks(listing: dict, *generals: Any) -> dict:
         return listing
     texts = ["" if value is None else str(value) for value in generals]
     remaining = set(locks)
-    for marketplace in FORM_MARKETPLACES:
+    for marketplace in MARKETPLACES:
         if not _field_lock_present(remaining, marketplace, "description"):
             continue
         entry = followed_entry(listing, marketplace, "description")
@@ -688,7 +664,7 @@ def drop_followed_description_locks(listing: dict, *generals: Any) -> dict:
     if remaining == locks:
         return listing
     copied = copy.deepcopy(listing)
-    _write_locks(copied, remaining)
+    write_locks(copied, remaining)
     return copied
 
 
@@ -754,7 +730,7 @@ def reconcile_followed_fields(previous: dict | None, submitted: dict) -> None:
     locks = locked_paths(submitted)
     changed = _changed_paths(previous, submitted)
     prior = locked_paths(previous)
-    for marketplace in FORM_MARKETPLACES:
+    for marketplace in MARKETPLACES:
         block = _specifics_block(submitted, marketplace)
         if block is None:
             continue
@@ -785,7 +761,7 @@ def reconcile_followed_fields(previous: dict | None, submitted: dict) -> None:
                 locks = _unlock_field(locks, marketplace, field)
             elif path in changed or owned_lock:
                 locks.add(path)
-    _write_locks(submitted, locks)
+    write_locks(submitted, locks)
 
 
 def _field_lock_present(locks: set[str], marketplace: str, field: str) -> bool:
@@ -829,7 +805,7 @@ def follow_general_descriptions(
         previous_general = ""
     changed_blocks = False
     changed_locks = False
-    for marketplace in FORM_MARKETPLACES:
+    for marketplace in MARKETPLACES:
         block = _specifics_block(submitted, marketplace)
         if block is None:
             continue
@@ -868,7 +844,7 @@ def follow_general_descriptions(
             block.pop(key, None)
             changed_blocks = True
     if changed_locks:
-        _write_locks(submitted, locks)
+        write_locks(submitted, locks)
     return changed_blocks or changed_locks
 
 
@@ -929,7 +905,7 @@ def reconcile_size_fields(previous: dict | None, submitted: dict) -> None:
                     locks.discard(f"form.aspects.{aspect}")
         elif path in changed or owned_lock:
             locks.add(path)
-    _write_locks(submitted, locks)
+    write_locks(submitted, locks)
 
 
 def drop_stale_generation_size(previous: dict, submitted: dict) -> None:
@@ -954,7 +930,12 @@ def prepare_user_listing(previous: dict | None, submitted: dict, *, notes: dict 
     """Apply one seller save: locks, followed prices, Depop style chips, measurements."""
     from anteroom.services.depop_measurements import sync_depop_measurements
 
-    previous = copy.deepcopy(previous) if isinstance(previous, dict) else {}
+    # _native_forms is never mutated on previous; avoid deep-copying large form blobs per save.
+    previous = (
+        {key: (value if key == "_native_forms" else copy.deepcopy(value)) for key, value in previous.items()}
+        if isinstance(previous, dict)
+        else {}
+    )
     if not isinstance(submitted, dict):
         return submitted
     expand_depop_multi(previous)
@@ -981,7 +962,7 @@ def _parse_field_value(value: Any) -> Any:
     return value
 
 
-def _parse_bool_value(value: Any) -> Any:
+def parse_bool_value(value: Any) -> Any:
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
@@ -1005,10 +986,10 @@ def apply_field_updates(listing: dict, fields: list[dict]) -> list[str]:
         path = str(field.get("path") or "").strip()
         if not path or path == SELLER_FIELDS:
             continue
-        leaf = path.split(".")[-1]
+        depop_multi = path.startswith("depop_specifics.") and path.rsplit(".", 1)[-1] in _DEPOP_MULTI
         clearing = field.get("clear") is True or field.get("value") in ("", None, [])
         if clearing:
-            if leaf in _DEPOP_MULTI:
+            if depop_multi:
                 set_path(listing, path, [])
             else:
                 parts = path.split(".")
@@ -1019,10 +1000,10 @@ def apply_field_updates(listing: dict, fields: list[dict]) -> list[str]:
                     listing.pop(path, None)
         else:
             value = _parse_field_value(field.get("value"))
-            if leaf in _DEPOP_MULTI:
+            if depop_multi:
                 value = _split_choices(value)
             if path == "mercari_specifics.noBrand":
-                value = _parse_bool_value(value)
+                value = parse_bool_value(value)
                 set_path(listing, path, value)
                 if value is True:
                     specifics = listing.get("mercari_specifics")
@@ -1036,16 +1017,10 @@ def apply_field_updates(listing: dict, fields: list[dict]) -> list[str]:
                 set_path(listing, path, value)
         locks.add(path)
         applied.append(path)
-    _write_locks(listing, locks)
+    write_locks(listing, locks)
     if any(is_price_path(path) for path in applied):
         sync_unlocked_prices(listing)
     return applied
-
-
-def materialize_prices(listing: dict) -> None:
-    """Write the price each marketplace will be sent into the keys the payload reads."""
-    if isinstance(listing, dict):
-        sync_unlocked_prices(listing)
 
 
 def notes_for_listing_edits(previous: dict, submitted: dict) -> dict[str, str]:

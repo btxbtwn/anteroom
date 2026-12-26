@@ -79,21 +79,19 @@ export function notesWithMeasurements(
   garment: Garment,
   values: Record<string, string>,
 ): string {
-  let parsed: Record<string, unknown> = {};
-  try {
-    const raw = notes ? JSON.parse(notes) : {};
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) parsed = raw as Record<string, unknown>;
-  } catch {
-    parsed = notes ? { sellerNotes: notes } : {};
-  }
+  return JSON.stringify(measurementNotes(notes, garment, values));
+}
+
+function measurementNotes(notes: string | null | undefined, garment: Garment, values: Record<string, string>) {
+  const parsed = parseNotesObject(notes);
   const existing = parsed.measurements && typeof parsed.measurements === "object"
     ? (parsed.measurements as Record<string, unknown>)
     : {};
-  return JSON.stringify({
+  return {
     ...parsed,
     garment,
     measurements: { ...existing, [garment]: typedMeasurements(garment, values) },
-  });
+  };
 }
 
 export interface ItemDetails {
@@ -161,7 +159,7 @@ export function parseItemDetails(notes: string | null | undefined, fallbackGarme
 
 /** Notes with the reviewed details set; every other note field is kept. */
 export function notesWithItemDetails(notes: string | null | undefined, details: ItemDetails): string {
-  const withMeasurements = JSON.parse(notesWithMeasurements(notes, details.garment, details.measurements));
+  const withMeasurements = measurementNotes(notes, details.garment, details.measurements);
   return JSON.stringify({
     ...withMeasurements,
     vendooLabels: details.labels.trim(),

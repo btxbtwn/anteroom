@@ -145,7 +145,7 @@ export function ComposerPrimaryActions({
                 <rect x="2" y="2" width="8" height="8" rx="1.5" />
               </svg>
             </TooltipTrigger>
-            <TooltipPopup>{stopping ? "Stopping…" : `${stopLabel ?? "Stop"} (Esc)`}</TooltipPopup>
+            <TooltipPopup>{stopping ? "Stopping…" : `${stopLabel} (Esc)`}</TooltipPopup>
           </Tooltip>
         ) : null}
       </div>

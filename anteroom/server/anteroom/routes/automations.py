@@ -107,11 +107,6 @@ def _fail(exc: AutomationError) -> HTTPException:
     return HTTPException(exc.status_code, exc.detail)
 
 
-def _payload(body: AutomationBody) -> dict:
-    data = body.model_dump(exclude_none=True)
-    return data
-
-
 @router.get("")
 def list_automations(db: Session = Depends(get_db, scope="function")):
     """List scheduled automations, newest first."""
@@ -128,7 +123,7 @@ def draft_automation(body: DraftBody):
 def preview_automation(body: AutomationBody, db: Session = Depends(get_db, scope="function")):
     """Which items a task would touch, and the price each would become. Nothing is saved or sent."""
     try:
-        return automations.preview(db, _payload(body))
+        return automations.preview(db, body.model_dump(exclude_none=True))
     except AutomationError as exc:
         raise _fail(exc) from exc
 
@@ -556,7 +551,7 @@ def create_automation(body: AutomationBody, db: Session = Depends(get_db, scope=
     if body.activate:
         subscriptions.require_feature(db, "growth_automations")
     try:
-        return automations.create_automation(db, _payload(body))
+        return automations.create_automation(db, body.model_dump(exclude_none=True))
     except AutomationError as exc:
         raise _fail(exc) from exc
 
@@ -569,7 +564,7 @@ def update_automation(automation_id: str, body: AutomationBody, db: Session = De
     if body.activate:
         subscriptions.require_feature(db, "growth_automations")
     try:
-        return automations.update_automation(db, automation_id, _payload(body))
+        return automations.update_automation(db, automation_id, body.model_dump(exclude_none=True))
     except AutomationError as exc:
         raise _fail(exc) from exc
 

@@ -267,6 +267,9 @@ async def iter_with_keepalives(source, timeout: float = 3.0):
                 await pending
             except (asyncio.CancelledError, StopAsyncIteration, Exception):
                 pass
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
 
 
 async def wait_task_keepalives(task: asyncio.Task, timeout: float = 3.0):

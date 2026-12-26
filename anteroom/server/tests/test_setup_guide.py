@@ -12,7 +12,7 @@ from anteroom.main import app
 from anteroom.services import user_settings
 
 
-class SetupGuideSettingsTest(unittest.TestCase):
+class _DataDirTest(unittest.TestCase):
     def setUp(self) -> None:
         self._data = os.environ.get("ANTEROOM_DATA_DIR")
         self.tmp = tempfile.TemporaryDirectory()
@@ -25,6 +25,8 @@ class SetupGuideSettingsTest(unittest.TestCase):
         else:
             os.environ["ANTEROOM_DATA_DIR"] = self._data
 
+
+class SetupGuideSettingsTest(_DataDirTest):
     def test_defaults_to_not_dismissed(self):
         self.assertFalse(user_settings.setup_guide_dismissed())
 
@@ -155,19 +157,10 @@ class SetupGuideSettingsTest(unittest.TestCase):
             user_settings.forget_vendoo_label("  ")
 
 
-class SetupGuideRouteTest(unittest.TestCase):
+class SetupGuideRouteTest(_DataDirTest):
     def setUp(self) -> None:
-        self._data = os.environ.get("ANTEROOM_DATA_DIR")
-        self.tmp = tempfile.TemporaryDirectory()
-        os.environ["ANTEROOM_DATA_DIR"] = self.tmp.name
+        super().setUp()
         self.client = TestClient(app)
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-        if self._data is None:
-            os.environ.pop("ANTEROOM_DATA_DIR", None)
-        else:
-            os.environ["ANTEROOM_DATA_DIR"] = self._data
 
     def test_dismiss_endpoint_persists(self):
         saved = self.client.post("/api/settings/setup-guide/dismiss")

@@ -202,11 +202,7 @@ def test_worker_photo_call_hits_peer_over_6pn_caches_locally_and_skips_supabase(
     httpx.ConnectError('peer unreachable'),
 ])
 def test_worker_photo_call_falls_back_to_supabase_on_peer_miss_or_error(monkeypatch, peer_outcome):
-    monkeypatch.setenv('ANTEROOM_PROCESS_ROLE', 'worker')
-    monkeypatch.setenv('ANTEROOM_PROCESS_TOKEN', 'process-token')
-    monkeypatch.setenv('ANTEROOM_PEER_PHOTO_CACHE_URL', 'http://127.0.0.1:8080')
-    monkeypatch.setenv('SUPABASE_SERVER_SECRET_KEY', 'fake-server-credential')
-    monkeypatch.setenv('SUPABASE_URL', 'https://project.supabase.co')
+    _worker_environment(monkeypatch)
 
     key = _key(ALICE)
     photo_bytes = _jpeg((90, 90, 210))
@@ -231,12 +227,16 @@ def test_worker_photo_call_falls_back_to_supabase_on_peer_miss_or_error(monkeypa
     assert hosted_photo_cache.cache().has(key, ALICE)
 
 
-def _worker_with_peer(monkeypatch):
+def _worker_environment(monkeypatch):
     monkeypatch.setenv('ANTEROOM_PROCESS_ROLE', 'worker')
     monkeypatch.setenv('ANTEROOM_PROCESS_TOKEN', 'process-token')
     monkeypatch.setenv('ANTEROOM_PEER_PHOTO_CACHE_URL', 'http://127.0.0.1:8080')
     monkeypatch.setenv('SUPABASE_SERVER_SECRET_KEY', 'fake-server-credential')
     monkeypatch.setenv('SUPABASE_URL', 'https://project.supabase.co')
+
+
+def _worker_with_peer(monkeypatch):
+    _worker_environment(monkeypatch)
     clock = [100.0]
     monkeypatch.setattr(hosted_storage, 'monotonic', lambda: clock[0])
     return clock

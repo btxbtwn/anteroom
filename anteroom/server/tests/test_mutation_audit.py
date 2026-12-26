@@ -40,13 +40,18 @@ def test_discover_and_apply_mutants_skips_annotations_and_type_checking() -> Non
         compile(mutated, spec.file, "exec")
 
 
-def test_run_audit_kills_and_reports_surviving_mutants_without_touching_source(tmp_path: Path) -> None:
-    mod = _load_module()
-    pkg = tmp_path / "server" / "demo_pkg"
+def _demo_package(tmp_path: Path, name: str) -> tuple[Path, Path]:
+    pkg = tmp_path / "server" / name
     tests_dir = tmp_path / "server" / "tests"
     pkg.mkdir(parents=True)
     tests_dir.mkdir(parents=True)
     (pkg / "__init__.py").write_text("", encoding="utf-8")
+    return pkg, tests_dir
+
+
+def test_run_audit_kills_and_reports_surviving_mutants_without_touching_source(tmp_path: Path) -> None:
+    mod = _load_module()
+    pkg, tests_dir = _demo_package(tmp_path, "demo_pkg")
 
     module_path = pkg / "guard.py"
     original_code = (
@@ -92,11 +97,7 @@ def test_run_audit_kills_and_reports_surviving_mutants_without_touching_source(t
 
 def test_run_audit_detects_surviving_mutant_when_test_is_weak(tmp_path: Path) -> None:
     mod = _load_module()
-    pkg = tmp_path / "server" / "demo_weak"
-    tests_dir = tmp_path / "server" / "tests"
-    pkg.mkdir(parents=True)
-    tests_dir.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    pkg, tests_dir = _demo_package(tmp_path, "demo_weak")
 
     module_path = pkg / "policy.py"
     module_path.write_text(
@@ -126,11 +127,7 @@ def test_run_audit_detects_surviving_mutant_when_test_is_weak(tmp_path: Path) ->
 
 def test_run_audit_reports_baseline_collection_failure_as_error_not_kill(tmp_path: Path) -> None:
     mod = _load_module()
-    pkg = tmp_path / "server" / "demo_broken"
-    tests_dir = tmp_path / "server" / "tests"
-    pkg.mkdir(parents=True)
-    tests_dir.mkdir(parents=True)
-    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    pkg, tests_dir = _demo_package(tmp_path, "demo_broken")
 
     module_path = pkg / "guard.py"
     module_path.write_text(

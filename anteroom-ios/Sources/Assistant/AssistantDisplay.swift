@@ -6,33 +6,35 @@ import Foundation
 /// shows a short seller-facing summary instead of the raw JSON.
 enum AssistantDisplay {
     static func text(_ text: String) -> String {
-        let prose = stripJsonPayloads(text)
-        if !prose.isEmpty { return prose }
+        presentation(text).text
+    }
 
-        guard let json = extractJson(text) else {
-            return looksLikeJsonStream(text) ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+    fileprivate static func presentation(_ text: String) -> (text: String, listing: [String: Any]?) {
+        let prose = stripJsonPayloads(text)
+        let generated = "Listing generated."
+        if !prose.isEmpty {
+            // Older turns can carry the generated summary alongside a fenced listing.
+            return (prose, prose == generated ? payload(text)?.value as? [String: Any] : nil)
         }
-        guard let data = json.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data) else {
-            return looksLikeJsonStream(text) ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let fallback = looksLikeJsonStream(text) ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = payload(text)?.value else { return (fallback, nil) }
 
         if let ops = parsed as? [[String: Any]], ops.first?["op"] != nil {
-            return summarizeJsonPatch(ops)
+            return (summarizeJsonPatch(ops), nil)
         }
         if let object = parsed as? [String: Any] {
             if let missing = object["missing_fields"] as? [[String: Any]] {
-                return summarizeMissingFields(missing)
+                return (summarizeMissingFields(missing), nil)
             }
             if let message = object["message"] as? String {
                 let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
+                if !trimmed.isEmpty { return (trimmed, trimmed == generated ? object : nil) }
             }
         }
-        if isListingJson(json) || isListingJson(text) {
-            return "Listing generated."
+        if isListingJson(text) {
+            return (generated, parsed as? [String: Any])
         }
-        return looksLikeJsonStream(text) ? "" : text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (fallback, nil)
     }
 
     static func isListingJson(_ text: String) -> Bool {
@@ -40,22 +42,24 @@ enum AssistantDisplay {
     }
 
     static func extractJson(_ text: String) -> String? {
+        payload(text)?.source
+    }
+
+    private static func payload(_ text: String) -> (source: String, value: Any)? {
         if let fenced = firstMatch(in: text, pattern: #"```(?:json)?\s*([\s\S]*?)```"#, options: [.caseInsensitive]),
            let innerRange = Range(fenced.range(at: 1), in: text) {
             let inner = String(text[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if parsesAsJson(inner) { return inner }
+            if let value = parseJson(inner) { return (inner, value) }
         }
 
         let stripped = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if parsesAsJson(stripped) { return stripped }
+        if let value = parseJson(stripped) { return (stripped, value) }
 
         if let arrayMatch = firstMatch(in: stripped, pattern: #"\[[\s\S]*\]"#),
            let range = Range(arrayMatch.range, in: stripped) {
             let candidate = String(stripped[range])
-            if let data = candidate.data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-               parsed.first?["op"] != nil {
-                return candidate
+            if let parsed = parseJson(candidate) as? [[String: Any]], parsed.first?["op"] != nil {
+                return (candidate, parsed)
             }
         }
 
@@ -64,7 +68,7 @@ enum AssistantDisplay {
             return nil
         }
         let candidate = String(stripped[range])
-        return parsesAsJson(candidate) ? candidate : nil
+        return parseJson(candidate).map { (candidate, $0) }
     }
 }
 
@@ -190,9 +194,8 @@ private extension AssistantDisplay {
         }
     }
 
-    static func parsesAsJson(_ text: String) -> Bool {
-        guard let data = text.data(using: .utf8) else { return false }
-        return (try? JSONSerialization.jsonObject(with: data)) != nil
+    static func parseJson(_ text: String) -> Any? {
+        try? JSONSerialization.jsonObject(with: Data(text.utf8))
     }
 
     static func firstMatch(in text: String, pattern: String,
@@ -233,16 +236,11 @@ struct AssistantReply: Equatable {
     let isListing: Bool
 
     init(_ raw: String) {
-        let visible = AssistantDisplay.text(raw)
-        if visible == "Listing generated.", let json = AssistantDisplay.extractJson(raw),
-           let listing = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] {
-            text = Self.listingSummary(listing)
-            isListing = true
-        } else {
-            text = visible
-            isListing = false
-        }
+        let reply = AssistantDisplay.presentation(raw)
+        text = reply.listing.map(Self.listingSummary) ?? reply.text
+        isListing = reply.listing != nil
     }
+
     /// "Title, description and 9 item details filled."
     static func listingSummary(_ listing: [String: Any]) -> String {
         func filled(_ value: Any?) -> Bool {

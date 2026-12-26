@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { MarketplaceLogo, hasMarketplaceLogo, marketplaceLogoBox, marketplaceLogoColor } from "./MarketplaceLogo";
+import { MarketplaceLogo, hasMarketplaceLogo, marketplaceLogoBox } from "./MarketplaceLogo";
 import { OFFICIAL_LOGOS } from "./marketplaceLogos";
 
 describe("MarketplaceLogo", () => {
@@ -14,14 +14,13 @@ describe("MarketplaceLogo", () => {
   });
 
   it("keeps brand fills on official path logos", () => {
-    expect(marketplaceLogoColor("ebay")).toBe("#0064D2");
-    expect(marketplaceLogoColor("poshmark")).toBe("#822533");
-    expect(marketplaceLogoColor("depop")).toBe("#FF2300");
+    expect(OFFICIAL_LOGOS.ebay.paths.map((path) => path.fill)).toContain("#0064D2");
+    expect(OFFICIAL_LOGOS.poshmark.paths.map((path) => path.fill)).toContain("#822533");
+    expect(OFFICIAL_LOGOS.depop.paths.map((path) => path.fill)).toContain("#FF2300");
   });
 
   it("falls back for unknown marketplaces", () => {
     expect(hasMarketplaceLogo("unknown-market")).toBe(false);
-    expect(marketplaceLogoColor("unknown-market")).toBe("#5C6578");
   });
 
   it("draws eBay's shopping bag and Etsy/Depop as their one-letter marks at small sizes", () => {
@@ -35,9 +34,9 @@ describe("MarketplaceLogo", () => {
       expect(html).toMatch(/height="14"/);
     }
     expect(renderToStaticMarkup(createElement(MarketplaceLogo, { id: "etsy", label: "etsy", size: 16 })))
-      .toContain(`fill="${marketplaceLogoColor("etsy")}"`);
+      .toContain('fill="#F27224"');
     expect(renderToStaticMarkup(createElement(MarketplaceLogo, { id: "depop", label: "depop", size: 16 })))
-      .toContain(`fill="${marketplaceLogoColor("depop")}"`);
+      .toContain('fill="#FF2300"');
     const ebay = renderToStaticMarkup(createElement(MarketplaceLogo, { id: "ebay", label: "eBay", size: 16 }));
     expect(ebay).toContain('fill="#E53238"');
     expect(ebay).toContain('fill="#0064D2"');

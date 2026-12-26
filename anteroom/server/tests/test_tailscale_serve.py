@@ -78,17 +78,7 @@ class TailscaleServeTests(unittest.TestCase):
         }
         configured = {**free, "enabled": True, "state": "configured"}
 
-        def status_side_effect():
-            return configured if status_side_effect.calls else free
-
-        status_side_effect.calls = 0
-
-        def status_wrapper():
-            payload = configured if status_side_effect.calls else free
-            status_side_effect.calls += 1
-            return payload
-
-        with patch.object(ts, "status", side_effect=status_wrapper):
+        with patch.object(ts, "status", side_effect=[free, configured]):
             with patch.object(ts, "_run") as run_mock:
                 run_mock.return_value.returncode = 0
                 run_mock.return_value.stdout = ""

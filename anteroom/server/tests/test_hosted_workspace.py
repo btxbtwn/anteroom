@@ -16,6 +16,12 @@ from anteroom.models.seller_change import SellerChange
 from anteroom.services import hosted_photos
 
 
+def _jpeg(size, color):
+    image = io.BytesIO()
+    Image.new('RGB', size, color).save(image, 'JPEG')
+    return image
+
+
 def test_hosted_save_reuses_current_revision_and_still_notifies_seller(cloud, signing_keys):  # noqa: F811
     client, engine = cloud
     auth = headers(signing_keys)
@@ -344,8 +350,7 @@ def test_shared_photo_contract_remains_private(cloud, signing_keys, monkeypatch)
                 stored.pop(name, None)
         return stored.get(key, b'')
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (200, 100), 'red').save(image, 'JPEG')
+    image = _jpeg((200, 100), 'red')
     uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
     assert uploaded.status_code == 201, uploaded.text
     photo = uploaded.json()['id']
@@ -400,8 +405,7 @@ def test_photo_edits_preserve_private_original_and_reset_after_reload(cloud, sig
         return stored.get(key, b'')
 
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (200, 100), 'red').save(image, 'JPEG')
+    image = _jpeg((200, 100), 'red')
     uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue()).json()
     photo_id = uploaded['id']
     path = f'/api/conversations/{identity}/photos/{photo_id}'
@@ -496,8 +500,7 @@ def test_cover_thumbnails_are_made_once(cloud, signing_keys, monkeypatch):  # no
             reads.append(key)
         return stored.get(key, b'')
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (2400, 1200), 'red').save(image, 'JPEG')
+    image = _jpeg((2400, 1200), 'red')
     photo = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue()).json()['id']
     cover_url = client.get('/api/conversations', headers=alice).json()[0]['cover_photo_url']
 
@@ -533,8 +536,7 @@ def test_upload_succeeds_even_if_thumbnail_pregeneration_fails(cloud, signing_ke
         return stored.get(key, b'')
 
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (400, 200), 'blue').save(image, 'JPEG')
+    image = _jpeg((400, 200), 'blue')
     uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
     assert uploaded.status_code == 201
     photo = uploaded.json()['id']
@@ -579,8 +581,7 @@ def test_upload_answers_before_thumbnails_reach_storage(migration_engine, jwks, 
         return stored.get(key, b'')
 
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (400, 200), 'green').save(image, 'JPEG')
+    image = _jpeg((400, 200), 'green')
     with TestClient(watch_upload) as client:
         alice = headers(signing_keys)
         identity = client.post('/api/conversations', headers=alice, json={'title': 'Coat'}).json()['id']
@@ -662,8 +663,7 @@ def test_delayed_thumbnail_pregeneration_after_delete_leaves_no_orphans(cloud, s
 
     monkeypatch.setattr(BackgroundTasks, 'add_task', defer_thumbs)
     try:
-        image = io.BytesIO()
-        Image.new('RGB', (400, 200), 'blue').save(image, 'JPEG')
+        image = _jpeg((400, 200), 'blue')
         uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue())
         assert uploaded.status_code == 201, uploaded.text
         photo_id = uploaded.json()['id']
@@ -717,8 +717,7 @@ def test_concurrent_delete_during_thumbnail_pregeneration_cleans_up_renditions(c
     objects, calls, detach = _install_fake_bucket(monkeypatch, engine, on_request=pause_first_thumb)
     monkeypatch.setattr(BackgroundTasks, 'add_task', defer_thumbs)
     try:
-        image = io.BytesIO()
-        Image.new('RGB', (400, 200), 'purple').save(image, 'JPEG')
+        image = _jpeg((400, 200), 'purple')
         uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue())
         assert uploaded.status_code == 201, uploaded.text
         photo_id = uploaded.json()['id']
@@ -775,8 +774,7 @@ def test_delayed_thumbnail_pregeneration_after_photo_replace_preserves_source_an
     objects, calls, detach = _install_fake_bucket(monkeypatch, engine, on_request=pause_first_thumb)
     monkeypatch.setattr(BackgroundTasks, 'add_task', defer_thumbs)
     try:
-        image = io.BytesIO()
-        Image.new('RGB', (200, 100), 'orange').save(image, 'JPEG')
+        image = _jpeg((200, 100), 'orange')
         uploaded = client.post(f'/api/drafts/{identity}/photos', headers=alice, content=image.getvalue())
         assert uploaded.status_code == 201, uploaded.text
         photo_id = uploaded.json()['id']
@@ -827,8 +825,7 @@ def test_cover_thumbnails_survive_a_new_server_process(cloud, signing_keys, monk
                 stored.pop(name, None)
         return stored.get(key, b'')
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (2400, 1200), 'red').save(image, 'JPEG')
+    image = _jpeg((2400, 1200), 'red')
     photo = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue()).json()['id']
     original = next(key for key in stored if not key.endswith('.t96.jpg'))
     cover_url = client.get('/api/conversations', headers=alice).json()[0]['cover_photo_url']
@@ -863,8 +860,7 @@ def test_phone_photo_tiles_are_kept_like_covers(cloud, signing_keys, monkeypatch
             reads.append(key)
         return stored.get(key, b'')
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (2400, 1200), 'red').save(image, 'JPEG')
+    image = _jpeg((2400, 1200), 'red')
     photo = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue()).json()['id']
     original = next(key for key in stored if '.t' not in key)
 
@@ -996,8 +992,7 @@ def test_thumbnails_are_kept_by_the_browser_and_read_one_row(cloud, signing_keys
             stored[key] = data
         return stored.get(key, b'')
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (200, 100), 'red').save(image, 'JPEG')
+    image = _jpeg((200, 100), 'red')
     assert client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue()).status_code == 201
     cover = client.get('/api/conversations', headers=alice).json()[0]['cover_photo_url']
     photo = cover.split('/')[3]
@@ -1029,8 +1024,7 @@ def test_full_size_photo_bytes_cache_headers_require_matching_version(cloud, sig
             stored[key] = data
         return stored.get(key, b'')
     monkeypatch.setattr(hosted_photos, 'storage_call', storage)
-    image = io.BytesIO()
-    Image.new('RGB', (200, 100), 'red').save(image, 'JPEG')
+    image = _jpeg((200, 100), 'red')
     uploaded = client.post('/api/drafts/' + identity + '/photos', headers=alice, content=image.getvalue())
     assert uploaded.status_code == 201, uploaded.text
     photo = uploaded.json()
@@ -1152,7 +1146,7 @@ def test_general_category_fills_each_marketplace_category_on_a_hosted_save(cloud
 
 def test_hosted_inventory_reports_unsent_edits(cloud, signing_keys):  # noqa: F811
     from anteroom.models.marketplace_listing import MarketplaceListing
-    from anteroom.services.hosted_revision_retention import _step
+    from anteroom.services.hosted_revision_retention import _step_with_outcome
     from test_revision_retention import seed_older_copies
 
     client, engine = cloud
@@ -1173,7 +1167,8 @@ def test_hosted_inventory_reports_unsent_edits(cloud, signing_keys):  # noqa: F8
     with Session(engine) as db:
         original = db.get_one(ListingRevision, first['revision_id'])
         seed_older_copies(db, original)
-    assert _step(engine, USER_ID, "") == identity
+    processed, deleted, failed = _step_with_outcome(engine, USER_ID, "")
+    assert processed == identity and deleted > 0 and not failed
     assert row()['unsent_edits'] is True
     history_url = f'/api/conversations/{identity}/revisions'
     assert len(client.get(history_url, headers=auth).json()) == 23

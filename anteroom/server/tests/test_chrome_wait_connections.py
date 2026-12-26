@@ -20,7 +20,7 @@ def test_a_wait_with_an_open_transaction_is_refused():
             db.execute(text("SELECT 1"))
             ReplyWaits().register_wait("held")
 
-    with pytest.raises(chrome_wait_connections.ConnectionHeldDuringChromeWait):
+    with pytest.raises(chrome_wait_connections.ConnectionHeldDuringExternalWait):
         asyncio.run(wait_holding())
 
 
