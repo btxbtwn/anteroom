@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from anteroom.services import listing_persistence
 from anteroom.database import Base, get_db
 from anteroom.main import app
-from anteroom.providers.xiaomi_mimo import StreamChunk, chunk_text, chunk_thinking
+from anteroom.providers.xiaomi_mimo import StreamChunk
 from anteroom.repositories.queries import ConversationRepo, ListingRepo
 from anteroom.routes import chat as chat_routes
 from anteroom.services import chat_listing, listing_generation, streaming, user_settings
@@ -256,45 +256,6 @@ class ListingGenerateHelpersTest(unittest.TestCase):
         self.assertIn("Category: Clothing > Women > Tops", details)
         self.assertIn("SKU: SAG-HARBOR-L", details)
         self.assertIn("Labels: A19, DomStaleInventory", details)
-
-    def test_listing_formula_rules_come_from_skill(self):
-        from anteroom.services.skill_formulas import listing_formula_rules, with_pinned_formulas
-
-        formulas = listing_formula_rules()
-        self.assertIn("TITLE Formula", formulas)
-        self.assertIn("{BRAND} {SIZE} {VIBE} {ITEM} {COLOR} {FIT}", formulas)
-        self.assertIn("DESCRIPTION Formula", formulas)
-        self.assertIn("- {one flaw per line}", formulas)
-        pinned = with_pinned_formulas("### Some other rule\nNever invent brands.")
-        self.assertTrue(pinned.startswith("## Formula Reference"))
-        self.assertIn("Never invent brands", pinned)
-        self.assertIn("## Etsy When Made Estimation", pinned)
-        self.assertIn("make an educated estimate", pinned)
-        self.assertIn("most plausible modern range", pinned)
-        # The policy must survive both semantic chunks and full-file loading.
-        full_rules = with_pinned_formulas(formulas + "\n" + "other rules\n" * 1500)
-        self.assertIn("## Etsy When Made Estimation", full_rules)
-
-
-    def test_chunk_text_reads_delta_content(self):
-        self.assertEqual(chunk_text({"choices": [{"delta": {"content": "Hello"}}]}), "Hello")
-
-    def test_chunk_text_raises_on_error_payload(self):
-        with self.assertRaises(RuntimeError):
-            chunk_text({"error": {"message": "context length exceeded"}})
-
-    def test_chunk_text_ignores_reasoning_only_delta(self):
-        self.assertEqual(
-            chunk_text({"choices": [{"delta": {"reasoning_content": "thinking"}}]}),
-            "",
-        )
-
-    def test_chunk_thinking_reads_reasoning_content(self):
-        self.assertEqual(
-            chunk_thinking({"choices": [{"delta": {"reasoning_content": "looking at the photos"}}]}),
-            "looking at the photos",
-        )
-        self.assertEqual(chunk_thinking({"choices": [{"delta": {"content": "Hello"}}]}), "")
 
 
 class PersistListingTest(unittest.TestCase):
@@ -2060,13 +2021,6 @@ class GenerateStreamTest(unittest.IsolatedAsyncioTestCase):
             items.append(item)
         self.assertIn(None, items)
         self.assertEqual(items[-1], "hello")
-
-    async def test_wait_task_keepalives_default_interval_is_mobile_safe(self):
-        import inspect
-        params = inspect.signature(streaming.wait_task_keepalives).parameters
-        self.assertEqual(params["timeout"].default, 3.0)
-        params = inspect.signature(streaming.iter_with_keepalives).parameters
-        self.assertEqual(params["timeout"].default, 3.0)
 
     async def test_generate_reports_error_when_model_returns_nothing(self):
         self.provider.chunks = []

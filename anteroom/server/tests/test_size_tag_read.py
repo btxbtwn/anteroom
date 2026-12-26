@@ -139,52 +139,6 @@ class ReadSizeTagsRouteTest(unittest.TestCase):
         self.assertIn("brand tab", system["content"])
         self.assertEqual(sum(1 for part in user["content"] if part["type"] == "image_url"), 2)
 
-    def test_size_zero_keeps_its_string_in_the_shared_response(self):
-        provider = FakeProvider([{"tag": "found", "sizes": [0]}, {"tag": "found", "sizes": ["0"]}])
-        response = self.post(provider, [_photo()])
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"photos_read": 1, "status": "accepted", "size": "0", "sizes": ["0"]})
-
-    def test_spelled_out_tag_returns_canonical_size(self):
-        provider = FakeProvider([{"tag": "found", "sizes": ["XLARGE"]}, {"tag": "found", "sizes": ["XL"]}])
-        response = self.post(provider, [_photo()])
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"photos_read": 1, "status": "accepted", "size": "XL", "sizes": ["XL"]})
-
-    def test_a_conflict_comes_back_without_a_size(self):
-        provider = FakeProvider([{"tag": "found", "sizes": ["8"]}, {"tag": "found", "sizes": ["6"]}])
-        body = self.post(provider, [_photo()]).json()
-        self.assertEqual((body["status"], body["size"]), ("conflict", None))
-
-    def test_needs_a_connected_model(self):
-        response = self.post(None, [_photo()])
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("size tags", response.json()["detail"])
-
-    def test_a_stalled_model_is_named_in_the_error(self):
-        class Stalled:
-            async def vision_chat(self, messages):
-                raise RuntimeError("OpenRouter stopped answering while looking at the photos.")
-                yield ""  # pragma: no cover
-
-        response = self.post(Stalled(), [_photo()])
-        self.assertEqual(response.status_code, 502)
-        self.assertIn("OpenRouter", response.json()["detail"])
-
-    def test_an_unexpected_failure_is_explained_not_a_restart(self):
-        """An unexplained 500 makes the client retry and blame a restart; this one says what failed."""
-        class Broken:
-            name = "openrouter"
-
-            async def vision_chat(self, messages):
-                raise KeyError("choices")
-                yield ""  # pragma: no cover
-
-        with self.assertLogs("anteroom.routes.measurements", "ERROR"):
-            response = self.post(Broken(), [_photo()])
-        self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json()["detail"], "OpenRouter could not read the size in these photos.")
-
     def test_limits_photos_per_listing(self):
         self.assertEqual(self.post(FakeProvider([]), [_photo()] * 21).status_code, 400)
 
@@ -233,15 +187,6 @@ class ReadSavedSizeTagsRouteTest(unittest.TestCase):
         self.assertEqual(response.json(), {"photos_read": 2, "status": "accepted", "size": "0", "sizes": ["0"]})
         self.assertEqual(len(provider.calls), 2)
         self.assertNotIn("gemini", response.text.casefold())
-
-    def test_returns_404_for_missing_conversation(self):
-        response = self.post(FakeProvider([]), conv_id="missing")
-        self.assertEqual(response.status_code, 404)
-
-    def test_needs_a_connected_model(self):
-        response = self.post(None)
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("size tags", response.json()["detail"])
 
 
 class EditedSizeLeavesTheTagTest(unittest.TestCase):

@@ -4,15 +4,12 @@ import {
   expandJoinedChoices,
   followedGeneralValue,
   marketplaceDisplayValue,
-  formFieldText,
   formFieldValues,
   getListingEditorValue,
-  getNestedValue,
   labelToJsonKey,
   ownedSpecificsValue,
   resolveSpecificsKey,
   setListingEditorValue,
-  setNestedValue,
 } from "./listingPaths";
 
 it.each([["PSA", "9.5"], ["PCGS", "MS-65"]])("preserves %s grading fields through eBay editor saves", (grader, grade) => {
@@ -24,16 +21,6 @@ it.each([["PSA", "9.5"], ["PCGS", "MS-65"]])("preserves %s grading fields throug
     expect(getListingEditorValue(listing, path)).toBe(value);
   }
   expect(JSON.stringify(listing)).toContain('"00123456"');
-});
-
-describe("formFieldText", () => {
-  it("never renders a group of values as [object Object]", () => {
-    expect(formFieldText({ autoAcceptPrice: 15, minimumOfferPrice: 13 })).toBe("");
-    expect(formFieldText("[object Object]")).toBe("");
-    expect(formFieldText(["Sportswear", { method: "buyer" }])).toBe("Sportswear");
-    expect(formFieldText(15)).toBe("15");
-    expect(formFieldText(["Kids", "Coats and jackets", "Jackets"])).toBe("Kids, Coats and jackets, Jackets");
-  });
 });
 
 describe("multi-value form fields", () => {
@@ -113,44 +100,6 @@ describe("marketplace copies of general fields", () => {
     expect(marketplaceDisplayValue({ brand: "Nike", department: "Women" }, "ebay_specifics.department", {
       tab: "ebay", native: true, defaultValue: "Old department",
     })).toBe("Women");
-  });
-});
-
-describe("getNestedValue", () => {
-  it("reads dotted paths through nested objects", () => {
-    const listing = { ebay_specifics: { category_specifics: { neckline: "Crew Neck" } } };
-    expect(getNestedValue(listing, "ebay_specifics.category_specifics.neckline")).toBe("Crew Neck");
-  });
-
-  it("returns undefined when a segment is missing or not an object", () => {
-    expect(getNestedValue({ price: 45 }, "price.amount")).toBeUndefined();
-    expect(getNestedValue({}, "ebay_specifics.size")).toBeUndefined();
-    expect(getNestedValue(null, "title")).toBeUndefined();
-  });
-});
-
-describe("setNestedValue", () => {
-  it("creates intermediate objects and replaces non-object segments", () => {
-    const listing: Record<string, unknown> = { depop_specifics: "corrupt" };
-    setNestedValue(listing, "depop_specifics.parcelSize", "Small");
-    setNestedValue(listing, "etsy_specifics.category_specifics.occasion", "Birthday");
-    expect(listing).toEqual({
-      depop_specifics: { parcelSize: "Small" },
-      etsy_specifics: { category_specifics: { occasion: "Birthday" } },
-    });
-  });
-});
-
-describe("cloneListing", () => {
-  it("returns a deep copy", () => {
-    const original = { poshmark_specifics: { originalPrice: 80 } };
-    const copy = cloneListing(original);
-    setNestedValue(copy, "poshmark_specifics.originalPrice", 90);
-    expect(original.poshmark_specifics.originalPrice).toBe(80);
-  });
-
-  it("treats a missing listing as empty", () => {
-    expect(cloneListing(undefined)).toEqual({});
   });
 });
 

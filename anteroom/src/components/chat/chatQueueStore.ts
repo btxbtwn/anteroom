@@ -225,13 +225,6 @@ export function returnChatMessage(key: string, message: QueuedChatMessage) {
   write(key, [message, ...chatQueue(key).filter((item) => item.id !== message.id)]);
 }
 
-/** Tests only: forget everything; the next read picks up what storage holds, as a reload does. */
-export function resetChatQueuesForTest({ reload = true }: { reload?: boolean } = {}) {
-  queues = null;
-  listeners.clear();
-  restoreSaved = () => reload;
-}
-
 /**
  * What submitting does while a run is going, as T3 Code's
  * resolveComposerDispatchMode: steer by default, the modifier does the

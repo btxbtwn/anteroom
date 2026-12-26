@@ -10,148 +10,14 @@ right and is wrong.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from anteroom.services.vendoo_item_shape import (
     _CAMEL_BOUNDARY,
-    GENERAL_KEY,
-    LISTINGS_KEY,
     _code_of,
     _label_of,
     _norm,
 )
-
-
-def observe_item_schema(items: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build an encoding table from real Vendoo items.
-
-    ``{"fields": {name: {"labels": {normalised label: code}, "codes": [...],
-    "shape": "object"|"scalar"}}, "item_count": n}``. Anything unseen is
-    reported by the serializer instead of being invented.
-    """
-    fields: dict[str, dict[str, Any]] = {}
-
-    def record(name: str, raw: Any) -> None:
-        entry = fields.setdefault(name, {"labels": {}, "codes": [], "shape": "scalar"})
-        if isinstance(raw, list):
-            for part in raw:
-                record(name, part)
-            return
-        if isinstance(raw, dict):
-            entry["shape"] = "object"
-            label, code = _label_of(raw), _code_of(raw)
-            if label and code not in (None, ""):
-                entry["labels"][_norm(label)] = code
-            if code not in (None, "") and code not in entry["codes"]:
-                entry["codes"].append(code)
-            return
-        if raw not in (None, "") and raw not in entry["codes"]:
-            entry["codes"].append(raw)
-            if isinstance(raw, str) and raw.startswith("v_"):
-                entry["labels"].setdefault(_norm(raw[2:]), raw)
-
-    marketplaces: dict[str, dict[str, Any]] = {}
-    aspects: dict[str, dict[str, str]] = {}
-
-    counted = 0
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        counted += 1
-        general = item.get(GENERAL_KEY)
-        if isinstance(general, dict):
-            for name, raw in general.items():
-                if raw in (None, ""):
-                    continue
-                record(name, raw)
-        observe_listing_encodings(item, marketplaces, aspects)
-
-    return {"fields": fields, "marketplaces": marketplaces, "aspects": aspects, "item_count": counted}
-
-
-def aspect_suffix(key: str, category_id: Any = "") -> str:
-    """``53159_Season`` -> ``Season``. The prefix is the leaf's own id.
-
-    Slug ids contain underscores themselves, so the id is stripped literally
-    when known and only a numeric prefix is guessed when it is not.
-    """
-    text = str(key or "")
-    prefix = str(category_id or "")
-    if prefix and text.startswith(f"{prefix}_"):
-        return text[len(prefix) + 1:]
-    return re.sub(r"^\d+_", "", text)
-
-
-def _observe_shipping_choices(
-    marketplace: str,
-    section: dict[str, Any],
-    leaf_id: str,
-    general: dict[str, Any],
-    marketplaces: dict[str, dict[str, Any]],
-) -> None:
-    """Learn the shipping picks only the marketplace itself can offer.
-
-    Facebook's carrier is ``"<service type>:<name>"`` from Facebook's own
-    answer for a weight tier. It is not in Vendoo's schema, so it is read off
-    forms the seller filled in: the carrier per Package weight tier.
-    """
-    if marketplace == "facebook":
-        specifics = section.get("marketplaceSpecifics")
-        specifics = specifics if isinstance(specifics, dict) else {}
-        carrier, tier = specifics.get("carrier"), specifics.get("packageWeightLabel")
-        if isinstance(carrier, str) and ":" in carrier and isinstance(tier, str) and tier:
-            marketplaces.setdefault(marketplace, {}).setdefault("shippingCarrier", {})[tier] = carrier
-
-
-def observe_listing_encodings(
-    item: dict[str, Any],
-    marketplaces: dict[str, dict[str, Any]],
-    aspects: dict[str, dict[str, str]],
-) -> None:
-    """Learn each marketplace's own vocabulary from one stored item.
-
-    Every marketplace codes condition differently (eBay ``"3000"``, Poshmark
-    ``"ug"``, Depop ``"used_good"``) against the same Vendoo ``v_`` code, and
-    eBay stores multi-select aspects as lists. Both are read off the seller's
-    own items rather than guessed.
-    """
-    general = item.get(GENERAL_KEY)
-    if not isinstance(general, dict):
-        general = {}
-    general_condition = _code_of(general.get("condition")) or general.get("condition")
-    general_key = _norm(general_condition)
-    listings = item.get(LISTINGS_KEY)
-    if not isinstance(listings, dict):
-        return
-    for marketplace, section in listings.items():
-        if not isinstance(section, dict):
-            continue
-        overrides = section.get("overrides")
-        if not isinstance(overrides, dict):
-            overrides = {}
-        code = overrides.get("condition")
-        if general_key and code not in (None, ""):
-            entry = marketplaces.setdefault(str(marketplace), {})
-            entry.setdefault("condition", {})[general_key] = code
-        leaf = overrides.get("categoryV2")
-        if not isinstance(leaf, dict):
-            leaf = {}
-        leaf_id = leaf.get("id") or ""
-        _observe_shipping_choices(str(marketplace), section, str(leaf_id), general, marketplaces)
-        specifics = section.get("categorySpecifics")
-        if not isinstance(specifics, dict):
-            continue
-        shapes = aspects.setdefault(str(marketplace), {})
-        for key, value in specifics.items():
-            suffix = aspect_suffix(key, leaf_id)
-            if not suffix:
-                continue
-            # A filled list proves multi-select; an empty value proves nothing.
-            if isinstance(value, list):
-                shapes[suffix] = "list"
-            elif value not in (None, "") and suffix not in shapes:
-                shapes[suffix] = "scalar"
 
 
 # Vendoo's own condition vocabulary, lifted from its web bundle's

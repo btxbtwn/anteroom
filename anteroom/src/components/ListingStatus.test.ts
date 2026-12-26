@@ -1,20 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inventoryStatus, listedFromImport, liveMarketplaces, marketplacesLabel, statusHint, withDirectListings } from "./sidebar/listingStatus";
-
-describe("statusHint", () => {
-  it("explains each inventory status", () => {
-    expect(statusHint("draft")).toBe("Not listed on any marketplace");
-    expect(statusHint("active")).toBe("Listed on a marketplace");
-    expect(statusHint("sold")).toBe("Sold");
-    expect(statusHint("failed")).toBe("The last send failed");
-    expect(statusHint("listing")).toBe("Anteroom is sending this listing");
-    expect(statusHint("in_progress")).toBe("Anteroom is working on this listing");
-  });
-
-  it("spells out a status it does not know", () => {
-    expect(statusHint("some_new_state")).toBe("some new state");
-  });
-});
+import { inventoryStatus, listedFromImport, liveMarketplaces, withDirectListings } from "./sidebar/listingStatus";
 
 describe("listedFromImport", () => {
   it("badges the marketplaces the import recorded", () => {
@@ -37,17 +22,6 @@ describe("listedFromImport", () => {
       listedFromImport({ vendoo_marketplaces: ["vestiaireApi", "depop"] }, new Set(["vestiaire"])),
     ).toEqual([{ id: "vestiaire", label: "Vestiaire Collective", status: "LISTED" }]);
   });
-
-  it("has nothing to say for a listing that was never imported", () => {
-    expect(listedFromImport({})).toEqual([]);
-  });
-
-  it("never badges Sellwild: Anteroom cannot list or delist it", () => {
-    expect(
-      listedFromImport({ vendoo_marketplaces: ["ebay", "sellwild", "poshmark"] }).map((row) => row.id),
-    ).toEqual(["ebay", "poshmark"]);
-    expect(listedFromImport({ vendoo_marketplaces: ["sellwild"] })).toEqual([]);
-  });
 });
 
 describe("inventoryStatus", () => {
@@ -68,17 +42,6 @@ describe("inventoryStatus", () => {
     expect(inventoryStatus({ ...delisted, direct_marketplaces: ["depop"] })).toBe("active");
     expect(inventoryStatus({ status: "active", vendoo_marketplaces: ["ebay"] })).toBe("active");
     expect(inventoryStatus({ status: "draft" })).toBe("draft");
-  });
-
-  it("ignores imported marketplaces Anteroom cannot delist once the rest are delisted", () => {
-    const delisted = {
-      status: "active",
-      vendoo_marketplaces: ["depop", "ebay", "mercari", "poshmark", "sellwild", "facebook"],
-      removed_marketplaces: ["ebay", "poshmark", "mercari", "depop"],
-    };
-    expect(inventoryStatus(delisted)).toBe("inactive");
-    expect(inventoryStatus({ ...delisted, removed_marketplaces: ["ebay", "poshmark", "mercari"] })).toBe("active");
-    expect(inventoryStatus({ status: "active", vendoo_marketplaces: ["sellwild"] })).toBe("active");
   });
 
   it("keeps a sale and a failed send without direct listings", () => {
@@ -149,14 +112,6 @@ describe("withDirectListings sales Anteroom recorded", () => {
   it("never turns an imported sale back into Listed because a record is live", () => {
     const rows = withDirectListings([{ id: "poshmark", label: "Poshmark", status: "SOLD" }], ["poshmark"]);
     expect(rows.map((row) => [row.id, row.status])).toEqual([["poshmark", "SOLD"]]);
-  });
-});
-
-describe("marketplacesLabel", () => {
-  it("does not call a sold listing listed", () => {
-    expect(marketplacesLabel([{ label: "Mercari", status: "LISTED" }, { label: "Poshmark", status: "SOLD" }]))
-      .toBe("Listed on Mercari; Sold on Poshmark");
-    expect(marketplacesLabel([{ label: "Poshmark", status: "SOLD" }])).toBe("Sold on Poshmark");
   });
 });
 

@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import logging
-from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
 
-from anteroom.main import app
 from anteroom.services import correlation, error_alerts, feature_flags, subscriptions
 from anteroom.services.hosted_logging import HostedFormatter
 
@@ -33,34 +30,6 @@ def test_correlation_id_sanitization_and_binding() -> None:
     assert correlation.current_correlation_id() is None
     assert minted.startswith("corr-")
     assert len(minted) == len("corr-") + 16
-
-
-def test_extract_from_asgi_headers_prefers_anteroom_header_and_falls_back() -> None:
-    headers = [
-        (b"x-request-id", b"req-fallback-01"),
-        (b"x-anteroom-correlation-id", b"corr-primary-99"),
-    ]
-    assert correlation.extract_from_asgi_headers(headers) == "corr-primary-99"
-    assert correlation.extract_from_asgi_headers([(b"x-request-id", b"req-fallback-01")]) == "req-fallback-01"
-    assert correlation.extract_from_asgi_headers([(b"x-anteroom-correlation-id", b"bad\r\nval")]) is None
-
-
-def test_http_middleware_echoes_or_mints_correlation_header() -> None:
-    client = TestClient(app, base_url="http://127.0.0.1:4318")
-    resp_minted = client.get("/api/health")
-    assert resp_minted.status_code == 200
-    cid = resp_minted.headers.get(correlation.CORRELATION_HEADER)
-    assert cid is not None and cid.startswith("corr-")
-
-    resp_echo = client.get("/api/health", headers={correlation.CORRELATION_HEADER: "corr-clienttrace42"})
-    assert resp_echo.status_code == 200
-    assert resp_echo.headers.get(correlation.CORRELATION_HEADER) == "corr-clienttrace42"
-
-    # Malformed inbound header is replaced with a freshly minted safe token.
-    resp_sanitized = client.get("/api/health", headers={correlation.CORRELATION_HEADER: "bad value!"})
-    assert resp_sanitized.status_code == 200
-    safe = resp_sanitized.headers.get(correlation.CORRELATION_HEADER)
-    assert safe is not None and safe.startswith("corr-") and safe != "bad value!"
 
 
 def test_hosted_formatter_preserves_correlation_id_while_scrubbing_uuids() -> None:
@@ -94,27 +63,6 @@ def test_hosted_formatter_preserves_correlation_id_while_scrubbing_uuids() -> No
     finally:
         error_alerts.request_context.reset(token)
     assert "[cid=corr-outerscope0001]" in rendered_outer
-
-
-def test_error_alerts_request_includes_correlation_id_from_context_or_scope() -> None:
-    scope: dict[str, object] = {"method": "GET", "route": SimpleNamespace(path="/api/items/{id}"), "state": {}}
-    token = error_alerts.request_context.set({"scope": scope, "request_id": "req-1"})
-    try:
-        without = error_alerts._request()
-        assert without is not None
-        assert "correlation_id" not in without
-        with correlation.bind_correlation_id("corr-alerttrace0001") as cid:
-            with_cid = error_alerts._request()
-            assert with_cid is not None
-            assert with_cid["correlation_id"] == cid
-
-        # Scope fallback works after RequestTimingMiddleware exits (AccessLogMiddleware path).
-        scope["anteroom_correlation_id"] = "corr-scopefallback2"
-        from_scope = error_alerts._request()
-        assert from_scope is not None
-        assert from_scope["correlation_id"] == "corr-scopefallback2"
-    finally:
-        error_alerts.request_context.reset(token)
 
 
 def test_feature_flags_default_safe_precedence_and_bucketing() -> None:

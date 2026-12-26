@@ -237,5 +237,3 @@ export function resetInventoryTableForTest(): void {
   initialized = false;
   listeners.forEach((listener) => listener());
 }
-
-export { reloadInventoryTable as reloadInventoryTableForTest };

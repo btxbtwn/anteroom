@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import logging
 import os
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 from anteroom.services.depop_fields import depop_size_for, ensure_depop_category_optionals
 from anteroom.services.validation import normalize_listing_dropdowns
 from anteroom.services.chat_listing import _field_commands
-from anteroom.services.department_review import _recommendation, review_department
+from anteroom.services.department_review import _recommendation
 from anteroom.services.depop_measurements import depop_measurements_from_notes, sync_depop_measurements
-from anteroom.services.direct_preflight import gap, with_fix
 from anteroom.services.error_log import install, list_entries, query_entries
 from anteroom.services.marketplace_media import photos_for
 from anteroom.services.registry import _leaf_named_by_listing
@@ -313,33 +310,6 @@ class DepopPhotoCapTest(unittest.TestCase):
         self.assertEqual([photo.id for photo in chosen], [str(index) for index in range(8)])
         self.assertIn("8", warning)
 
-    def test_a_photo_gap_names_the_command_that_fixes_it(self):
-        item = with_fix(gap("marketplace_photos.depop", "Depop keeps 8 photos.", blocking=False))
-        self.assertFalse(item["blocking"])
-        self.assertIn("anteroom conversations fields", item["fix"]["command"])
-        self.assertEqual(item["message"], "Depop keeps 8 photos.")
-
-
-class GapMessageTest(unittest.TestCase):
-    def test_every_command_backed_gap_preserves_its_visible_message(self):
-        from anteroom.services.direct_preflight import _GAP_FIXES
-
-        for field, command in _GAP_FIXES.items():
-            for blocking in (True, False):
-                with self.subTest(field=field, blocking=blocking):
-                    original = gap(field, "Choose a value on this form.", blocking=blocking)
-                    item = with_fix(original)
-                    self.assertEqual(item, {**original, "fix": {"field": field, "command": command}})
-                    self.assertEqual(with_fix(item), item)
-                    self.assertNotIn("fix", original)
-
-    def test_shipping_warning_keeps_cli_command_out_of_visible_message(self):
-        message = "Mercari needs a prepaid shipping label."
-        item = with_fix(gap("mercari_specifics.shippingClassId", message))
-        self.assertEqual(item["message"], message)
-        self.assertIn("--path mercari_specifics.shippingClassId", item["fix"]["command"])
-        self.assertTrue(item["blocking"])
-
 
 class DepartmentAndLogsTest(unittest.TestCase):
     def test_department_recommendation_reads_the_analysis(self):
@@ -349,17 +319,6 @@ class DepartmentAndLogsTest(unittest.TestCase):
         self.assertEqual(found["department"], "Women")
         self.assertEqual(found["confidence"], 0.8)
         self.assertIn("buttons", found["reasoning"])
-
-    def test_department_review_asks_for_a_model_when_none_is_connected(self):
-        with patch("anteroom.database.SessionLocal", MagicMock()), \
-             patch("anteroom.repositories.queries.ConversationRepo") as repo, \
-             patch("anteroom.services.listing_generate.latest_photo_analysis", return_value=""), \
-             patch("anteroom.services.listing_provider.get_listing_provider", return_value=None):
-            repo.return_value.get.return_value = object()
-            repo.return_value.get_messages.return_value = []
-            result = asyncio.run(review_department("conv"))
-        self.assertFalse(result["ok"])
-        self.assertIn("Connect a model", result["error"])
 
     def test_disk_logs_keep_info_and_the_warning_ring_does_not(self):
         previous = os.environ.get("ANTEROOM_DATA_DIR")

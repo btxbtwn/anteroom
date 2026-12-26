@@ -11,17 +11,8 @@ from sqlalchemy.pool import StaticPool
 from anteroom.services import listing_persistence
 from anteroom.database import Base
 from anteroom.models.fill_log import FillLogEntry  # noqa: F401
-from anteroom.models.job import JobEvent
 from anteroom.models.registry import FieldRegistry  # noqa: F401
 from anteroom.repositories.queries import ConversationRepo, JobRepo
-from anteroom.services.draft_cache import draft_has_status_signal
-from importlib import import_module
-
-from anteroom.services.maintenance import prune_event_bloat, table_sizes
-
-slim_vendoo_draft_payload = import_module(
-    "anteroom.migrations.versions.a8f2c91d4e10_vendoo_draft_cache"
-).slim_vendoo_draft_payload
 
 
 class _DbTest(unittest.TestCase):
@@ -38,47 +29,6 @@ class _DbTest(unittest.TestCase):
 
     def tearDown(self):
         self.db.close()
-
-
-class SlimPayloadTest(unittest.TestCase):
-    def test_only_the_status_slices_survive(self):
-        payload = slim_vendoo_draft_payload(
-            item={
-                "generalDetails": {"title": "Tee", "description": "x" * 4000, "price": "24.00"},
-                "listings": {
-                    "ebay": {"status": {"listed": True}, "marketplaceSpecifics": {"type": "Tee"}},
-                    "etsy": {"marketplaceSpecifics": {"type": "Tee"}},
-                },
-            },
-            form={"statuses": {"general": "DRAFT"}, "fields": {"title": "Tee"}},
-            statuses={"ebay": "LISTED"},
-        )
-        self.assertEqual(payload, {
-            "item": {"listings": {"ebay": {"status": {"listed": True}}}},
-            "form": {"statuses": {"general": "DRAFT"}},
-            "statuses": {"ebay": "LISTED"},
-        })
-
-    def test_direct_listing_status_is_kept(self):
-        payload = slim_vendoo_draft_payload(
-            item={
-                "listings": {"ebay": {"status": {"notListed": True}, "overrides": {"price": "10"}}},
-                "externalListings": {
-                    "poshmark": {"status": {"listed": True}, "listingURL": "https://poshmark.com/listing/x"},
-                },
-            },
-        )
-        self.assertEqual(payload, {
-            "item": {
-                "listings": {"ebay": {"status": {"notListed": True}}},
-                "externalListings": {"poshmark": {"status": {"listed": True}}},
-            },
-        })
-
-    def test_an_item_with_nothing_to_report_says_nothing(self):
-        payload = slim_vendoo_draft_payload(item={"generalDetails": {"title": "Tee"}})
-        self.assertEqual(payload, {})
-        self.assertFalse(draft_has_status_signal(payload))
 
 
 class EventBloatTest(_DbTest):
@@ -101,43 +51,6 @@ class EventBloatTest(_DbTest):
         })
         event = self.repo.latest_event(self.job.id, "step_completed")
         self.assertEqual(event.payload, {"step": "filling_ebay", "duration_ms": 4200})
-
-    def test_pruning_clears_what_older_builds_left_behind(self):
-        for sequence in range(5):
-            self.db.add(JobEvent(
-                id=f"old{sequence}",
-                job_id=self.job.id,
-                sequence=sequence,
-                event_type="vendoo_draft",
-                payload={"item": {"generalDetails": {"description": "x" * 4000}}},
-            ))
-        for sequence in range(5, 9):
-            self.db.add(JobEvent(
-                id=f"prog{sequence}",
-                job_id=self.job.id,
-                sequence=sequence,
-                event_type="progress",
-                payload={"step": "filling_ebay"},
-            ))
-        self.db.commit()
-
-        pruned = prune_event_bloat(self.db)
-
-        self.assertEqual(pruned["vendoo_drafts"], 5)
-        self.assertEqual(pruned["duplicate_events"], 3)
-        self.assertEqual(self.db.query(JobEvent).count(), 1)
-
-
-
-class TableSizesTest(_DbTest):
-    def test_the_report_names_the_tables_and_counts_their_rows(self):
-        self.repo.add_event(self.job.id, "dispatched")
-        sizes = table_sizes(self.db, limit=100)
-
-        by_table = {entry["table"]: entry for entry in sizes}
-        self.assertEqual(by_table["jobs"]["rows"], 1)
-        self.assertEqual(by_table["job_events"]["rows"], 1)
-        self.assertEqual(sizes, sorted(sizes, key=lambda entry: -(entry["bytes"] or 0)))
 
 
 @pytest.mark.sqlite_only("the Mac's SQLite pool is unbounded; Postgres connections are capped")

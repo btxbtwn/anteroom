@@ -325,7 +325,7 @@ def test_shop_snapshot_survives_calculation_longer_than_the_idle_transaction_dea
             with use(for_seller(USER_ID)), SessionLocal() as db:
                 add_listing(db, 'Coat M', {'title': 'Coat M', 'size': 'M', 'price': 40})
                 db.commit()
-                monkeypatch.setattr(hosted_database, 'IDLE_IN_TRANSACTION_TIMEOUT', '600ms')
+                monkeypatch.setattr(hosted_database, 'IDLE_IN_TRANSACTION_TIMEOUT', '1500ms')
                 original = size_audit.size_problems
                 audited = []
                 audit_durations = []
@@ -339,7 +339,7 @@ def test_shop_snapshot_survives_calculation_longer_than_the_idle_transaction_dea
                     with guard:
                         checked_out_during_audit.append(active[threading.get_ident()])
                     started = time.monotonic()
-                    time.sleep(1.2)
+                    time.sleep(2.0)
                     audit_durations.append(time.monotonic() - started)
                     audited.append(listing['title'])
                     return original(listing, photo)
@@ -347,7 +347,7 @@ def test_shop_snapshot_survives_calculation_longer_than_the_idle_transaction_dea
                 monkeypatch.setattr(size_audit, 'size_problems', slow_audit)
                 shop = business_assistant.read_shop(db, now=NOW)
                 assert audited == ['Coat M']
-                assert len(audit_durations) == 1 and audit_durations[0] >= 1
+                assert len(audit_durations) == 1 and audit_durations[0] >= 1.8
                 assert in_tx_during_audit == [False]
                 assert checked_out_during_audit == [0]
                 assert 'Coat M' in business_assistant.run_lookup(shop.lookups, 'SELECT title FROM listings')
@@ -388,7 +388,7 @@ def test_shop_snapshot_waits_for_the_sales_archive_lock_outside_a_transaction(
                 with lock:
                     taken.set()
                     timed.wait()
-                    time.sleep(1.2)
+                    time.sleep(2.0)
                 done.set()
 
             threading.Thread(target=hold, daemon=True).start()
@@ -407,13 +407,13 @@ def test_shop_snapshot_waits_for_the_sales_archive_lock_outside_a_transaction(
         with use(for_seller(USER_ID)), SessionLocal() as db:
             add_listing(db, 'Coat M', {'title': 'Coat M', 'size': 'M', 'price': 40})
             db.commit()
-            monkeypatch.setattr(hosted_database, 'IDLE_IN_TRANSACTION_TIMEOUT', '600ms')
+            monkeypatch.setattr(hosted_database, 'IDLE_IN_TRANSACTION_TIMEOUT', '1500ms')
             monkeypatch.setattr(vendoo_sales_archive, '_archive_lock', HeldByAnotherThread())
             shop = business_assistant.read_shop(db, now=NOW)
             assert 'Coat M' in business_assistant.run_lookup(shop.lookups, 'SELECT title FROM listings')
             shop.lookups.close()
     # The listings read and the sales read each waited behind the other thread.
-    assert len(waits) >= 2 and min(waits) >= 1
+    assert len(waits) >= 2 and min(waits) >= 1.8
 
 
 def test_four_snapshots_for_two_sellers_release_connections_during_other_reads_and_writes(

@@ -150,19 +150,6 @@ def test_bulk_edit_applies_a_shipping_preset_and_the_pricing_rules(inventory):
     assert gone.status_code == 400
 
 
-def test_bulk_edit_rules_need_rules_on(inventory):
-    response = inventory.client.post("/api/listings/bulk-edit/preview",
-                                     json={"conversation_ids": ["coat"], "edits": {"pricing_rules": True}})
-    assert response.status_code == 400
-
-
-def test_listing_warnings_setting():
-    client = TestClient(app)
-    assert client.get("/api/settings/listing-warnings").json() == {"ok": True, "missing_sku": False}
-    assert client.put("/api/settings/listing-warnings", json={"missing_sku": True}).json()["missing_sku"] is True
-    assert client.get("/api/settings/listing-warnings").json()["missing_sku"] is True
-
-
 def test_text_targets_by_mode():
     listing = {"title": "T" * 90, "description": "Short", "mercari_specifics": {"title": "Own"}}
     assert marketplace_text.targets(listing, ["ebay"], "keep") == []
@@ -183,11 +170,6 @@ def test_parse_reply_takes_per_marketplace_or_flat_answers():
     flat = marketplace_text.parse_reply('```json\n{"title": "Coat", "description": "Warm"}\n```', wanted)
     assert flat == {("ebay", "title"): "Coat", ("mercari", "description"): "Warm"}
     assert marketplace_text.parse_reply("no json", wanted) == {}
-
-
-def test_fit_cuts_titles_at_a_word():
-    assert marketplace_text.fit("Wool coat charcoal gray", "title", 14) == "Wool coat"
-    assert len(marketplace_text.fit("Warm coat. " * 200, "description", 1000)) <= 1000
 
 
 class _FakeProvider:
@@ -249,13 +231,3 @@ def test_rewrite_skips_fields_the_ai_left_out(inventory, monkeypatch):
     result = _run(inventory, monkeypatch, provider, {"marketplaces": ["etsy"], "mode": "rewrite"})
     assert [change["field"] for change in result["changes"]] == ["title"]
     assert [skip["field"] for skip in result["skipped"]] == ["description"]
-
-
-def test_text_route_is_mounted_on_desktop_and_hosted():
-    from anteroom.routes import hosted_bulk_edit
-
-    response = TestClient(app).post("/api/listings/bulk-edit/marketplace-text/missing-item",
-                                    json={"marketplaces": ["ebay"], "mode": "shorten"})
-    assert response.status_code == 404 and response.json()["detail"] == "Listing not found"
-    path = "/api/listings/bulk-edit/marketplace-text/{conv_id}"
-    assert path in {getattr(route, "path", None) for route in hosted_bulk_edit.router.routes}

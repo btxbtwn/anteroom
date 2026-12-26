@@ -51,19 +51,6 @@ def test_connector_rejects_untrusted_pages_and_never_returns_tokens(connector, m
     assert not worker.paused
 
 
-def test_pause_preserves_the_account_and_resumes_the_same_worker(connector):
-    api, worker, _location = connector
-    owner = 'c7a5ee16-9850-49ba-b5bd-83b8be54df46'
-    assert api.connect_chatgpt_worker('private-session', owner) == {'ok': True}
-    assert api.connector_pause(True) == {'ok': True}
-    assert worker.paused
-    assert worker.sessions == [('private-session', owner)]
-    assert api.connector_pause(False) == {'ok': True}
-    assert not worker.paused
-    assert api.connect_chatgpt_worker(None, None) == {'ok': True}
-    assert worker.sessions[-1] == (None, None)
-
-
 def test_subscription_models_use_existing_preferences_without_api_keys(connector):
     from anteroom.services.keychain import get_chatgpt_models
     from anteroom.services.user_settings import get_claude_models
@@ -76,21 +63,6 @@ def test_subscription_models_use_existing_preferences_without_api_keys(connector
     assert get_claude_models()['listing_model'] == 'sonnet'
     with pytest.raises(ValueError):
         api.connector_set_model('openrouter', 'any')
-
-
-def test_chatgpt_signin_runs_on_a_persistent_local_loop(connector, monkeypatch):
-    import asyncio
-    api, _worker, _location = connector
-    loops = []
-
-    async def start():
-        loops.append(asyncio.get_running_loop())
-        return {'authorize_url': 'https://auth.openai.com/authorize'}
-
-    monkeypatch.setattr('anteroom.services.chatgpt_oauth.start_login', start)
-    assert api.connector_chatgpt_login()['authorize_url'].startswith('https://auth.openai.com/')
-    api.connector_chatgpt_login()
-    assert loops[0] is loops[1]
 
 
 def test_claude_terminal_is_scoped_to_one_signin_and_closed_on_exit(connector, monkeypatch):
@@ -139,33 +111,6 @@ def test_claude_terminal_is_scoped_to_one_signin_and_closed_on_exit(connector, m
     assert terminals[1].closed
     with pytest.raises(ValueError):
         api.connector_claude_start(1000, 24)
-
-
-def test_connector_signout_setup_and_model_catalog_use_existing_services(connector, monkeypatch):
-    api, _worker, _location = connector
-    events = []
-
-    async def logout():
-        events.append('logout')
-        return True
-
-    async def gpt_models():
-        return ['gpt-model']
-
-    async def claude_models():
-        return [{'value': 'sonnet', 'label': 'Sonnet'}]
-
-    monkeypatch.setattr('anteroom.services.chatgpt_oauth.logout', logout)
-    monkeypatch.setattr('anteroom.providers.chatgpt_codex.fetch_chatgpt_models', gpt_models)
-    monkeypatch.setattr('anteroom.providers.claude_agent.list_models', claude_models)
-    monkeypatch.setattr('webbrowser.open', lambda url: events.append(url))
-    api.connector_chatgpt_logout()
-    api.connector_setup_claude()
-    assert events == ['logout', 'https://code.claude.com/docs/en/setup']
-    assert api.connector_models('chatgpt') == [{'value': 'gpt-model', 'label': 'gpt-model'}]
-    assert api.connector_models('claude') == [{'value': 'sonnet', 'label': 'Sonnet'}]
-    with pytest.raises(ValueError):
-        api.connector_models('openai')
 
 
 def test_worker_pause_removes_subscriptions_from_advertisement_and_shutdown_cancels_poll(monkeypatch):

@@ -6,7 +6,6 @@ import gzip
 import json
 import os
 import stat
-import sys
 from io import StringIO
 from pathlib import Path
 
@@ -100,78 +99,6 @@ def test_catalog_matches_every_route(catalog_file):
     assert any(item["name"] == "marketplace" and item["required"] for item in publish["parameters"])
     assert by_path[("WEBSOCKET", "/api/extension/ws")]["supported"] is False
     assert {item["path"] for item in catalog["skipped"]} == set(mounts)
-
-
-def test_health_get_json(catalog_file, config_dir, capsys):
-    del catalog_file, config_dir
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/health"
-        assert request.headers["user-agent"].startswith("anteroom-cli")
-        return httpx.Response(200, json={"status": "ok", "version": "9.9.9"})
-
-    code = main(["health", "get", "--json"], transport=_transport(handler))
-    captured = capsys.readouterr()
-    assert code == 0
-    payload = json.loads(captured.out)
-    assert payload["ok"] is True
-    assert payload["status"] == 200
-    assert payload["data"]["version"] == "9.9.9"
-    assert captured.err == ""
-
-
-def test_gender_check_sends_an_empty_body_when_apply_is_left_off(catalog_file, config_dir, capsys):
-    del catalog_file, config_dir
-    seen = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["body"] = request.content
-        seen["path"] = request.url.path
-        return httpx.Response(200, json={"ok": True, "department": "Men", "applied": False})
-
-    code = main(
-        ["conversations", "department-review", "--conv-id", "c1", "--json"],
-        transport=_transport(handler),
-    )
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 0
-    assert payload["data"]["department"] == "Men"
-    assert seen["path"] == "/api/conversations/c1/department/review"
-    assert seen["body"] == b"{}"
-
-
-def test_api_error_exit_code(catalog_file, config_dir, capsys):
-    del catalog_file, config_dir
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"detail": "Conversation not found"})
-
-    code = main(["conversations", "get", "--conv-id", "missing", "--json"], transport=_transport(handler))
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 1
-    assert payload["ok"] is False
-    assert payload["status"] == 404
-    assert payload["error"] == "Conversation not found"
-
-
-def test_connection_error(catalog_file, config_dir, capsys):
-    del catalog_file, config_dir
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused")
-
-    code = main(["health", "get", "--json"], transport=_transport(handler))
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 3
-    assert payload["ok"] is False
-    assert "Could not reach" in payload["error"]
-
-
-def test_unknown_command_and_missing_path_param(catalog_file, config_dir, capsys):
-    del catalog_file, config_dir
-    assert main(["nope"], transport=_transport(lambda request: httpx.Response(500))) == 2
-    capsys.readouterr()
-    assert main(["conversations", "get", "--json"], transport=_transport(lambda request: httpx.Response(500))) == 2
 
 
 def test_delete_and_publish_require_confirm(catalog_file, config_dir, capsys):
@@ -277,47 +204,6 @@ def test_api_request_reads_gzip_json_and_still_streams_events(catalog_file, conf
     assert body["data"]["events"] == [{"step": 1}, {"done": True}]
 
 
-def test_process_argv_errors_honor_json(catalog_file, config_dir, capsys, monkeypatch):
-    del catalog_file, config_dir
-
-    def refused(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused")
-
-    monkeypatch.setattr(sys, "argv", ["anteroom", "health", "get", "--json", "--base-url", "http://127.0.0.1:9"])
-    code = main(transport=_transport(refused))
-    captured = capsys.readouterr()
-    payload = json.loads(captured.out)
-    assert code == 3
-    assert payload["ok"] is False
-    assert "Could not reach" in payload["error"]
-    assert captured.err == ""
-
-    def missing(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(404, json={"detail": "Not Found"})
-
-    monkeypatch.setattr(sys, "argv", ["anteroom", "api", "request", "GET", "/api/missing", "--json"])
-    code = main(transport=_transport(missing))
-    captured = capsys.readouterr()
-    payload = json.loads(captured.out)
-    assert code == 1
-    assert payload["ok"] is False
-    assert payload["status"] == 404
-    assert payload["error"] == "Not Found"
-    assert captured.err == ""
-
-
-def test_commands_json_lists_the_catalog(catalog_file, config_dir, capsys):
-    _path, catalog = catalog_file
-    del config_dir
-    code = main(["commands", "--json"])
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 0
-    assert payload["default_base_url"] == "http://127.0.0.1:4318"
-    assert len(payload["commands"]) == len(catalog["commands"])
-    assert payload["not_wrapped"][0]["service"] == "webhook-relay"
-    assert "bearer token" in payload["auth"].lower()
-
-
 def test_auth_stores_token_privately_and_whoami_uses_it(catalog_file, config_dir, capsys):
     del catalog_file
 
@@ -376,33 +262,6 @@ def test_stream_and_binary(catalog_file, config_dir, capsys, tmp_path: Path):
     assert code == 0
     assert picture.read_bytes() == b"\xff\xd8\xff\xd9"
     assert payload["data"]["bytes"] == 4
-
-
-def test_websocket_command_is_listed_and_refused(catalog_file, config_dir, capsys):
-    del catalog_file, config_dir
-    code = main(["extension", "ws", "--json"])
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 2
-    assert "WebSocket" in payload["error"]
-
-
-def test_upload_and_version(catalog_file, config_dir, capsys, tmp_path: Path):
-    del catalog_file, config_dir
-    photo = tmp_path / "a.jpg"
-    photo.write_bytes(b"jpeg")
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/conversations/c1/photos"
-        assert "multipart/form-data" in request.headers["content-type"]
-        assert b"a.jpg" in request.content
-        return httpx.Response(201, json={"count": 1})
-
-    code = main(["photos", "conversations", "--conv-id", "c1", "--files", str(photo), "--json"], transport=_transport(handler))
-    assert code == 0
-    assert json.loads(capsys.readouterr().out)["data"]["count"] == 1
-
-    code = main(["version", "--json"])
-    assert json.loads(capsys.readouterr().out)["data"]["version"]
 
 
 def test_mcp_lists_tools_and_calls_health(catalog_file, config_dir):

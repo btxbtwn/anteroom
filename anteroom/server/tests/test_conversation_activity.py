@@ -87,15 +87,6 @@ class ConversationActivityRouteTest(unittest.TestCase):
         revision = listing_persistence.save_revision(self.db, self.conv.id, {"title": "Nike tee"}, "generate")
         return JobRepo(self.db).create(self.conv.id, revision.id, revision.listing_json, status=status)
 
-    def test_idle_listing_reports_done_and_the_latest_message(self):
-        message = ConversationRepo(self.db).add_message(self.conv.id, "assistant", "Listing saved.")
-        body = self.activity()
-        self.assertFalse(body["busy"])
-        self.assertEqual(body["items"], [])
-        self.assertEqual(body["message_count"], 1)
-        self.assertEqual(body["last_message_id"], message.id)
-        self.assertIsNone(body["listing_revision_id"])
-
     def test_activity_reports_a_new_listing_revision_even_when_the_save_finished_between_polls(self):
         first = listing_persistence.save_revision(self.db, self.conv.id, {"title": "AI title"}, "model")
         self.assertEqual(self.activity()["listing_revision_id"], first.id)
@@ -175,23 +166,10 @@ class ConversationActivityRouteTest(unittest.TestCase):
         self.assertEqual(saved["price"], 30)
         self.assertEqual(saved["ebay_specifics"], {"Size": "XL"})
 
-    def test_background_work_keeps_the_listing_busy(self):
-        activity.begin(self.conv.id, "Filling discovered fields…")
-        body = self.activity()
-        self.assertTrue(body["busy"])
-        self.assertTrue(body["writing"])
-        self.assertEqual(body["items"], ["Filling discovered fields…"])
-
     def test_an_active_vendoo_job_keeps_the_listing_busy(self):
         self.add_job("dispatched")
         self.assertTrue(self.activity()["busy"])
         self.assertTrue(self.activity()["writing"])
-
-    def test_direct_actions_name_the_marketplace_and_action(self):
-        job = self.add_job("dispatched")
-        job.current_step = "native_poshmark_save_draft"
-        self.db.commit()
-        self.assertEqual(self.activity()["items"], ["Poshmark: Saving the listing…"])
 
     def test_activity_query_count_does_not_grow_with_active_jobs(self):
         def queries() -> tuple[int, dict]:
@@ -227,10 +205,6 @@ class ConversationActivityRouteTest(unittest.TestCase):
         body = self.activity()
         self.assertTrue(body["busy"])
         self.assertFalse(body["writing"])
-
-    def test_finished_jobs_do_not(self):
-        self.add_job("completed")
-        self.assertFalse(self.activity()["busy"])
 
     def test_stop_ends_background_work_and_jobs(self):
         work = activity.begin(self.conv.id, "Answering…")

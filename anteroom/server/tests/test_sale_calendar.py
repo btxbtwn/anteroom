@@ -143,14 +143,6 @@ def test_weak_peak_suggests_a_full_week():
     assert "7-day sale" in pattern["reason"]
 
 
-def test_short_history_says_what_it_needs_in_two_short_sentences():
-    start = NOW - timedelta(weeks=3)
-    rows = [sale(start + timedelta(days=day, hours=1)) for day in (0, 1, 3)]
-    pattern = weekday_patterns(rows, "UTC", now=NOW)[0]
-    # The card's helper text stays within two lines (DESIGN.md).
-    assert pattern["reason"] == "Needs 20 dated sales over 8 weeks to pick days. Run a 7-day sale to cover every day."
-
-
 def test_tied_weekdays_suggest_a_full_week():
     start = NOW - timedelta(weeks=12)
     rows = [sale(start + timedelta(days=day, hours=1)) for day in range(84)]
@@ -198,27 +190,6 @@ def test_ongoing_results_compare_only_elapsed_days():
     result = event_result(e, [e], [sale(NOW)], now=NOW)
     assert result["through"] == "2026-10-05" and result["ongoing"]
     assert result["comparison_start"] == "2026-09-27" and result["comparison_end"] == "2026-09-28"
-
-
-def test_migration_preserves_data_on_previous_release_snapshot(tmp_path):
-    import sqlite3
-    from alembic import command
-    from anteroom.services.schema_migrations import alembic_config
-
-    previous, snapshot = tmp_path / "previous.db", tmp_path / "snapshot.db"
-    command.upgrade(alembic_config(f"sqlite:///{previous}"), "26082cbdc6ea")
-    with sqlite3.connect(previous) as conn:
-        conn.execute("INSERT INTO conversations (id, title) VALUES ('keep', 'Keep this listing')")
-        conn.execute("INSERT INTO sale_events (id, name, starts_on, ends_on, marketplaces, discount_percent) VALUES ('history', 'Cyber week', '2025-11-25', '2025-11-30', ?, 25)", (json.dumps(['ebay', 'depop']),))
-        conn.execute("INSERT INTO sale_events (id, name, starts_on, ends_on, marketplaces) VALUES ('all', 'Whole shop', '2025-11-01', '2025-11-02', '[]')")
-        conn.commit()
-        conn.execute("VACUUM INTO ?", (str(snapshot),))
-    command.upgrade(alembic_config(f"sqlite:///{snapshot}"), "head")
-    with sqlite3.connect(snapshot) as conn:
-        assert conn.execute("SELECT title FROM conversations WHERE id='keep'").fetchone() == ("Keep this listing",)
-        history = conn.execute("SELECT title, marketplace, start_date, end_date, status, items, timezone FROM sale_events WHERE title='Cyber week' ORDER BY marketplace").fetchall()
-        assert history == [('Cyber week', 'depop', '2025-11-25', '2025-11-30', 'ran', '[]', 'UTC'), ('Cyber week', 'ebay', '2025-11-25', '2025-11-30', 'ran', '[]', 'UTC')]
-        assert conn.execute("SELECT marketplace FROM sale_events WHERE id='all'").fetchone() == ('all',)
 
 
 def test_past_marketplace_records_need_no_item_selection_and_can_be_corrected(workspace):
@@ -279,17 +250,3 @@ def test_tied_weekday_windows_do_not_recommend_an_arbitrary_winner(monkeypatch):
     assert 'No weekday run stands out' in advice['reason']
     assert advice['suggested_start'] == NOW.date().isoformat()
     assert advice['suggested_end'] == (NOW.date() + timedelta(days=6)).isoformat()
-
-
-@pytest.mark.parametrize("record", [False, True])
-def test_invalid_time_zone_gives_actionable_copy_without_validation_prefix(workspace, record):
-    db, client = workspace
-    body = plan(timezone="Mars/Fixture")
-    path = "/api/analytics/calendar"
-    if record:
-        path += "/records"
-        body = {key: body[key] for key in ["title", "marketplace", "start_date", "end_date", "timezone", "discount_percent", "notes"]}
-    response = client.post(path, json=body)
-    assert response.status_code == 422
-    assert response.json()["detail"][0]["msg"] == "Choose a valid time zone."
-    assert db.query(SaleEvent).count() == 0

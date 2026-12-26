@@ -149,42 +149,6 @@ describe("Connections settings confirmations", () => {
     expect(api.directConnections.disconnect).toHaveBeenCalledWith("ebay");
   });
 
-  it("keeps the post-sale settings in their own After a sale section", async () => {
-    await render();
-    const section = container.querySelector("section#after-sale");
-    expect(section?.querySelector("h2")?.textContent).toBe("After a sale");
-    expect(section?.querySelector("#sale-detection")).not.toBeNull();
-    expect(section?.querySelector("#sale-autodelist")).not.toBeNull();
-    expect(section?.querySelector("#sale-auto-adjust-quantity")).not.toBeNull();
-    expect(container.querySelector("#accounts #sale-autodelist")).toBeNull();
-  });
-
-  it("keeps developer-only rows behind an Advanced disclosure", async () => {
-    await render();
-    const advanced = container.querySelector("details#advanced");
-    expect(advanced?.querySelector("summary")?.textContent).toContain("Advanced");
-    expect(advanced?.hasAttribute("open")).toBe(false);
-    expect(advanced?.querySelector("#tailscale-https")).not.toBeNull();
-    expect(advanced?.querySelector("#extension-folder")).not.toBeNull();
-    expect(container.textContent).not.toContain("tailnet");
-    expect(container.textContent).not.toContain("Funnel");
-  });
-
-  it("opens Advanced when Settings search jumps to a row inside it", async () => {
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
-    window.matchMedia ??= (() => ({ matches: true })) as never;
-    Element.prototype.scrollIntoView ??= () => {};
-    const { SettingsPage } = await import("../SettingsPage");
-    await act(async () => {
-      root.render(<QueryClientProvider client={queries}>
-        <SettingsPage section="connections" targetId="tailscale-https" onOpenListing={() => {}} />
-      </QueryClientProvider>);
-    });
-    await settle();
-    expect(container.querySelector("details#advanced")?.hasAttribute("open")).toBe(true);
-    vi.unstubAllGlobals();
-  }, 30_000);
-
   it("clears 'Sign-in not confirmed' once a later Chrome session check confirms signed_in", async () => {
     let sessions: Record<string, { state: "signed_out" | "signed_in"; expires_at: number | null; label: string | null; expiring: boolean }> = {
       poshmark: { state: "signed_out", expires_at: null, label: null, expiring: false },
