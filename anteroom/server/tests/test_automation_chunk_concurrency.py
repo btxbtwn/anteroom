@@ -4,10 +4,13 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy.orm import sessionmaker
 
-from anteroom.models.automation import AutomationApproval, AutomationRun
+from anteroom.models.automation import AutomationApproval, AutomationRun, ItemPriceBaseline
 from anteroom.models.conversation import Conversation
+from anteroom.models.job import Job
+from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.marketplace_listing import MarketplaceListing
 from anteroom.repositories.queries import RevisionConflict
 from anteroom.services import automation_scheduler as sched
@@ -251,3 +254,92 @@ def test_chunked_apply_local_skips_item_marked_sold_concurrently(migrated_engine
         assert target_doc["price"] == 50.0
     finally:
         verify_db.close()
+
+
+def test_chunked_rollback_undoes_earlier_item_price_revision_and_baseline(migrated_engine, monkeypatch):
+    """Rolling back a failed chunk must undo earlier items' savepoint-released writes on SQLite too."""
+    factory = sessionmaker(bind=migrated_engine)
+    monkeypatch.setattr("anteroom.database.SessionLocal", factory)
+
+    # 3 items: item 0 runs via _start_item; items 1..2 run in one _settle_chunk transaction.
+    run_id, auto_id, conv_ids = _seed_items_and_run(factory, 3)
+    chunk_ids = sorted(conv_ids[1:])
+    first_chunk_id, second_chunk_id = chunk_ids[0], chunk_ids[1]
+
+    seed_db = factory()
+    try:
+        initial_listing = seed_db.query(Listing).filter(Listing.conversation_id == first_chunk_id).one()
+        initial_rev_id = initial_listing.current_revision_id
+        assert initial_rev_id is not None
+        assert (
+            seed_db.query(ListingRevision).filter(ListingRevision.conversation_id == first_chunk_id).count()
+            == 1
+        )
+        assert seed_db.get(ItemPriceBaseline, first_chunk_id) is None
+    finally:
+        seed_db.close()
+
+    orig_settle_item = sched._settle_item
+
+    def fail_on_second_chunk_item(db, run, automation, item, actions, now, stepped, **kwargs):
+        if item["conversation_id"] == second_chunk_id:
+            raise RuntimeError("boom on second chunk item")
+        return orig_settle_item(db, run, automation, item, actions, now, stepped, **kwargs)
+
+    monkeypatch.setattr(sched, "_settle_item", fail_on_second_chunk_item)
+
+    with pytest.raises(RuntimeError, match="boom on second chunk item"):
+        asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    verify_db = factory()
+    try:
+        run = verify_db.get(AutomationRun, run_id)
+        assert run is not None
+        # Only item 0 from _start_item was committed.
+        assert [entry["conversation_id"] for entry in (run.summary or {}).get("items") or []] == [conv_ids[0]]
+
+        # Item 1 in the rolled-back chunk must have ZERO persisted writes:
+        # price, current_revision_id, ListingRevision count, ItemPriceBaseline, jobs, approvals.
+        listing_after = verify_db.query(Listing).filter(Listing.conversation_id == first_chunk_id).one()
+        assert listing_after.current_revision_id == initial_rev_id
+        rev_after, doc_after = automations._current(verify_db, first_chunk_id)
+        assert rev_after is not None and rev_after.id == initial_rev_id
+        assert doc_after is not None and doc_after["price"] == 50.0
+        assert (
+            verify_db.query(ListingRevision).filter(ListingRevision.conversation_id == first_chunk_id).count()
+            == 1
+        )
+        assert verify_db.get(ItemPriceBaseline, first_chunk_id) is None
+        assert (
+            verify_db.query(Job)
+            .filter(Job.conversation_id == first_chunk_id, Job.current_step == "automation")
+            .count()
+            == 0
+        )
+        assert (
+            verify_db.query(AutomationApproval)
+            .filter(
+                AutomationApproval.automation_id == auto_id,
+                AutomationApproval.conversation_id == first_chunk_id,
+            )
+            .count()
+            == 0
+        )
+    finally:
+        verify_db.close()
+
+    # Retrying without the fault must apply the 10% stepped price drop only once (50 -> 45, not 40.5).
+    monkeypatch.setattr(sched, "_settle_item", orig_settle_item)
+    asyncio.run(sched._execute_items(run_id, auto_id, NOW, None))
+
+    retry_db = factory()
+    try:
+        run = retry_db.get(AutomationRun, run_id)
+        assert run is not None and run.status == "completed"
+        for cid in chunk_ids:
+            _rev, doc = automations._current(retry_db, cid)
+            assert doc is not None and doc["price"] == 45.0
+            baseline = retry_db.get(ItemPriceBaseline, cid)
+            assert baseline is not None and baseline.original_price == 50.0
+    finally:
+        retry_db.close()

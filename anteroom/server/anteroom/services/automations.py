@@ -490,6 +490,22 @@ def select_items(db: Session, spec: dict, now: datetime, *, automation_id: str |
 _LOCAL_REVISION_RETRIES = 3
 
 
+def _ensure_sqlite_outer_transaction(db: Session) -> None:
+    """Start an explicit SQLite transaction before opening a savepoint.
+
+    ``database.make_engine`` leaves pysqlite's legacy transaction handling
+    enabled, so read-only queries before ``apply_local`` do not emit ``BEGIN``.
+    Without an outer transaction, SQLite treats ``SAVEPOINT`` as an implicit
+    outer transaction and commits immediately on ``RELEASE SAVEPOINT``,
+    defeating a later outer rollback (e.g. a failed batched chunk).
+    """
+    conn = db.connection()
+    if conn.dialect.name != "sqlite":
+        return
+    if not getattr(conn.connection, "in_transaction", True):
+        conn.exec_driver_sql("BEGIN")
+
+
 def apply_local(
     db: Session,
     conv_id: str,
@@ -610,6 +626,7 @@ def apply_local(
         # items in a batched chunk transaction.
         saved: ListingRevision | None = None
         try:
+            _ensure_sqlite_outer_transaction(db)
             with db.begin_nested():
                 for action in actions:
                     if action["type"] == "update_fields":
