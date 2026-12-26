@@ -1,5 +1,0 @@
-- Reject invalid item and marketplace prices before saving changes or sending an update.
-- Keep Poshmark activity history accurate when older records use different time zones.
-- Recheck agent access when a scheduled listing is due and report when all selected marketplaces already sold the item.
-- Verify eBay updates against the price chosen for eBay and prevent duplicate quantity adjustments during recovery.
-- Keep failed edits and photo uploads recoverable, and show errors when settings or listing details cannot load.

@@ -6,6 +6,14 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1695 — 2026-12-26
+
+- Reject invalid item and marketplace prices before saving changes or sending an update.
+- Keep Poshmark activity history accurate when older records use different time zones.
+- Recheck agent access when a scheduled listing is due and report when all selected marketplaces already sold the item.
+- Verify eBay updates against the price chosen for eBay and prevent duplicate quantity adjustments during recovery.
+- Keep failed edits and photo uploads recoverable, and show errors when settings or listing details cannot load.
+
 ## 0.1.1694 — 2026-12-26
 
 - Speed up batch and single price markdowns by preloading listing data in bulk, avoiding full revision history scans, and committing once with per-item savepoints.
