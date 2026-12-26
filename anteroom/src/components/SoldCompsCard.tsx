@@ -1,3 +1,4 @@
+import { TagIcon } from "lucide-react";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { MarketplaceLogo, hasMarketplaceLogo } from "./MarketplaceLogo";
 
@@ -159,27 +160,6 @@ export function parseSoldComps(text: string): SoldCompsReport | null {
   return report;
 }
 
-/* lucide `tag`. Same 14px muted glyph the Evidence card heads with; T3 Code
-   pairs an icon with a sentence-case title on its timeline cards. */
-function TagIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
-      <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
-    </svg>
-  );
-}
-
 function CompRow({ comp }: { comp: SoldComp }) {
   const inner = (
     <>
@@ -225,7 +205,7 @@ export function SoldCompsCard({ text, messageId }: { text: string; messageId?: s
   return (
     <div className="evidence-card sold-comps-card" data-citation-source={messageId}>
       <div className="evidence-header">
-        <TagIcon />
+        <TagIcon size={14} aria-hidden="true" />
         <span className="evidence-title">Sold comps</span>
         {market ? <span className="sold-comps-range">{market} market</span> : null}
         {source ? <span className="sold-comps-source">{source}</span> : null}

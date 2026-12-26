@@ -71,3 +71,28 @@ it("keeps the signed-in seller's workspace and erases another seller's", async (
   await clearDeviceWorkspace("seller-b");
   expect([...saved.values.keys()]).toEqual([]);
 });
+
+it("only listens for page exits while a save is pending", async () => {
+  const add = vi.spyOn(window, "addEventListener");
+  const remove = vi.spyOn(window, "removeEventListener");
+  try {
+    const persister = devicePersister("seller-c");
+    expect(add).not.toHaveBeenCalledWith("pagehide", expect.any(Function));
+    await persister.persistClient(snapshot(1));
+    await vi.advanceTimersByTimeAsync(DEVICE_SAVE_EVERY_MS);
+    expect(remove).toHaveBeenCalledWith("pagehide", expect.any(Function));
+  } finally {
+    add.mockRestore();
+    remove.mockRestore();
+  }
+});
+
+it("does not recreate an owner when the device is forgotten during a claim", async () => {
+  vi.resetModules();
+  const cache = await import("./deviceCache");
+  const write = cache.saveRuntime("seller-d", {});
+  await Promise.resolve();
+  await cache.forgetDeviceWorkspace();
+  await write;
+  expect(saved.values.size).toBe(0);
+});

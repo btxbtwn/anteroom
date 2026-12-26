@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import logging
+from contextlib import contextmanager
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -54,29 +55,30 @@ def put_generation_feedback(conv_id: str, body: generation_feedback.FeedbackInpu
     return generation_feedback.save_feedback(db, conv_id, body)
 
 
-@router.get("/api/conversations/{conv_id}/listing", response_model=ListingDocument, responses=NOT_FOUND)
-def get_listing(conv_id: str, db: Session = Depends(get_db)):
+def _load_listing(conv_id: str, db: Session):
     conv_repo = ConversationRepo(db)
     if not conv_repo.get(conv_id):
         raise HTTPException(404, "Conversation not found")
 
     listing_repo = ListingRepo(db)
     latest = listing_repo.latest_revision(conv_id)
+    return conv_repo, listing_repo, copy.deepcopy(latest.listing_json) if latest else {}
 
+
+def _validate_listing(db: Session, conv_id: str, conv_repo: ConversationRepo, listing_data: dict):
+    photos = conv_repo.get_photos(conv_id)
+    return validate_listing(listing_data, len(photos), require_photos=True,
+                            photo_roles=roles_for_conversation(db, conv_id, photos))
+
+
+@router.get("/api/conversations/{conv_id}/listing", response_model=ListingDocument, responses=NOT_FOUND)
+def get_listing(conv_id: str, db: Session = Depends(get_db)):
+    conv_repo, listing_repo, listing_data = _load_listing(conv_id, db)
     current = listing_repo.get_current(conv_id)
     revision_id = current.current_revision_id if current else None
-
-    listing_data = {}
-    if latest:
-        listing_data = copy.deepcopy(latest.listing_json)
-
-    photos = conv_repo.get_photos(conv_id)
-    photo_count = len(photos)
-    photo_roles = roles_for_conversation(db, conv_id, photos)
     # Validation can normalize its input. Return the saved values unchanged;
     # opening a listing must not look like a seller edit on the next save.
-    validation = validate_listing(copy.deepcopy(listing_data), photo_count, require_photos=True,
-                                  photo_roles=photo_roles)
+    validation = _validate_listing(db, conv_id, conv_repo, copy.deepcopy(listing_data))
 
     return ListingDocument(
         conversation_id=conv_id,
@@ -103,17 +105,8 @@ def update_listing(conv_id: str, body: ListingSave, db: Session = Depends(get_db
 
 @router.post("/api/conversations/{conv_id}/listing/validate", response_model=ListingValidation)
 def validate(conv_id: str, db: Session = Depends(get_db)):
-    conv_repo = ConversationRepo(db)
-    if not conv_repo.get(conv_id):
-        raise HTTPException(404, "Conversation not found")
-
-    listing_repo = ListingRepo(db)
-    latest = listing_repo.latest_revision(conv_id)
-    listing_data = copy.deepcopy(latest.listing_json) if latest else {}
-    photos = conv_repo.get_photos(conv_id)
-    photo_count = len(photos)
-    result = validate_listing(listing_data, photo_count, require_photos=True,
-                              photo_roles=roles_for_conversation(db, conv_id, photos))
+    conv_repo, _, listing_data = _load_listing(conv_id, db)
+    result = _validate_listing(db, conv_id, conv_repo, listing_data)
 
     return ListingValidation(
         valid=result.valid,
@@ -185,13 +178,6 @@ class PriceDropApply(BaseModel):
     allow_increase: bool = False
 
 
-def _current_listing(conv_id: str, db: Session) -> tuple[dict, list]:
-    try:
-        return current_listing(conv_id, db)
-    except PriceDropError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
-
-
 def _preview_inputs(conv_id: str, db: Session) -> tuple[dict, list, str | None, list, int | None, dict | None]:
     from anteroom.services.item_status import sold_units
     from anteroom.services.listing_generate import current_photo_analysis
@@ -199,7 +185,10 @@ def _preview_inputs(conv_id: str, db: Session) -> tuple[dict, list, str | None, 
     from anteroom.services.price_floor import PriceFloorReader, restart_context
     from anteroom.services.sell_through import collect_outcomes, listing_age_days
 
-    listing, revisions = _current_listing(conv_id, db)
+    try:
+        listing, revisions = current_listing(conv_id, db)
+    except PriceDropError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
     conv_repo = ConversationRepo(db)
     analysis = current_photo_analysis(conv_repo, conv_id)
     conv = conv_repo.get(conv_id)
@@ -401,34 +390,34 @@ def get_draft_schedule(conv_id: str, db: Session = Depends(get_db, scope="functi
     return draft_scheduling.get_schedule_view(db, conv_id, conv)
 
 
-@router.put("/api/conversations/{conv_id}/schedule/ready", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
-def set_draft_ready_to_list(conv_id: str, body: ReadyToListInput, db: Session = Depends(get_db, scope="function")):
-    """Mark a validated draft ready to list (or turn it off, which clears any pending schedule)."""
+@contextmanager
+def _schedule_request():
     from anteroom.services import draft_scheduling
 
     try:
-        return draft_scheduling.set_ready_to_list(db, conv_id, body.ready_to_list)
+        yield draft_scheduling
     except draft_scheduling.SchedulePublishError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
+
+
+@router.put("/api/conversations/{conv_id}/schedule/ready", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
+def set_draft_ready_to_list(conv_id: str, body: ReadyToListInput, db: Session = Depends(get_db, scope="function")):
+    """Mark a validated draft ready to list (or turn it off, which clears any pending schedule)."""
+    with _schedule_request() as draft_scheduling:
+        return draft_scheduling.set_ready_to_list(db, conv_id, body.ready_to_list)
 
 
 @router.put("/api/conversations/{conv_id}/schedule/hold", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
 def set_draft_hold(conv_id: str, body: DraftHoldInput, db: Session = Depends(get_db, scope="function")):
     """Put a draft on hold with a short reason (it can't be marked ready or scheduled), or clear it with null."""
-    from anteroom.services import draft_scheduling
-
-    try:
+    with _schedule_request() as draft_scheduling:
         return draft_scheduling.set_draft_hold(db, conv_id, body.reason)
-    except draft_scheduling.SchedulePublishError as exc:
-        raise HTTPException(exc.status_code, exc.detail) from exc
 
 
 @router.post("/api/conversations/{conv_id}/schedule", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
 def schedule_draft_publish(conv_id: str, body: DraftScheduleInput, db: Session = Depends(get_db, scope="function")):
     """Schedule a validated draft for future publishing to named marketplaces."""
-    from anteroom.services import draft_scheduling
-
-    try:
+    with _schedule_request() as draft_scheduling:
         return draft_scheduling.schedule_draft(
             db,
             conv_id,
@@ -439,17 +428,11 @@ def schedule_draft_publish(conv_id: str, body: DraftScheduleInput, db: Session =
             mode=body.mode,
             timezone=body.timezone,
         )
-    except draft_scheduling.SchedulePublishError as exc:
-        raise HTTPException(exc.status_code, exc.detail) from exc
 
 
 @router.delete("/api/conversations/{conv_id}/schedule", response_model=DraftSchedule, responses=SCHEDULE_REFUSED)
 def unschedule_draft_publish(conv_id: str, db: Session = Depends(get_db, scope="function")):
     """Unschedule a pending draft publish."""
-    from anteroom.services import draft_scheduling
-
-    try:
+    with _schedule_request() as draft_scheduling:
         return draft_scheduling.unschedule_draft(db, conv_id)
-    except draft_scheduling.SchedulePublishError as exc:
-        raise HTTPException(exc.status_code, exc.detail) from exc
 

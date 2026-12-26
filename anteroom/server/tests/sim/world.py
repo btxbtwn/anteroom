@@ -419,6 +419,16 @@ class SimWorld:
         oracle["edited"] = False
         self._record("schedule_draft", conv_id=conv_id, markets=sorted(markets), delay_min=delay_minutes)
 
+    def sell_draft_step(self, conv_id: str) -> None:
+        """Record an off-platform sale without cancelling the pending schedule."""
+        with self.Session() as db:
+            conv = db.get(Conversation, conv_id)
+            assert conv is not None
+            conv.status = "sold"
+            db.commit()
+        self.draft_oracle[conv_id]["sold"] = True
+        self._record("sell_draft", conv_id=conv_id)
+
     def edit_draft_step(self, conv_id: str) -> None:
         seq = self._next_seq()
         with self.Session() as db:
@@ -510,7 +520,7 @@ class SimWorld:
                 # Peer attempts to interrupt: must fail while lease is unexpired, succeed after lease expiry.
                 was_held = peer.holds(job, now=now)
                 interrupted = peer.interrupt(db, job_id, "simulated watchdog timeout", now)
-                if was_held and job_id not in owner._live:
+                if was_held:
                     assert not interrupted, "Peer interrupted a job whose lease was still valid"
                 if interrupted:
                     owner.release(job_id)
@@ -564,6 +574,7 @@ class SimWorld:
                 "followup",
                 "schedule_draft",
                 "edit_draft",
+                "sell_draft",
                 "run_publishes",
                 "machine_lease",
                 "advance_clock",
@@ -591,6 +602,10 @@ class SimWorld:
             k = self.rng.randint(1, 3)
             markets = self.rng.sample(MARKETPLACES, k)
             self.schedule_draft_step(self.rng.choice(self.draft_ids), markets, self.rng.randint(10, 120))
+        elif action == "sell_draft":
+            scheduled = [key for key, state in self.draft_oracle.items() if state["scheduled_rev"] and not state["sold"]]
+            if scheduled:
+                self.sell_draft_step(self.rng.choice(scheduled))
         elif action == "edit_draft" and self.draft_ids:
             self.edit_draft_step(self.rng.choice(self.draft_ids))
         elif action == "run_publishes":

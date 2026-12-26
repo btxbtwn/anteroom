@@ -5,9 +5,8 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from worker_sessions import memory_engine
 
 from anteroom.database import Base, get_db
 from anteroom.main import app
@@ -20,11 +19,7 @@ from anteroom.services.extension_connection import extension_manager
 
 class CancelJobRouteTest(unittest.TestCase):
     def setUp(self):
-        engine = create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
+        engine = memory_engine()
         Base.metadata.create_all(engine)
         Session = sessionmaker(bind=engine)
         self.db = Session()
@@ -41,10 +36,7 @@ class CancelJobRouteTest(unittest.TestCase):
         self.db.commit()
 
         def override_get_db():
-            try:
-                yield self.db
-            finally:
-                pass
+            yield self.db
 
         app.dependency_overrides[get_db] = override_get_db
         sessions = patch("anteroom.database.SessionLocal", Session)

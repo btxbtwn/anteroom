@@ -230,9 +230,8 @@ test('the worker refuses token mismatches, deletes tokens on 401, and respects a
     verifyApproval: async () => ({ ok: false, safe_to_retry: true, error: 'refused', error_code: 'rejected' }),
     runCommand: async () => { throw new Error('must not run'); },
   });
-  const replies = denied.calls.filter(call => call.url.endsWith('/replies'));
   await denied.bridge.wake();
-  await waitFor(() => replies.length >= 0 && denied.calls.some(call => call.url.endsWith('/replies')));
+  await waitFor(() => denied.calls.some(call => call.url.endsWith('/replies')));
   assert.equal(denied.calls.filter(call => call.url.endsWith('/replies')).length, 1);
 
   const unauthorized = setup({
@@ -369,4 +368,25 @@ test('a second minted token does not replace or revoke the active worker token',
   assert.equal(revokes[0].options.headers['X-Anteroom-Relay-Token'], second);
   assert.equal((await s.page('status')).relay, true);
   await s.page('disconnect');
+});
+
+test('invalid commands get a refusal only when the relay can identify the request', async () => {
+  const ids = ['invalid', MESSAGE];
+  let runs = 0;
+  const s = setup({
+    fetchHandler: async url => {
+      if (!url.includes('/next?')) return { ok: true, status: 200 };
+      if (!ids.length) return new Promise(() => {});
+      return { ok: true, status: 200, json: async () => ({ type: 'unknown', message_id: ids.shift() }) };
+    },
+    runCommand: async () => { runs++; },
+  });
+  await s.page('relay_token', ALICE, { token: TOKEN });
+  await waitFor(() => s.calls.filter(call => call.url.includes('/next?')).length === 3);
+  const replies = s.calls.filter(call => call.url.endsWith('/replies')).map(call => JSON.parse(call.options.body));
+  assert.equal(runs, 0);
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].request_id, MESSAGE);
+  assert.equal(replies[0].payload.error_code, 'rejected');
+  assert.equal(replies[0].payload.safe_to_retry, true);
 });

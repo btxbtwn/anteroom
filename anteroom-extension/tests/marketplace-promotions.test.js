@@ -189,7 +189,7 @@ const vm = require('node:vm');
 const ITEM = 'm12345678901';
 const SLUG = 'seller-vintage-tee';
 
-function offerWorker(marketplace, answers) {
+function offerWorker(answers) {
   const c = loadWorker();
   const store = {};
   c.chrome.cookies = { get: async ({ name }) => (name === 'access_token' ? { value: 'depop-token' } : null) };
@@ -233,14 +233,14 @@ const mercariOffer = (c, payload = {}) => c.handleMarketplacePromotion({ type: '
   action: 'offer', listing_id: ITEM, confirm: true, action_id: 'action-1', price_cents: 5000, offer_price_cents: 4000, floor_cents: 3000, ...payload } });
 
 test('an uncaptured marketplace refuses before any request; Mercari never shares', async () => {
-  const depop = offerWorker('depop', {});
+  const depop = offerWorker({});
   vm.runInContext('PENDING_OFFER_REQUESTS.depop = { likers: null, offer: null }', depop.c);
   await depop.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer', listing_id: SLUG, discount_percent: 20 } });
   await depop.c.handleMarketplacePromotion({ type: 'marketplace.promote', payload: { marketplace: 'depop', action: 'offer', listing_id: SLUG, confirm: true,
     action_id: 'action-1', price_cents: 5000, offer_price_cents: 4000, floor_cents: 3000 } });
   assert.deepEqual(depop.results.map(r => [r.ok, r.error_code, r.safe_to_retry]), [[false, 'not_captured', true], [false, 'not_captured', true]]);
   assert.deepEqual(depop.requests, []);
-  const mercari = offerWorker('mercari', mercariAnswers());
+  const mercari = offerWorker(mercariAnswers());
   await mercari.c.handleMarketplacePromotion({ type: 'marketplace.promote', payload: { marketplace: 'mercari', action: 'share', listing_id: ITEM,
     confirm: true, action_id: 'action-2' } });
   assert.deepEqual([mercari.results[0].ok, mercari.results[0].error_code], [false, 'rejected']);
@@ -248,7 +248,7 @@ test('an uncaptured marketplace refuses before any request; Mercari never shares
 });
 
 test('Mercari check reads eligibility and Mercari’s own offer range, in whole dollars, without sending', async () => {
-  const check = offerWorker('mercari', mercariAnswers());
+  const check = offerWorker(mercariAnswers());
   for (const percent of [15, 20, 50]) {
     await check.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'mercari', action: 'offer',
       listing_id: ITEM, discount_percent: percent } });
@@ -274,7 +274,7 @@ test('Mercari check reads eligibility and Mercari’s own offer range, in whole 
 });
 
 test('Mercari offer preflight declares the required item ID as non-null', async () => {
-  const check = offerWorker('mercari', mercariAnswers());
+  const check = offerWorker(mercariAnswers());
   const fetch = check.c.fetch;
   check.c.fetch = async (url, options) => {
     const body = JSON.parse(options?.body || '{}');
@@ -291,7 +291,7 @@ test('Mercari offer preflight declares the required item ID as non-null', async 
 });
 
 test('Mercari accepts a 10% rule when whole-dollar rounding meets its actual bounds', async () => {
-  const run = offerWorker('mercari', mercariAnswers({
+  const run = offerWorker(mercariAnswers({
     'POST www.mercari.com/v1/api sellFetchItemsDetails': mercariItem({ price: 1700 }),
     'POST www.mercari.com/v1/api offerToLikerable': mercariLikerable(true, { price: 1700 }),
     'POST www.mercari.com/v1/api offerToLikerInit': mercariBounds(100, 1500),
@@ -308,7 +308,7 @@ test('Mercari accepts a 10% rule when whole-dollar rounding meets its actual bou
 });
 
 test('Mercari sends createOfferToLikers once, in cents, and answers a repeat from the journal', async () => {
-  const sent = offerWorker('mercari', mercariAnswers());
+  const sent = offerWorker(mercariAnswers());
   await mercariOffer(sent.c, { floor_cents: 3500 });
   await mercariOffer(sent.c, { floor_cents: 3500 });
   assert.deepEqual(sent.results[0], { ok: true, state: 'done', confirmation: 'recipients_created', recipient_count: 3 });
@@ -337,7 +337,7 @@ test('Mercari never offers outside the floor or its range, on a changed price, o
     [{ 'POST www.mercari.com/v1/api offerToLikerInit': [200, { data: { offerToLikerBounds: null } }] }, {}],
   ];
   for (const [answers, overrides] of cases) {
-    const run = offerWorker('mercari', mercariAnswers(answers));
+    const run = offerWorker(mercariAnswers(answers));
     await mercariOffer(run.c, overrides);
     const label = JSON.stringify([Object.keys(answers), overrides]);
     assert.deepEqual([run.results[0].ok, run.results[0].safe_to_retry], [false, true], label);
@@ -354,7 +354,7 @@ test('Mercari offer outcomes: a lost or unreadable reply is uncertain; a refusal
     [[429, { message: 'Too many requests' }], 'rate_limited', true],
   ];
   for (const [answer, code, safe] of outcomes) {
-    const run = offerWorker('mercari', mercariAnswers({ [OFFER_SEND]: answer }));
+    const run = offerWorker(mercariAnswers({ [OFFER_SEND]: answer }));
     await mercariOffer(run.c);
     assert.deepEqual([run.results[0].ok, run.results[0].error_code, run.results[0].safe_to_retry], [false, code, safe], JSON.stringify(answer));
     assert.equal(run.requests.filter(r => r.key === OFFER_SEND).length, 1, JSON.stringify(answer));
@@ -369,13 +369,13 @@ test('a header-only Cloudflare challenge stops a Mercari offer without resending
     { 'content-type': 'text/html', 'cf-mitigated': 'challenge' }];
   const ITEM_READ = 'POST www.mercari.com/v1/api sellFetchItemsDetails';
   for (const [blocked, sends] of [[ITEM_READ, 0], [OFFER_SEND, 1]]) {
-    const run = offerWorker('mercari', mercariAnswers({ [blocked]: challenge }));
+    const run = offerWorker(mercariAnswers({ [blocked]: challenge }));
     await mercariOffer(run.c);
     assert.deepEqual([run.results[0].ok, run.results[0].error_code], [false, 'challenge'], blocked);
     assert.equal(run.requests.filter(r => r.key === blocked).length, 1, blocked);
     assert.equal(run.requests.filter(r => r.key === OFFER_SEND).length, sends, blocked);
   }
-  const check = offerWorker('mercari', mercariAnswers({ [ITEM_READ]: challenge }));
+  const check = offerWorker(mercariAnswers({ [ITEM_READ]: challenge }));
   await check.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'mercari', action: 'offer',
     listing_id: ITEM, discount_percent: 20 } });
   assert.deepEqual([check.results[0].error_code, check.results[0].preview_step], ['challenge', 'mercari-item']);
@@ -406,7 +406,7 @@ const depopOffer = (run, overrides = {}) => run.c.handleMarketplacePromotion({ t
   action: 'offer', listing_id: SLUG, confirm: true, action_id: 'action-1', price_cents: 5000, offer_price_cents: 4250, floor_cents: 4000, ...overrides } });
 
 test('Depop check reads eligible likers from the send-all preview, without requiring active offers or writing', async () => {
-  const check = offerWorker('depop', depopAnswers());
+  const check = offerWorker(depopAnswers());
   for (const percent of [15, 60]) {
     await check.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
       listing_id: SLUG, discount_percent: percent } });
@@ -418,12 +418,12 @@ test('Depop check reads eligible likers from the send-all preview, without requi
   assert.ok(check.requests.every(r => r.key.startsWith('GET') && r.headers.Authorization === 'Bearer depop-token'));
 
   assert.ok(!check.requests.some(r => r.key.includes('/offers/me/products/')));
-  const none = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: [400, { message: 'No eligible likers' }] }));
+  const none = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: [400, { message: 'No eligible likers' }] }));
   await none.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
     listing_id: SLUG, discount_percent: 15 } });
   assert.equal(none.results[0].ok, false);
   assert.ok(none.requests.every(r => r.key.startsWith('GET')));
-  const single = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: [200, depopPreview({ offer_additional_recipients_count: '0' })] }));
+  const single = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: [200, depopPreview({ offer_additional_recipients_count: '0' })] }));
   await single.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
     listing_id: SLUG, discount_percent: 15 } });
   assert.equal(single.results[0].like_count, 1);
@@ -432,7 +432,7 @@ test('Depop check reads eligible likers from the send-all preview, without requi
 test('Depop offer previews read the current product pricing currency and still refuse other currencies', async () => {
   for (const currency of ['USD', 'GBP']) {
     const product = { ...depopProduct, price_currency: undefined, pricing: { currency } };
-    const run = offerWorker('depop', depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, product] }));
+    const run = offerWorker(depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, product] }));
     await run.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer', listing_id: SLUG, discount_percent: 5 } });
     assert.equal(run.results[0].ok, currency === 'USD');
     assert.ok(run.requests.every(r => r.key.startsWith('GET')));
@@ -444,7 +444,7 @@ test('Depop verifies USD across product and preview without assuming missing cur
     ['USD', undefined, true], [undefined, 'USD', true],
     [undefined, undefined, false], ['GBP', 'USD', false], ['USD', 'GBP', false],
   ]) {
-    const run = offerWorker('depop', depopAnswers({
+    const run = offerWorker(depopAnswers({
       [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, { ...depopProduct, price_currency: productCurrency }],
       [DEPOP_PREVIEW]: [200, depopPreview({ price_currency: previewCurrency })],
     }));
@@ -462,22 +462,22 @@ test('Depop reads the price from the offer preview when its product document has
   const bare = { slug: SLUG, id: 999, user_id: 55, status: 'STATUS_ONSALE', variants_all: [{ id: 17, quantity: 1, status: 'STATUS_ONSALE', variant: 'M' }] };
   const preview = depopPreview();
   delete preview.sellers_lowest_offer_value;
-  const check = offerWorker('depop', depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, bare], [DEPOP_PREVIEW]: [200, preview] }));
+  const check = offerWorker(depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, bare], [DEPOP_PREVIEW]: [200, preview] }));
   await check.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
     listing_id: SLUG, discount_percent: 15 } });
   assert.equal(check.results[0].ok, true, JSON.stringify(check.results[0]));
   assert.equal(check.results[0].price_cents, 5000);
   assert.equal(check.results[0].offer_price_cents, 4250);
-  const send = offerWorker('depop', depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, bare], [DEPOP_PREVIEW]: [200, preview] }));
+  const send = offerWorker(depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, bare], [DEPOP_PREVIEW]: [200, preview] }));
   await depopOffer(send);
   assert.equal(send.results[0].ok, true, JSON.stringify(send.results[0]));
   assert.equal(send.requests.filter(r => r.key === DEPOP_SEND).length, 1);
-  const sizes = offerWorker('depop', depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, { ...bare,
+  const sizes = offerWorker(depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, { ...bare,
     variants_all: [{ id: 17, quantity: 1, variant: 'M' }, { id: 18, quantity: 1, variant: 'L' }] }], [DEPOP_PREVIEW]: [200, preview] }));
   await depopOffer(sizes);
   assert.equal(sizes.results[0].ok, false);
   assert.ok(!sizes.requests.some(r => r.key === DEPOP_SEND));
-  const priceless = offerWorker('depop', depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, bare],
+  const priceless = offerWorker(depopAnswers({ [`GET ${DEPOP}/products/by-slug/${SLUG}/`]: [200, bare],
     [DEPOP_PREVIEW]: [200, depopPreview({ prices: {} })] }));
   await depopOffer(priceless);
   assert.equal(priceless.results[0].ok, false);
@@ -490,7 +490,7 @@ test('Depop says plainly when it has nobody to offer to, and keeps a missing rec
   const noRecipient = { product_id: 999, product_description: 'Vintage tee', price_currency: 'USD', variant_set: 1, variant_id: 2,
     shipping_cost: '1.99', sellers_lowest_offer_value: '4.46', offer_expiration_hours: 24 };
   for (const answer of [[400, noLikes], [200, noRecipient]]) {
-    const run = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: answer }));
+    const run = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: answer }));
     await run.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
       listing_id: SLUG, discount_percent: 15 } });
     assert.equal(run.results[0].ok, false);
@@ -505,7 +505,7 @@ test('Depop says plainly when it has nobody to offer to, and keeps a missing rec
       assert.equal(run.results[0].like_count, undefined);
       assert.equal(run.results[0].error_code, 'schema_drift');
     }
-    const send = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: answer }));
+    const send = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: answer }));
     await depopOffer(send);
     assert.equal(send.results[0].ok, false);
     assert.ok(!send.requests.some(r => r.key === DEPOP_SEND));
@@ -515,12 +515,12 @@ test('Depop says plainly when it has nobody to offer to, and keeps a missing rec
 test('a Depop preview with one liker and no additional count still offers to that liker', async () => {
   const preview = depopPreview();
   delete preview.offer_additional_recipients_count;
-  const check = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: [200, preview] }));
+  const check = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: [200, preview] }));
   await check.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
     listing_id: SLUG, discount_percent: 15 } });
   assert.equal(check.results[0].ok, true, JSON.stringify(check.results[0]));
   assert.equal(check.results[0].like_count, 1);
-  const bad = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: [200, depopPreview({ offer_additional_recipients_count: 'many' })] }));
+  const bad = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: [200, depopPreview({ offer_additional_recipients_count: 'many' })] }));
   await depopOffer(bad);
   assert.equal(bad.results[0].ok, false);
   assert.ok(!bad.requests.some(r => r.key === DEPOP_SEND));
@@ -528,7 +528,7 @@ test('a Depop preview with one liker and no additional count still offers to tha
 
 test('Depop submits one bulk job, waits for success, and never invents a delivered count or repeats the POST', async () => {
   const statuses = ['QUEUED', 'PROCESSING', 'SUCCESS'];
-  const sent = offerWorker('depop', depopAnswers({ [DEPOP_JOB]: () => [200, { status: statuses.shift() }] }));
+  const sent = offerWorker(depopAnswers({ [DEPOP_JOB]: () => [200, { status: statuses.shift() }] }));
   await depopOffer(sent);
   await depopOffer(sent);
   assert.deepEqual(sent.results[0], { ok: true, state: 'done', confirmation: 'job_completed' });
@@ -544,7 +544,7 @@ test('Depop submits one bulk job, waits for success, and never invents a deliver
 test('a Depop bulk job with a failed, lost, malformed or timed out status remains uncertain and never resends', async () => {
   for (const answer of [[200, { status: 'FAILURE' }], [200, { status: 'UNKNOWN' }], [200, {}],
     [401, {}], [429, {}], [502, 'bad gateway']]) {
-    const run = offerWorker('depop', depopAnswers({ [DEPOP_JOB]: answer }));
+    const run = offerWorker(depopAnswers({ [DEPOP_JOB]: answer }));
     await depopOffer(run);
     await depopOffer(run);
     assert.deepEqual([run.results[0].ok, run.results[0].error_code, run.results[0].safe_to_retry], [false, 'uncertain', false]);
@@ -552,12 +552,12 @@ test('a Depop bulk job with a failed, lost, malformed or timed out status remain
     assert.deepEqual(run.results[1], run.results[0]);
   }
   for (const job of [{}, { job_id: '../other' }, { job_id: 123 }]) {
-    const run = offerWorker('depop', depopAnswers({ [DEPOP_SEND]: [200, job] }));
+    const run = offerWorker(depopAnswers({ [DEPOP_SEND]: [200, job] }));
     await depopOffer(run);
     assert.deepEqual([run.results[0].error_code, run.results[0].safe_to_retry], ['uncertain', false]);
     assert.ok(!run.requests.some(r => r.key === DEPOP_JOB));
   }
-  const timed = offerWorker('depop', depopAnswers({ [DEPOP_JOB]: [200, { status: 'PROCESSING' }] }));
+  const timed = offerWorker(depopAnswers({ [DEPOP_JOB]: [200, { status: 'PROCESSING' }] }));
   vm.runInContext('globalThis.testNow = Date.now(); Date = class extends Date { static now() { return globalThis.testNow; } }', timed.c);
   timed.c.marketplaceSleep = async () => { timed.c.testNow += 61000; };
   await depopOffer(timed);
@@ -567,12 +567,12 @@ test('a Depop bulk job with a failed, lost, malformed or timed out status remain
 
 test('a persisted Depop job can be checked after interruption without another POST', async () => {
   const statuses = [[401, {}], [200, { status: 'SUCCESS' }]];
-  const run = offerWorker('depop', depopAnswers({ [DEPOP_JOB]: () => statuses.shift() || [200, { status: 'SUCCESS' }] }));
+  const run = offerWorker(depopAnswers({ [DEPOP_JOB]: () => statuses.shift() || [200, { status: 'SUCCESS' }] }));
   await depopOffer(run);
   assert.equal(run.results[0].error_code, 'uncertain');
   assert.equal(run.store['promotion_action-1'].depop_job.id, 'offer-job-1');
   // A new worker has only persisted storage, not the first call's locals.
-  const restarted = offerWorker('depop', depopAnswers());
+  const restarted = offerWorker(depopAnswers());
   restarted.store['promotion_action-1'] = structuredClone(run.store['promotion_action-1']);
   await restarted.c.handleMarketplacePromotion({ type: 'marketplace.promotion_result', payload: { action_id: 'action-1' } });
   assert.deepEqual(restarted.results[0], { finished: true, result: { ok: true, state: 'done', confirmation: 'job_completed' } });
@@ -583,7 +583,7 @@ test('a persisted Depop job can be checked after interruption without another PO
 });
 
 test('Depop job reconciliation refuses a different signed-in account and leaves an unknown job blocked', async () => {
-  const run = offerWorker('depop', depopAnswers({ [`GET ${DEPOP}/users/me/`]: [200, { id: 66 }] }));
+  const run = offerWorker(depopAnswers({ [`GET ${DEPOP}/users/me/`]: [200, { id: 66 }] }));
   run.store['promotion_action-1'] = { finished: false, marketplace: 'depop', action: 'offer',
     depop_job: { id: 'offer-job-1', product_id: '999', account_id: '55' } };
   await run.c.handleMarketplacePromotion({ type: 'marketplace.promotion_result', payload: { action_id: 'action-1' } });
@@ -592,7 +592,7 @@ test('Depop job reconciliation refuses a different signed-in account and leaves 
 });
 
 test('late original failure cannot overwrite a reconciled Depop completion', async () => {
-  const run = offerWorker('depop', depopAnswers());
+  const run = offerWorker(depopAnswers());
   let release;
   let started;
   const ready = new Promise(resolve => { started = resolve; });
@@ -612,7 +612,7 @@ test('late original failure cannot overwrite a reconciled Depop completion', asy
 });
 
 test('concurrent Depop result checks return success even when an older check later fails', async () => {
-  const run = offerWorker('depop', {});
+  const run = offerWorker({});
   run.store['promotion_action-1'] = { finished: true, marketplace: 'depop', action: 'offer',
     result: { ok: false, error_code: 'uncertain', safe_to_retry: false },
     depop_job: { id: 'offer-job-1', product_id: '999', account_id: '55' } };
@@ -639,7 +639,7 @@ test('concurrent Depop result checks return success even when an older check lat
 
 test('the Depop worker completes the bulk job over HTTP and answers duplicates from its journal', async t => {
   const { createServer } = require('node:http');
-  const run = offerWorker('depop', {});
+  const run = offerWorker({});
   const answers = depopAnswers();
   const seen = [];
   const statuses = ['QUEUED', 'PROCESSING', 'SUCCESS'];
@@ -668,13 +668,13 @@ test('the Depop worker completes the bulk job over HTTP and answers duplicates f
 test('a marked-down Depop listing takes the discount off its sale price, as buyers see it', async () => {
   // Listed at $50 with a 25% markdown: buyers pay $37.50, and Depop accepts offers up to 5% below that.
   const sale = { [DEPOP_PREVIEW]: [200, depopPreview({ prices: { original_price: depopPrice('50.00'), current_price: depopPrice('37.50') } })] };
-  const check = offerWorker('depop', depopAnswers(sale));
+  const check = offerWorker(depopAnswers(sale));
   await check.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: { marketplace: 'depop', action: 'offer',
     listing_id: SLUG, discount_percent: 10 } });
   assert.deepEqual(check.results[0], { ok: true, price_cents: 3750, like_count: 3, minimum_discount_percent: 5, maximum_discount_percent: 33,
     shipping_discounts: [], offer_price_cents: 3375 });
 
-  const send = offerWorker('depop', depopAnswers(sale));
+  const send = offerWorker(depopAnswers(sale));
   await depopOffer(send, { price_cents: 3750, offer_price_cents: 3375, floor_cents: 3000 });
   assert.deepEqual(send.results[0], { ok: true, state: 'done', confirmation: 'job_completed' });
   assert.deepEqual(send.requests.filter(r => r.key.startsWith('POST')).map(r => r.body), [{ offer_currency: 'USD', offer_value: '33.75' }]);
@@ -697,7 +697,7 @@ test('Depop never offers below the floor or its lowest offer, above 5% off, on a
     [{ [DEPOP_PREVIEW]: [200, depopPreview({ price_currency: 'GBP' })] }, {}],
   ];
   for (const [answers, overrides] of cases) {
-    const run = offerWorker('depop', depopAnswers(answers));
+    const run = offerWorker(depopAnswers(answers));
     await depopOffer(run, overrides);
     const label = JSON.stringify([Object.keys(answers), overrides]);
     assert.deepEqual([run.results[0].ok, run.results[0].safe_to_retry], [false, true], label);
@@ -715,7 +715,7 @@ test('a Depop refusal after the send is final; a lost or unreadable reply is unc
     [[200, '<!doctype html><html>Sign in</html>'], 'uncertain', false],
   ];
   for (const [answer, code, safe] of cases) {
-    const run = offerWorker('depop', depopAnswers({ [DEPOP_SEND]: answer }));
+    const run = offerWorker(depopAnswers({ [DEPOP_SEND]: answer }));
     await depopOffer(run);
     assert.deepEqual([run.results[0].error_code, run.results[0].safe_to_retry], [code, safe], JSON.stringify(answer));
     assert.equal(run.requests.filter(r => r.key === DEPOP_SEND).length, 1, JSON.stringify(answer));
@@ -723,7 +723,7 @@ test('a Depop refusal after the send is final; a lost or unreadable reply is unc
 });
 
 test('Depop has no share action', async () => {
-  const run = offerWorker('depop', depopAnswers());
+  const run = offerWorker(depopAnswers());
   await run.c.handleMarketplacePromotion({ type: 'marketplace.promote', payload: { marketplace: 'depop', action: 'share', listing_id: SLUG,
     confirm: true, action_id: 'action-2' } });
   assert.deepEqual([run.results[0].ok, run.results[0].error_code], [false, 'rejected']);
@@ -732,7 +732,7 @@ test('Depop has no share action', async () => {
 
 
 test('Depop preview diagnostics expose only sanitized message fields, never the recipient or raw response', async () => {
-  const run = offerWorker('depop', depopAnswers({ [DEPOP_PREVIEW]: [400, {
+  const run = offerWorker(depopAnswers({ [DEPOP_PREVIEW]: [400, {
     code: 1004, message: 'Refused for buyer@example.com token=short-secret Bearer private-secret',
     offer_recipient_id: 987654321, offer_recipient_username: 'private-buyer', session: 'private-session',
   }] }));
@@ -747,7 +747,7 @@ test('Depop preview diagnostics expose only sanitized message fields, never the 
 test('preview diagnostics identify each refused Mercari read without sending a price or offer', async () => {
   for (const [operation, step] of [['sellFetchItemsDetails', 'mercari-item'], ['offerToLikerable', 'mercari-eligibility'], ['offerToLikerInit', 'mercari-bounds']]) {
     for (const message of ["Oops! Your offer can't be less than $1.00.", 'Item is no longer available']) {
-      const run = offerWorker('mercari', mercariAnswers({ [`POST www.mercari.com/v1/api ${operation}`]:
+      const run = offerWorker(mercariAnswers({ [`POST www.mercari.com/v1/api ${operation}`]:
         [200, { errors: [{ message }] }] }));
       await run.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: {
         marketplace: 'mercari', action: 'offer', listing_id: ITEM, discount_percent: 12, floor_cents: 1 } });
@@ -765,7 +765,7 @@ test('preview diagnostics identify each refused Mercari read without sending a p
 test('Depop preview 404 diagnostics distinguish account, product and offer-preview reads', async () => {
   for (const [path, step] of [[`GET ${DEPOP}/users/me/`, 'depop-account'],
     [`GET ${DEPOP}/products/by-slug/${SLUG}/`, 'depop-product'], [DEPOP_PREVIEW, 'depop-offer-preview']]) {
-    const run = offerWorker('depop', depopAnswers({ [path]: [404, { message: 'Product not found' }] }));
+    const run = offerWorker(depopAnswers({ [path]: [404, { message: 'Product not found' }] }));
     await run.c.handleMarketplacePromotion({ type: 'marketplace.promotion_check', payload: {
       marketplace: 'depop', action: 'offer', listing_id: SLUG, discount_percent: 10 } });
     assert.equal(run.results[0].preview_step, step);

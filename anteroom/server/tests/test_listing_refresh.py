@@ -163,7 +163,7 @@ async def test_auto_relist_price_pin_follows_verified_restart(db):
 def test_young_floor_and_backlog_are_held_across_ticks(db):
     seed(db, history_age=1)
     rule = db.query(MarketplaceRelistRule).one()
-    assert not auto_relist._eligible_candidates(db, rule, NOW)
+    assert not auto_relist.eligible_candidates(db, rule, NOW)
     seed(db)
     seed(db)
     assert len(prepare(db)) == 1
@@ -270,17 +270,17 @@ async def test_later_marketplace_keeps_its_sent_revision_and_authorization(db, o
     db.expire_all()
     [delta] = pending_edits(db, item)[0]["marketplaces"]
     assert delta["classification"] == ("refresh_pending" if opted_in else "manual_pending")
-    assert not auto_relist._eligible_candidates(db, mercari, NOW)
+    assert not auto_relist.eligible_candidates(db, mercari, NOW)
     current = db.get(Listing, item).current_revision_id
     auto_relist._prepare_price_revision(db, item, "poshmark", 38, current)
-    assert not auto_relist._eligible_candidates(db, mercari, NOW)
+    assert not auto_relist.eligible_candidates(db, mercari, NOW)
     assert refresh_research.rewrite.await_count == 1
 
 
 def test_missing_ebay_window_waits_for_next_lookahead(db):
     seed(db, "ebay", age=29.99, history_age=29.99)
     assert not prepare(db)
-    assert not auto_relist._eligible_candidates(db, db.query(MarketplaceRelistRule).one(), NOW)
+    assert not auto_relist.eligible_candidates(db, db.query(MarketplaceRelistRule).one(), NOW)
     assert len(prepare(db, NOW + timedelta(days=29.5))) == 1
 
 
@@ -382,7 +382,7 @@ async def test_second_marketplace_refresh_preserves_first_price_and_future_relis
     current = db.get(ListingRevision, db.get(Listing, item).current_revision_id)
     assert current.listing_json["poshmark_specifics"]["poshmarkPrice"] == 40
     posh_rule = db.query(MarketplaceRelistRule).filter_by(marketplace="poshmark").one()
-    eligible = auto_relist._eligible_candidates(db, posh_rule, day2 + timedelta(days=35))
+    eligible = auto_relist.eligible_candidates(db, posh_rule, day2 + timedelta(days=35))
     assert [c["conversation_id"] for c in eligible] == [item]
 
 

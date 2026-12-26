@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_COLUMN_WIDTH, chatLayout, FORM_ROOM, isChatToggleShortcut } from "./ListingChatPopup";
+import { CHAT_COLUMN_WIDTH, chatLayout, FORM_ROOM } from "./ListingChatPopup";
+import { isChatToggleShortcut } from "../lib/chatToggleShortcut";
 
 const key = (overrides: Partial<Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">>) => ({
   key: "j", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...overrides,

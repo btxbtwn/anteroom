@@ -183,8 +183,7 @@ class ReviewEvalUnitTests(unittest.TestCase):
             # Bug-introducing commit 20 days ago
             (repo / "service.py").write_text("def calc(x):\n    return x / 0\n", encoding="utf-8")
             _git(repo, "add", "service.py")
-            bug_sha = _git(repo, "commit", "-m", "Add calc division (#102)", date=now - timedelta(days=20))
-            _ = bug_sha
+            _git(repo, "commit", "-m", "Add calc division (#102)", date=now - timedelta(days=20))
             bug_head = _git(repo, "rev-parse", "HEAD")
 
             # Fix commit 5 days ago

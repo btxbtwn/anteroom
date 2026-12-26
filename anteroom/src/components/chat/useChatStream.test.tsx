@@ -262,6 +262,7 @@ describe("useChatStream generate", () => {
     await act(() => chat().handleGenerate());
 
     expect(requested("/generate")).toHaveLength(2);
+    expect(getLive(convId).streamText).not.toContain("reconnecting");
     expect(getLive(convId).streamText).toMatch(/^Error: Listing generation failed \(HTTP 401\)/);
   });
 

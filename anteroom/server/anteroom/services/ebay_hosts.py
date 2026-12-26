@@ -13,8 +13,6 @@ from anteroom.services.shared_http import http_client
 
 log = logging.getLogger("anteroom.ebay_hosts")
 
-VALID_ENVS = ("production", "sandbox")
-
 HOSTS: dict[str, dict[str, str]] = {
     "production": {
         "api": "https://api.ebay.com",

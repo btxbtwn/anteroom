@@ -4,7 +4,18 @@ on:
   pull_request:
     paths:
       - 'deploy/fly/Dockerfile'
+      - 'deploy/fly/supabase-prod-ca-2021.crt'
       - '.dockerignore'
+      - 'CHANGELOG.md'
+      - 'anteroom/VERSION'
+      - 'anteroom/index.html'
+      - 'anteroom/cloud.html'
+      - 'anteroom/tsconfig.json'
+      - 'anteroom/vite.config.ts'
+      - 'anteroom/desktop/AppIcon.png'
+      - 'anteroom/public/**'
+      - 'anteroom/data/category-trees-seed.json.gz'
+      - 'anteroom-extension/background/**'
       - '.github/workflows/hosted-image-validation.yml'
       - '.github/hosted-image-smoke.sh'
       - '.github/scripts/test-hosted-image-smoke.py'

@@ -138,8 +138,8 @@ def assign_skus(chosen: dict, base: str) -> dict:
             raise missing(f"Two eBay variations would share SKU {row['sku']}. Give one of them its own SKU.",
                           f"{FIELD}.rows.{index}.sku")
         seen[row["sku"].casefold()] = index
-    if any(row["sku"].casefold() == base.casefold() for row in rows):
-        raise missing("A variation SKU must differ from the item's SKU.", f"{FIELD}.rows.0.sku")
+    if base.casefold() in seen:
+        raise missing("A variation SKU must differ from the item's SKU.", f"{FIELD}.rows.{seen[base.casefold()]}.sku")
     return {**chosen, "rows": rows}
 
 
@@ -219,7 +219,7 @@ def offer_body(row: dict, fields: dict, location: str | None, policies: dict) ->
     """One variation's fixed-price offer. No description (the group's is the listing's) and no Best Offer."""
     from anteroom.services.ebay_listings import _offer_body
 
-    body = _offer_body(row["sku"], {**fields, "price": row["price"], "quantity": row["quantity"]}, location,
+    body = _offer_body(row["sku"], row_fields(fields, row), location,
                        {key: value for key, value in policies.items() if key != "bestOfferTerms"})
     body.pop("listingDescription", None)
     return body

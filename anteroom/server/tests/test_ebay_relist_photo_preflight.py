@@ -181,11 +181,9 @@ def test_ebay_relist_reuses_prepared_photos_without_recopying_on_success(isolate
             db.commit()
         return {"ebay": {"state": "deleted"}}
 
-    launched: list[str] = []
 
     def fake_launch(coro):
         events.append("launch")
-        launched.append("ok")
         coro.close()
 
     async def fake_wait(_conv_id, _market, started, **_kwargs):

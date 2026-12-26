@@ -14,13 +14,9 @@ test("the web offers Experimental without Use Vendoo and finds Jev in settings s
   if (info.project.name === "phone") await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("combobox", { name: "Search settings" }).fill("vendoo");
   await expect(page.getByRole("option", { name: /Use Vendoo/i })).toHaveCount(0);
-  for (const [query, name, id] of [
-    ["draft fields with jev", "Check draft fields with Jev Experimental", "jev-field-review"],
-  ]) {
-    await page.getByRole("combobox", { name: "Search settings" }).fill(query);
-    await page.getByRole("option", { name }).click();
-    await expect(page.locator(`#${id}`)).toBeFocused();
-  }
+  await page.getByRole("combobox", { name: "Search settings" }).fill("draft fields with jev");
+  await page.getByRole("option", { name: "Check draft fields with Jev Experimental" }).click();
+  await expect(page.locator("#jev-field-review")).toBeFocused();
 });
 
 test("on the web, Settings → Connections shows the marketplace accounts", async ({ page }, info) => {

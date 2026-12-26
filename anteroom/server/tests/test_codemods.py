@@ -6,15 +6,12 @@ import sys
 from pathlib import Path
 
 from anteroom.domain.marketplaces import (
-    ACTIVE_LISTING_STATES,
     DIRECT_MARKETPLACES,
     DIRECT_MARKETPLACE_SET,
-    IN_FLIGHT_LISTING_STATES,
-    is_active_listing_state,
-    is_direct_marketplace,
-    marketplace_display_name,
-    normalize_direct_marketplace,
+    MARKETPLACE_DISPLAY_NAMES,
 )
+
+from anteroom.models.marketplace_listing import BUSY_STATES, LIVE_STATES
 
 ANTEROOM_ROOT = Path(__file__).resolve().parents[2]
 CODEMOD_PATH = ANTEROOM_ROOT / "scripts" / "codemods" / "domain_marketplaces.py"
@@ -31,20 +28,13 @@ def _load_codemod():
     return mod
 
 
-def test_domain_marketplace_helpers_and_state_sets() -> None:
+def test_domain_marketplace_constants() -> None:
     assert DIRECT_MARKETPLACE_SET == frozenset(DIRECT_MARKETPLACES)
-    assert is_direct_marketplace("ebay") is True
-    assert is_direct_marketplace("vendoo") is False
-    assert is_direct_marketplace(None) is False
-    assert normalize_direct_marketplace("  Poshmark ") == "poshmark"
-    assert normalize_direct_marketplace("unknown") is None
-    assert normalize_direct_marketplace(123) is None
-    assert marketplace_display_name("ebay") == "eBay"
-    assert is_active_listing_state("published") is True
-    assert is_active_listing_state("pending_review") is True
-    assert is_active_listing_state("draft") is False
-    assert is_active_listing_state(None) is False
-    assert ACTIVE_LISTING_STATES.isdisjoint(IN_FLIGHT_LISTING_STATES)
+    assert "vendoo" not in DIRECT_MARKETPLACE_SET
+    assert MARKETPLACE_DISPLAY_NAMES.keys() == DIRECT_MARKETPLACE_SET
+    assert MARKETPLACE_DISPLAY_NAMES["ebay"] == "eBay"
+    assert set(LIVE_STATES) == {"published", "pending_review"}
+    assert set(LIVE_STATES).isdisjoint(BUSY_STATES)
 
 
 def test_domain_marketplaces_codemod_rewrites_literals_preserving_comments(tmp_path: Path) -> None:

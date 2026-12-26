@@ -1,4 +1,4 @@
-import { createListing, expect, test } from "./fixtures";
+import { expect, test } from "./fixtures";
 
 test.use({ locale: "en-US", timezoneId: "America/Chicago" });
 
@@ -121,43 +121,39 @@ test("configure relist cadence, view scheduled relists spread across the day, an
     });
   });
 
-  // Real backend validation smoke check on the live API too.
-  const id = await createListing(request, "Cadence Relist API Check");
-  try {
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.goto("/");
-    if (phone) await page.getByRole("button", { name: "Open navigation" }).first().click();
-    await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Automations", exact: true }).click();
+  const status = await (await request.get("/api/status")).json();
+  expect(status.sandbox, "browser tests only run against the sandbox").toBe(true);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/");
+  if (phone) await page.getByRole("button", { name: "Open navigation" }).first().click();
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Automations", exact: true }).click();
 
-    const section = page.getByRole("region", { name: "Auto-relist and eBay auto-recreate" });
-    await expect(section.getByText("Relist cadence", { exact: true })).toBeVisible();
-    await section.getByRole("button", { name: "Edit cadence" }).click();
-    await section.getByLabel("Relist cadence window start").fill("10:00");
-    await section.getByLabel("Relist cadence window end").fill("18:00");
-    await section.getByRole("button", { name: "Save cadence" }).click();
+  const section = page.getByRole("region", { name: "Auto-relist and eBay auto-recreate" });
+  await expect(section.getByText("Relist cadence", { exact: true })).toBeVisible();
+  await section.getByRole("button", { name: "Edit cadence" }).click();
+  await section.getByLabel("Relist cadence window start").fill("10:00");
+  await section.getByLabel("Relist cadence window end").fill("18:00");
+  await section.getByRole("button", { name: "Save cadence" }).click();
 
-    await expect(section.getByText(/10:00 AM–6:00 PM · Every day · Includes today/)).toBeVisible();
-    await expect(section.getByText("Scheduled relists (3)")).toBeVisible();
-    await expect(section.getByText("Patagonia Synchilla Fleece Jacket")).toBeVisible();
-    await expect(section.getByText("$60 → $54")).toBeVisible();
+  await expect(section.getByText(/10:00 AM–6:00 PM · Every day · Includes today/)).toBeVisible();
+  await expect(section.getByText("Scheduled relists (3)")).toBeVisible();
+  await expect(section.getByText("Patagonia Synchilla Fleece Jacket")).toBeVisible();
+  await expect(section.getByText("$60 → $54")).toBeVisible();
 
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      if (colorScheme === "dark") await expect(page.locator("html")).toHaveClass(/\bdark\b/);
-      const path = info.outputPath(`relist-cadence-${colorScheme}.png`);
-      if (phone) {
-        await section.getByText("Relist cadence", { exact: true }).evaluate((el) => el.scrollIntoView({ block: "start" }));
-        await page.screenshot({ path, animations: "disabled" });
-      } else {
-        await section.screenshot({ path, animations: "disabled" });
-      }
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    if (colorScheme === "dark") await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+    const path = info.outputPath(`relist-cadence-${colorScheme}.png`);
+    if (phone) {
+      await section.getByText("Relist cadence", { exact: true }).evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page.screenshot({ path, animations: "disabled" });
+    } else {
+      await section.screenshot({ path, animations: "disabled" });
     }
-
-    await section.locator("li").filter({ hasText: "Patagonia Synchilla Fleece Jacket" }).getByRole("button", { name: "Skip", exact: true }).click();
-    await expect(section.getByText(/Relist skipped for 24 hours/)).toBeVisible();
-    await expect(section.getByText("Scheduled relists (2)")).toBeVisible();
-    await expect(section.getByText("Patagonia Synchilla Fleece Jacket")).toHaveCount(0);
-  } finally {
-    await request.delete(`/api/conversations/${id}`);
   }
+
+  await section.locator("li").filter({ hasText: "Patagonia Synchilla Fleece Jacket" }).getByRole("button", { name: "Skip", exact: true }).click();
+  await expect(section.getByText(/Relist skipped for 24 hours/)).toBeVisible();
+  await expect(section.getByText("Scheduled relists (2)")).toBeVisible();
+  await expect(section.getByText("Patagonia Synchilla Fleece Jacket")).toHaveCount(0);
 });

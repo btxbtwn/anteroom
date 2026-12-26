@@ -167,8 +167,8 @@ def test_mcp_content_type_and_session_id_validation():
 
 def test_mcp_every_tool_has_a_human_readable_title():
     """Claude and ChatGPT show the title when asking to run a tool; Anthropic's directory requires one."""
-    tools = _rpc(TestClient(app), "tools/list").json()["result"]["tools"]
-    assert tools
+    tools = mcp_http.tool_definitions()
+    assert any(tool["name"] == "set_auto_relist_rule" for tool in tools)
     for tool in tools:
         title = tool.get("title")
         assert isinstance(title, str) and title.strip(), tool["name"]
@@ -2541,7 +2541,7 @@ def test_mcp_in_flight_concurrency_cap_is_per_seller_and_releases(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, signing_keys, monkeypatch):  # noqa: F811
+def test_hosted_mcp_failed_auth_rate_limit_shared_across_replicas(cloud, monkeypatch):  # noqa: F811
     """Failed auth attempts on /api/mcp and /api/mcp/photo-uploads share state across hosted replicas on Postgres."""
     from anteroom.hosted import create_app
     from anteroom.services import mcp_tokens

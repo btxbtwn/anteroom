@@ -36,7 +36,6 @@ export const TraitsMenuContent = memo(function TraitsMenuContent({
           <MenuRadioItem
             key={option.value}
             value={option.value}
-            hideIndicator
             // Base UI keeps radio menus open by default. Close on pick so
             // the traits menu behaves like the model picker.
             closeOnClick

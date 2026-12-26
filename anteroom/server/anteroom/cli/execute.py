@@ -29,8 +29,8 @@ def run_command(command: dict[str, Any], args: argparse.Namespace, client: Anter
         json_body = _collect_json(command, args)
     _guard(command, json_body if json_body is not None else form, confirmed=bool(args.confirm))
     if args.confirm and _has_confirm(command):
-        if not isinstance(json_body, dict):
-            json_body = {} if json_body is None else json_body
+        if json_body is None:
+            json_body = {}
         if isinstance(json_body, dict):
             json_body["confirm"] = True
     stream_seconds = args.stream_seconds if command.get("stream") else None
@@ -191,14 +191,17 @@ def _coerce(parameter: dict[str, Any], value: Any) -> Any:
     if parameter.get("type") == "array" and isinstance(value, list):
         items = parameter.get("items") or "string"
         converted = []
-        for item in value:
-            if isinstance(item, str) and item.strip().startswith("["):
-                parsed = json.loads(item)
-                if not isinstance(parsed, list):
-                    raise UsageError(f"--{flag_name(parameter['name'])} JSON value must be an array")
-                converted.extend(parsed)
-            else:
-                converted.append(_coerce_scalar(items, item))
+        try:
+            for item in value:
+                if isinstance(item, str) and item.strip().startswith("["):
+                    parsed = json.loads(item)
+                    if not isinstance(parsed, list):
+                        raise UsageError(f"--{flag_name(parameter['name'])} JSON value must be an array")
+                    converted.extend(parsed)
+                else:
+                    converted.append(_coerce_scalar(items, item))
+        except ValueError as exc:
+            raise UsageError(f"--{flag_name(parameter['name'])} must contain valid {items} values or a JSON array") from exc
         return converted
     if parameter.get("type") in {"object", "json"} and isinstance(value, str):
         try:
@@ -225,16 +228,16 @@ def _parse_body_text(text: str | None) -> Any:
         return None
     if text == "-":
         import sys
-        text = sys.stdin.read()
+        raw = sys.stdin.read()
     elif text.startswith("@"):
         path = Path(text[1:]).expanduser()
         if not path.is_file():
             raise UsageError(f"Body file not found: {path}")
-        text = path.read_text(encoding="utf-8")
-    if text is None:
-        raise UsageError("No JSON was received on stdin")
+        raw = path.read_text(encoding="utf-8")
+    else:
+        raw = text
     try:
-        return json.loads(text)
+        return json.loads(raw)
     except json.JSONDecodeError as exc:
         raise UsageError(f"--body is not valid JSON ({exc})") from exc
 

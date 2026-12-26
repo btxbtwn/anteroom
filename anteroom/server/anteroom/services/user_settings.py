@@ -54,7 +54,6 @@ LISTING_FIELD_DEFAULTS_KEY = "listing_field_defaults"
 EBAY_INVENTORY_LOCATION_KEY = "ebay_inventory_location"
 MAX_SHIPPING_CLASS_ID = 40
 MAX_SHIPPING_LABEL = 120
-MAX_LISTING_FIELD_DEFAULT = 120
 # Per-field answers the seller wants every listing to start with. Mercari ZIP
 # and shipping label keep their own settings so one value is never stored twice;
 # the other answers live under LISTING_FIELD_DEFAULTS_KEY.
@@ -923,7 +922,7 @@ def _clean_model_favorites(value: object, *, strict: bool = False) -> list[dict[
         if favorite is None:
             if strict:
                 raise ValueError(
-                    "model_favorites entries need a provider (chatgpt, claude, cursor or mimo) "
+                    f"model_favorites entries need a provider ({', '.join(sorted(LISTING_PROVIDER_CHOICES))}) "
                     f"and a model of 1-{MAX_MODEL_SLUG_LENGTH} characters"
                 )
             continue
@@ -1027,7 +1026,11 @@ def set_ui_prefs(
         return get_ui_prefs()
     favorites = _clean_model_favorites(model_favorites, strict=True) if model_favorites is not None else None
     colors = _clean_label_colors(label_colors, strict=True) if label_colors is not None else None
-    if stale_listing_days is not None and _clean_stale_days(stale_listing_days) != stale_listing_days:
+    if jev_field_review is not None and not isinstance(jev_field_review, bool):
+        raise ValueError("jev_field_review must be a boolean")
+    if stale_listing_days is not None and (
+        type(stale_listing_days) is not int or _clean_stale_days(stale_listing_days) != stale_listing_days
+    ):
         raise ValueError(f"stale_listing_days must be a whole number from {STALE_DAYS_MIN} to {STALE_DAYS_MAX}")
 
     def mutator(payload: dict) -> None:
@@ -1206,35 +1209,25 @@ def set_listing_formulas(
     def mutator(payload: dict) -> None:
         raw = payload.get(LISTING_FORMULAS_KEY)
         current = dict(raw) if isinstance(raw, dict) else {}
-        if title_clean is not None:
-            if title_clean:
-                current["title"] = title_clean
-            else:
-                current.pop("title", None)
-        if title_enabled is not None:
-            current["title_enabled"] = title_enabled
-        elif title_clean is not None:
-            if title_clean:
-                current["title_enabled"] = True
-            else:
-                current.pop("title_enabled", None)
-        if not current.get("title") and current.get("title_enabled") is False:
-            current.pop("title_enabled", None)
-
-        if description_clean is not None:
-            if description_clean:
-                current["description"] = description_clean
-            else:
-                current.pop("description", None)
-        if description_enabled is not None:
-            current["description_enabled"] = description_enabled
-        elif description_clean is not None:
-            if description_clean:
-                current["description_enabled"] = True
-            else:
-                current.pop("description_enabled", None)
-        if not current.get("description") and current.get("description_enabled") is False:
-            current.pop("description_enabled", None)
+        for field, template, enabled in (
+            ("title", title_clean, title_enabled),
+            ("description", description_clean, description_enabled),
+        ):
+            flag = f"{field}_enabled"
+            if template is not None:
+                if template:
+                    current[field] = template
+                else:
+                    current.pop(field, None)
+            if enabled is not None:
+                current[flag] = enabled
+            elif template is not None:
+                if template:
+                    current[flag] = True
+                else:
+                    current.pop(flag, None)
+            if not current.get(field) and current.get(flag) is False:
+                current.pop(flag, None)
 
         if current:
             payload[LISTING_FORMULAS_KEY] = current

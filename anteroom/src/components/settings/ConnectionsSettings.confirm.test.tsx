@@ -221,5 +221,12 @@ describe("Connections settings confirmations", () => {
     expect(depopRow().textContent).toContain("Signed in as @alice");
     expect(depopRow().textContent).not.toContain("Sign-in not confirmed");
     expect(depopRow().textContent).not.toContain("Depop did not answer the sign-in check.");
+
+    sessions = { ...sessions, depop: { state: "signed_out", expires_at: null, label: null, expiring: false } };
+    await act(async () => { await queries.refetchQueries({ queryKey: ["marketplace-sessions"] }); });
+    await settle();
+    vi.mocked(api.marketplaceSessions.connect).mockImplementationOnce(() => new Promise(() => {}));
+    await click(signInBtn);
+    expect(depopRow().textContent).toContain("Waiting for sign-in in Chrome");
   });
 });

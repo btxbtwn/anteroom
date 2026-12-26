@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
+from test_draft_scheduling_and_auto_relist import _valid_listing_json
+
 from anteroom.database import Base, get_db
 from anteroom.main import app
 from anteroom.models.automation import DraftScheduleCadence, ScheduledPublishLog
@@ -18,36 +20,6 @@ from anteroom.models.bundle import BundleComponent
 from anteroom.models.conversation import Conversation, Photo, new_id
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.services import draft_scheduling, listing_delete, listing_persistence
-
-
-def _valid_listing_json(**overrides) -> dict:
-    base = {
-        "title": "Patagonia L Vintage Fleece Jacket Gray",
-        "description": "Warm heather gray quarter-zip fleece jacket in great pre-owned condition.\n\nFlaws: None\nMeasurements: Chest 22 in, Length 28 in",
-        "brand": "Patagonia",
-        "category": "Men > Coats & Jackets",
-        "category_path": "Clothing, Shoes & Accessories > Women > Women's Clothing > Jeans",
-        "condition": "Good",
-        "price": 58.0,
-        "quantity": 1,
-        "sku": "PAT-001",
-        "size": "L",
-        "color": "Gray",
-        "weight_lb": 1,
-        "weight_oz": 4,
-        "package_dimensions_in": "13x10x3",
-        "ebay_specifics": {
-            "brand": "Patagonia",
-            "department": "Women",
-            "size": "L",
-            "sizeType": "Regular",
-            "style": "Straight",
-            "color": "Gray",
-            "type": "Jeans",
-        },
-    }
-    base.update(overrides)
-    return base
 
 
 class ScheduledDraftCadenceTest(unittest.TestCase):

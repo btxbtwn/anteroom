@@ -89,7 +89,7 @@ struct ConnectionsSettingsView: View {
             if let target = confirmDisconnect {
                 Button("Disconnect", role: .destructive) {
                     confirmDisconnect = nil
-                    Task { await disconnect(target) }
+                    Task { await perform(.disconnect(target)) }
                 }
             }
             Button("Cancel", role: .cancel) { confirmDisconnect = nil }
@@ -179,7 +179,7 @@ struct ConnectionsSettingsView: View {
                     invalidateLoad()
                     showEbaySheet = true
                 } else {
-                    Task { await connect(marketplace) }
+                    Task { await perform(.connect(marketplace)) }
                 }
             } label: {
                 if busyAction == .connect(marketplace) {
@@ -196,7 +196,7 @@ struct ConnectionsSettingsView: View {
 
             if presentation.canCancelPending {
                 Button(role: .destructive) {
-                    Task { await cancelPending(marketplace) }
+                    Task { await perform(.cancel(marketplace)) }
                 } label: {
                     if busyAction == .cancel(marketplace) {
                         HStack(spacing: 8) {
@@ -287,40 +287,26 @@ struct ConnectionsSettingsView: View {
         await cloud
     }
 
-    private func connect(_ marketplace: DirectConnectionMarketplace) async {
-        invalidateLoad()
-        busyAction = .connect(marketplace)
-        actionErrors[marketplace] = nil
-        defer { busyAction = nil }
-        do {
-            let url = try await api.connectMarketplace(marketplace.rawValue)
-            await MarketplaceWebSignIn.run(url, using: webAuthenticationSession, session: session)
-            await load()
-        } catch {
-            actionErrors[marketplace] = error.localizedDescription
+    private func perform(_ action: BusyAction) async {
+        let marketplace: DirectConnectionMarketplace
+        switch action {
+        case .connect(let target), .cancel(let target), .disconnect(let target):
+            marketplace = target
         }
-    }
-
-    private func cancelPending(_ marketplace: DirectConnectionMarketplace) async {
         invalidateLoad()
-        busyAction = .cancel(marketplace)
+        busyAction = action
         actionErrors[marketplace] = nil
         defer { busyAction = nil }
         do {
-            try await api.cancelMarketplaceConnect(marketplace.rawValue)
-            await load()
-        } catch {
-            actionErrors[marketplace] = error.localizedDescription
-        }
-    }
-
-    private func disconnect(_ marketplace: DirectConnectionMarketplace) async {
-        invalidateLoad()
-        busyAction = .disconnect(marketplace)
-        actionErrors[marketplace] = nil
-        defer { busyAction = nil }
-        do {
-            try await api.disconnectMarketplace(marketplace.rawValue)
+            switch action {
+            case .connect:
+                let url = try await api.connectMarketplace(marketplace.rawValue)
+                await MarketplaceWebSignIn.run(url, using: webAuthenticationSession, session: session)
+            case .cancel:
+                try await api.cancelMarketplaceConnect(marketplace.rawValue)
+            case .disconnect:
+                try await api.disconnectMarketplace(marketplace.rawValue)
+            }
             await load()
         } catch {
             actionErrors[marketplace] = error.localizedDescription

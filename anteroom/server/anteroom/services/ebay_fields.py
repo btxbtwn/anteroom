@@ -197,17 +197,7 @@ EBAY_OPTIONAL_DNA_KEYS = frozenset({
 EBAY_OPTIONAL_EVIDENCE_KEYS = frozenset({"material", "fabricType", "garmentCare", "fabricWeight"})
 # Free-text / DNA / Features-chip tokens that must never be submitted as Fabric Weight.
 # Leave blank unless a real numeric oz/gsm value is evidenced — never invent.
-EBAY_FABRIC_WEIGHT_CLEAR = frozenset({
-    "does not apply",
-    "n/a",
-    "na",
-    "n.a",
-    "n.a.",
-    "none",
-    "unknown",
-    "-",
-    "--",
-    "d",
+EBAY_FABRIC_WEIGHT_CLEAR = EBAY_SEASON_CLEAR | {
     "lightweight",
     "light weight",
     "light-weight",
@@ -222,7 +212,7 @@ EBAY_FABRIC_WEIGHT_CLEAR = frozenset({
     "heavy weight",
     "heavy-weight",
     "heavy",
-})
+}
 EBAY_FABRIC_WEIGHT_RE = re.compile(
     r"^(\d+(?:\.\d)?)\s*(?:oz(?:/?\s*yd(?:\^?2|²)?)?|g/?m(?:\^?2|²)?|gsm)?$",
     re.I,
@@ -237,51 +227,6 @@ _PIT_TO_PIT_RE = re.compile(
     r"(\d+\s*[- ]\s*\d+\s*/\s*\d+|\d+\s*/\s*\d+|\d+(?:\.\d+)?)\s*"
     r"(?:inches|inch|in\.?|\"|”|″)?"
 )
-
-# Lookup keys (field_lookup_key form) for apparel optionals that must not silent-skip.
-EBAY_OPTIONAL_MUST_FILL_LOOKUPS = frozenset({
-    "accents",
-    "character",
-    "closure",
-    "country of origin",
-    "fabric type",
-    "fabric weight",
-    "features",
-    "fit",
-    "garment care",
-    "handmade",
-    "mpn",
-    "material",
-    "neckline",
-    "occasion",
-    "pattern",
-    "personalize",
-    "season",
-    "sleeve length",
-    "sleeve type",
-    "strap type",
-    "style",
-    "theme",
-    "unit quantity",
-    "unit type",
-    "vintage",
-    "upc",
-})
-EBAY_OPTIONAL_DNA_LOOKUPS = frozenset({
-    "mpn",
-    "upc",
-    "character",
-    "character family",
-    "strap type",
-    "theme",
-    "performance activity",
-    "accents",
-    "country of origin",
-    "sleeve type",
-    "personalization instructions",
-})
-
-# Mirrors anteroom/src/marketplaceFields.ts ETSY_CATEGORY_OPTIONALS (+ fabricPattern alias).
 
 
 def ebay_season_parts(value: Any) -> list[str]:
@@ -389,11 +334,9 @@ def normalize_ebay_season_value(
 
     kept: list[str] = []
     changed = False
-    needs_inference = False
     for part in parts:
         folded = part.casefold()
         if folded in EBAY_SEASON_CLEAR or folded in EBAY_SEASON_ALL_YEAR or re.fullmatch(r"all[\s-]*seasons?", folded):
-            needs_inference = True
             changed = True
             continue
         canon = exact_ebay_season(part)
@@ -413,8 +356,6 @@ def normalize_ebay_season_value(
         # Pure junk like "S" — keep for validation error rather than inventing seasons.
         normalized: Any = kept[0] if len(kept) == 1 else kept
         return normalized, normalized != value
-    if needs_inference and not valid:
-        return inferred, True
     if not valid:
         return inferred, True
     if invalid:

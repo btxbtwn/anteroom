@@ -22,8 +22,8 @@ struct PhotoStrip: View {
     @State private var showingFiles = false
     @State private var error: String?
     /// Prepared photos that didn't upload, kept for Retry.
-    @State private var failedUploads: [Data] = []
-    @State private var uploadMessage: String?
+    @State private var uploadReport = PhotoUploadReport()
+    private var failedUploads: [Data] { uploadReport.failed }
     @State private var uploadFailures = 0
     @State private var photoToDelete: ListingPhoto?
 
@@ -114,7 +114,7 @@ struct PhotoStrip: View {
                     .foregroundStyle(.secondary)
             }
 
-            if let uploadMessage {
+            if let uploadMessage = uploadReport.message {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(uploadMessage)
                         .font(.footnote)
@@ -228,7 +228,7 @@ struct PhotoStrip: View {
     /// Sends the kept photos again, as they were prepared.
     private func retryFailed() async {
         let kept = failedUploads
-        failedUploads = []
+        uploadReport = PhotoUploadReport()
         await send(kept) { $0 }
     }
 
@@ -247,8 +247,7 @@ struct PhotoStrip: View {
                                             PhotoUploadTracker.shared.end(listingID)
                                         })
         }
-        failedUploads += report.failed
-        uploadMessage = report.message
+        uploadReport.appendBatch(report)
         if report.problems > 0 { uploadFailures += 1 }
     }
 

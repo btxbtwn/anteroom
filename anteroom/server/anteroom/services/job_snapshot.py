@@ -104,7 +104,7 @@ def _prepare_fields(
     labels = split_vendoo_labels(conv_notes.get("vendooLabels"))
     if labels:
         listing_snapshot["labels"] = labels
-    from anteroom.services.seller_overrides import is_locked, materialize_prices
+    from anteroom.services.seller_overrides import is_locked, sync_unlocked_prices
 
     seller_sku = str(conv_notes.get("sku") or "").strip()
     if seller_sku and not is_locked(listing_snapshot, "sku"):
@@ -149,7 +149,7 @@ def _prepare_fields(
     # old leaf in direct_category_ids. The category the seller set wins.
     align_depop_category(listing_snapshot, leaves=depop_leaves)
     ensure_listing_defaults(listing_snapshot)
-    materialize_prices(listing_snapshot)
+    sync_unlocked_prices(listing_snapshot)
     return listing_snapshot, conv_notes
 
 

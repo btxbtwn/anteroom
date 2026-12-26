@@ -51,7 +51,7 @@ test('Poshmark title, description and brand follow General until this form sets 
 
 test('Poshmark form uses native category, group and size IDs and only supported fields', () => {
   const c = loadWorker();
-  const form = clean(call(c, 'poshmarkEditorForm', POSH_LISTING, POSH, POSH_DISPLAY, ['Casual'], [{ id: 'discount-1', label: 'Buyer Shipping: Free' }]));
+  const form = call(c, 'poshmarkEditorForm', POSH_LISTING, POSH, POSH_DISPLAY, ['Casual'], [{ id: 'discount-1', label: 'Buyer Shipping: Free' }]);
   const fields = Object.fromEntries(form.fields.map(row => [row.path, row]));
   assert.equal(form.native, true);
   assert.deepEqual(fields['poshmark_specifics.shippingDiscountId'].option_values, { 'Buyer Shipping: Free': 'discount-1' });
@@ -90,7 +90,7 @@ test('Poshmark form follows the create-listing page: headings, order, grouped ca
       { type: 'group', display: 'Global & Traditional Wear', children: [{ type: 'category', id: 'kilts' }] }] },
     ...POSH_DISPLAY.children] };
   const listing = { ...POSH_LISTING, primaryColor: 'Blue', secondaryColor: 'Black', cost: 4 };
-  const form = clean(call(c, 'poshmarkEditorForm', listing, catalog, display, [], [{ id: 'free', label: 'Free', discount_amount: { val: '6.49' } }]));
+  const form = call(c, 'poshmarkEditorForm', listing, catalog, display, [], [{ id: 'free', label: 'Free', discount_amount: { val: '6.49' } }]);
   const rows = Object.fromEntries(form.fields.map(row => [row.label, row]));
   assert.deepEqual(rows.Category.options, ['Women > Tops', 'Women > Global & Traditional Wear > Kilts',
     'Men > Shirts > Tees', 'Men > Shirts > None', 'Men > Shoes']);
@@ -114,8 +114,8 @@ test('Poshmark form follows the create-listing page: headings, order, grouped ca
   assert.equal(rows['Your Earnings'].value, '$12.80');
   assert.equal(rows.Size.inventory_groups.at(-1).label, 'Custom');
   // The form's Color picks are what direct List posts.
-  assert.deepEqual(clean(call(c, 'poshmarkColors', { ...listing, poshmark_specifics: { colors: ['Red'] } }, catalog)), ['Red']);
-  assert.deepEqual(clean(call(c, 'poshmarkColors', listing, catalog)), ['Blue', 'Black']);
+  assert.deepEqual(call(c, 'poshmarkColors', { ...listing, poshmark_specifics: { colors: ['Red'] } }, catalog), ['Red']);
+  assert.deepEqual(call(c, 'poshmarkColors', listing, catalog), ['Blue', 'Black']);
   const jeans = form.fields.find(row => row.path === 'direct_category_ids.poshmark').cascade;
   assert.equal(jeans[0].label, 'Women');
   assert.equal(jeans[0].items[0].display, 'Women Tops');
@@ -133,15 +133,15 @@ test('Poshmark sizes follow the selected system and earnings subtract the seller
       au: { sizes: [{ id: '0AU', display: '0', equivalent_sizes: { us: ['23'] } }] },
     } }] }] }] } };
   const display = { children: [{ id: 'women', children: [{ id: 'jeans' }] }] };
-  const form = clean(call(c, 'poshmarkEditorForm', { price: 20, direct_category_ids: { poshmark: 'women/jeans' } }, catalog, display, [],
-    [{ id: 'free', label: 'Free', discount_amount: { val: '6.49' } }, { id: 'none', label: 'No Discount', discount_amount: { val: '0' } }]));
+  const form = call(c, 'poshmarkEditorForm', { price: 20, direct_category_ids: { poshmark: 'women/jeans' } }, catalog, display, [],
+    [{ id: 'free', label: 'Free', discount_amount: { val: '6.49' } }, { id: 'none', label: 'No Discount', discount_amount: { val: '0' } }]);
   const inventory = form.fields.find(row => row.input_type === 'inventory');
   assert.deepEqual(inventory.inventory_groups[0].sizes.map(row => row.id), ['23']);
   assert.deepEqual(inventory.inventory_groups[0].systems.au.map(row => row.label), ['0']);
   assert.equal(inventory.inventory_groups[0].systems.us[0].equivalents.au, '0AU');
   assert.equal(form.fields.find(row => row.label === 'Your Earnings').value, '$16.00');
-  const discounted = clean(call(c, 'poshmarkEditorForm', { price: 20, poshmark_specifics: { shippingDiscountId: 'free' } }, catalog, display, [],
-    [{ id: 'free', label: 'Free', discount_amount: { val: '6.49' } }]));
+  const discounted = call(c, 'poshmarkEditorForm', { price: 20, poshmark_specifics: { shippingDiscountId: 'free' } }, catalog, display, [],
+    [{ id: 'free', label: 'Free', discount_amount: { val: '6.49' } }]);
   assert.equal(discounted.fields.find(row => row.label === 'Your Earnings').value, '$9.51');
   assert.equal(call(c, 'poshmarkEarnings', 10, 0), '$7.05');
   assert.equal(call(c, 'poshmarkEarnings', 3, 6.49), '$0.00');
@@ -189,7 +189,7 @@ test('changing Poshmark category replaces the size list and refuses the previous
   const form = call(c, 'poshmarkEditorForm', listing, POSH, POSH_DISPLAY);
   const inventory = form.fields.find(row => row.input_type === 'inventory');
   assert.equal(inventory.value[0].sizeId, '');
-  assert.deepEqual(clean(inventory.inventory_groups[0].sizes.map(row => row.id)), ['10', '11']);
+  assert.deepEqual(inventory.inventory_groups[0].sizes.map(row => row.id), ['10', '11']);
   assert.ok(call(c, 'poshmarkSize', POSH.catalog.departments[0].categories[1], listing).problem);
 });
 
@@ -197,7 +197,7 @@ test('explicit Smart Pricing off and empty style tags survive older form default
   const c = loadWorker();
   const listing = { ...POSH_LISTING, poshmark_specifics: { smartSell: { enabled: false, minimumPrice: 8 }, styleTags: [] } };
   assert.equal(call(c, 'poshmarkSmartMinimum', listing, 16), 0);
-  assert.deepEqual(clean(call(c, 'poshmarkPostStyleTags', listing, ['Casual'])), []);
+  assert.deepEqual(call(c, 'poshmarkPostStyleTags', listing, ['Casual']), []);
   listing.poshmark_specifics.smartSell.enabled = true;
   assert.equal(call(c, 'poshmarkSmartMinimum', listing, 16), 8);
 });
@@ -235,7 +235,7 @@ test('Depop worldwide shipping fee keeps its monetary limits even when the offer
 test('Depop form reads native general attribute objects, maximums and category attributes', () => {
   const c = loadWorker();
   const listing = { direct_category_ids: { depop: 'menswear_jeans' }, size: '30', depop_specifics: { attributes: { 'bottom-fit': ['straight'] } } };
-  const form = clean(call(c, 'depopEditorForm', listing, DEPOP, [{ title: 'Medium' }]));
+  const form = call(c, 'depopEditorForm', listing, DEPOP, [{ title: 'Medium' }]);
   const fields = Object.fromEntries(form.fields.map(row => [row.path, row]));
   assert.deepEqual(fields['direct_category_ids.depop'].option_values, { 'Men > Bottoms > Jeans': 'menswear_jeans' });
   assert.deepEqual(fields['depop_specifics.age'].option_values, { '00s': 'y2k' });
@@ -257,9 +257,9 @@ test('Depop native size, condition and attributes are the ones sent to its draft
     depop_specifics: { nativeSizeId: '2', condition: 'used_excellent', age: ['y2k'], attributes: { 'bottom-fit': ['straight'] } } };
   const category = call(c, 'depopCategory', listing, DEPOP);
   assert.equal(call(c, 'depopSize', listing, category, DEPOP).id, 2);
-  assert.deepEqual(clean(call(c, 'depopAttributeValues', listing, category, DEPOP)), { values: { 'bottom-fit': ['straight'] }, missing: [] });
+  assert.deepEqual(call(c, 'depopAttributeValues', listing, category, DEPOP), { values: { 'bottom-fit': ['straight'] }, missing: [] });
   assert.equal(call(c, 'depopFormFields', listing).condition, 'used_excellent');
-  assert.deepEqual(clean(call(c, 'depopFormFields', listing).age), ['y2k']);
+  assert.deepEqual(call(c, 'depopFormFields', listing).age, ['y2k']);
   listing.depop_specifics.nativeSizeId = '';
   assert.ok(call(c, 'depopSize', listing, category, DEPOP).problem);
   listing.depop_specifics.attributes['bottom-fit'] = [];
@@ -269,10 +269,10 @@ test('Depop native size, condition and attributes are the ones sent to its draft
 test('Depop maps generated labels and explicit editor arrays through the same native option definitions', () => {
   const c = loadWorker();
   const listing = { depop_specifics: { age: '00s', source: 'Preloved', style: ['Casual'] } };
-  assert.deepEqual(clean(call(c, 'depopFormFields', listing, DEPOP)), { age: ['y2k'], source: ['preloved'], style: ['casual'] });
+  assert.deepEqual(call(c, 'depopFormFields', listing, DEPOP), { age: ['y2k'], source: ['preloved'], style: ['casual'] });
   listing.depop_specifics = { age: [], source: [], style: [] };
   listing.form = { specifics: { age: ['y2k'], source: ['preloved'], style: ['casual'] } };
-  assert.deepEqual(clean(call(c, 'depopFormFields', listing, DEPOP)), { age: [], source: [], style: [] });
+  assert.deepEqual(call(c, 'depopFormFields', listing, DEPOP), { age: [], source: [], style: [] });
 });
 
 test('explicit Depop choices stay on their canonical fields and category changes preserve them', () => {
@@ -280,8 +280,8 @@ test('explicit Depop choices stay on their canonical fields and category changes
   const listing = { direct_category_ids: { depop: 'menswear_jeans' }, depop_specifics: {
     age: [], source: [], style: [], attributes: { 'bottom-fit': ['straight'] },
   } };
-  assert.deepEqual(clean(call(c, 'depopFormFields', listing, DEPOP)), { age: [], source: [], style: [] });
-  const form = clean(call(c, 'depopEditorForm', listing, DEPOP));
+  assert.deepEqual(call(c, 'depopFormFields', listing, DEPOP), { age: [], source: [], style: [] });
+  const form = call(c, 'depopEditorForm', listing, DEPOP);
   const category = form.fields.find(row => row.label === 'Category');
   assert.ok(category.clears.includes('depop_specifics.attributes'));
   for (const key of ['age', 'source', 'style']) {
@@ -295,7 +295,7 @@ test('Mercari shows the seller’s brand and offers a category with subcategorie
   const listing = { brand: 'GB girls', direct_category_ids: { mercari: '1877' }, form: { overrides: { brand: '30138', categoryV2: {
     id: '1877', displayPath: ['Kids', 'Girls tops & t-shirts'], hasChildren: true,
   } } } };
-  const form = clean(call(c, 'mercariEditorForm', listing, MERCARI));
+  const form = call(c, 'mercariEditorForm', listing, MERCARI);
   const brand = form.fields.find(row => row.label === 'Brand');
   const noBrand = form.fields.find(row => row.path === 'mercari_specifics.noBrand');
   assert.equal(brand.path, 'mercari_specifics.brand');
@@ -308,7 +308,7 @@ test('Mercari shows the seller’s brand and offers a category with subcategorie
   assert.equal(noBrand.value, false);
   assert.ok(!form.fields.some(row => row.path === 'mercari_specifics.sizeType'));
   // An unlisted brand automatically checks No brand / Not sure and leaves Brand empty.
-  const unlisted = clean(call(c, 'mercariEditorForm', { brand: 'Walt Disney World', direct_category_ids: { mercari: '1877' } }, MERCARI));
+  const unlisted = call(c, 'mercariEditorForm', { brand: 'Walt Disney World', direct_category_ids: { mercari: '1877' } }, MERCARI);
   assert.equal(unlisted.fields.find(row => row.path === 'mercari_specifics.brand').value, '');
   assert.equal(unlisted.fields.find(row => row.path === 'mercari_specifics.noBrand').value, true);
   // Subcategories by display order, then the category's own "All ..." pick; a top-level category is not offered.
@@ -324,7 +324,7 @@ test('Mercari shows the seller’s brand and offers a category with subcategorie
 test('Mercari Smart pricing suggests a minimum at least $1 under the price', () => {
   const c = loadWorker();
   const smart = price => {
-    const rows = Object.fromEntries(clean(call(c, 'mercariEditorForm', { direct_category_ids: { mercari: 1 }, title: 'A tee', price }, MERCARI))
+    const rows = Object.fromEntries(call(c, 'mercariEditorForm', { direct_category_ids: { mercari: 1 }, title: 'A tee', price }, MERCARI)
       .fields.map(row => [row.path, row]));
     const minimum = rows['mercari_specifics.smartPricing.minimumPrice'];
     return [rows['mercari_specifics.smartPricing.enabled'].value, minimum.value, /Recommended: \$\d+\./.exec(minimum.help)?.[0] || ''];
@@ -335,17 +335,17 @@ test('Mercari Smart pricing suggests a minimum at least $1 under the price', () 
   assert.deepEqual(smart(20), [true, 17, 'Recommended: $17.']);
 
   // Mercari-specific price overrides General price, and a disabled floor stays off with its saved minimum intact.
-  const overridden = Object.fromEntries(clean(call(c, 'mercariEditorForm', {
+  const overridden = Object.fromEntries(call(c, 'mercariEditorForm', {
     direct_category_ids: { mercari: 1 }, title: 'A tee', price: 13,
     mercari_specifics: { price: 1 },
-  }, MERCARI)).fields.map(row => [row.path, row]));
+  }, MERCARI).fields.map(row => [row.path, row]));
   assert.equal(overridden['mercari_specifics.smartPricing.enabled'].value, false);
   assert.equal(overridden['mercari_specifics.smartPricing.minimumPrice'].value, '');
 
-  const disabledAtFloor = Object.fromEntries(clean(call(c, 'mercariEditorForm', {
+  const disabledAtFloor = Object.fromEntries(call(c, 'mercariEditorForm', {
     direct_category_ids: { mercari: 1 }, title: 'A tee', price: 11,
     mercari_specifics: { price: 11, smartPricing: { enabled: false, minimumPrice: 11 } },
-  }, MERCARI)).fields.map(row => [row.path, row]));
+  }, MERCARI).fields.map(row => [row.path, row]));
   assert.equal(disabledAtFloor['mercari_specifics.smartPricing.enabled'].value, false);
   assert.equal(disabledAtFloor['mercari_specifics.smartPricing.minimumPrice'].value, 11);
   assert.equal(disabledAtFloor['mercari_specifics.smartPricing.minimumPrice'].required, false);
@@ -356,7 +356,7 @@ test('Mercari form follows the sell page sections and order', () => {
   const c = loadWorker();
   const master = { ...MERCARI, itemSizeSubGroups: [{ id: 11, title: 'Standard', sizeIds: [1] }, { id: 12, title: 'Petite', sizeIds: [2] }],
     itemSizes: [{ id: 1, title: 'XS', subtitle: '(0-2)', itemSizeSubGroupId: 11 }, { id: 2, title: 'XS', subtitle: '(0-2)', itemSizeSubGroupId: 12 }] };
-  const form = clean(call(c, 'mercariEditorForm', { direct_category_ids: { mercari: 1 }, title: 'A tee', price: 20 }, master));
+  const form = call(c, 'mercariEditorForm', { direct_category_ids: { mercari: 1 }, title: 'A tee', price: 20 }, master);
   assert.deepEqual(form.fields.map(row => [row.section, row.label.replace(/ \*$/, '')]), [
     ['', ''],
     ['Product info', 'Title'], ['Product info', 'Description'], ['Product info', 'Category'], ['Product info', 'Brand'],
@@ -396,7 +396,7 @@ test('Mercari form follows the sell page sections and order', () => {
 test('Mercari package typed on its tab sets the weight and box the labels are read for', () => {
   const c = loadWorker();
   const listing = { direct_category_ids: { mercari: 1 }, weight_lb: 0, weight_oz: 8, package_dimensions_in: '10x8x4' };
-  const rows = Object.fromEntries(clean(call(c, 'mercariEditorForm', listing, MERCARI)).fields.map(row => [row.path, row]));
+  const rows = Object.fromEntries(call(c, 'mercariEditorForm', listing, MERCARI).fields.map(row => [row.path, row]));
   // The rows start from Item Details. The shoebox question stays unanswered, so nothing is sent for size.
   assert.deepEqual(['pounds', 'ounces', 'fitsShoebox', 'length', 'width', 'height'].map(key => rows[`mercari_specifics.package.${key}`].value),
     [0, 8, '', 10, 8, 4]);
@@ -422,15 +422,15 @@ test('Depop read-back catches cleared attributes, old sizes and general choices 
   const draft = { description: 'Details', price_amount: 16, attributes: { material: ['cotton'] }, variant_set: 12, variants: { 1: 1 },
     age: ['y2k'], style: ['sportswear'], condition: 'used_excellent', brand: { id: 'adidas' } };
   const mismatch = call(c, 'depopDraftMismatch', draft, listing, fields);
-  assert.deepEqual(clean(mismatch).sort(), ['size', 'material', 'age', 'style', 'condition', 'brand'].sort());
-  assert.deepEqual(clean(call(c, 'depopDraftMismatch', { ...draft, ...fields }, listing, fields)), []);
+  assert.deepEqual(mismatch.sort(), ['size', 'material', 'age', 'style', 'condition', 'brand'].sort());
+  assert.deepEqual(call(c, 'depopDraftMismatch', { ...draft, ...fields }, listing, fields), []);
 });
 
 test('Mercari form and request share category-specific native size and condition IDs', () => {
   const c = loadWorker();
   const listing = { title: 'Tee', size: 'XL', condition: 'Good', direct_category_ids: { mercari: '1' },
     mercari_specifics: { nativeSizeId: '2' }, form: { sizes: [{ id: 1, name: 'XL' }, { id: 2, name: '2XL' }] } };
-  const form = clean(call(c, 'mercariEditorForm', listing, MERCARI));
+  const form = call(c, 'mercariEditorForm', listing, MERCARI);
   assert.equal(form.fields.find(row => row.label === 'Size').value, 2);
   assert.equal(call(c, 'mercariSize', listing, 1).id, 2);
   assert.equal(form.fields.find(row => row.label === 'Size').options_source, 'marketplace');
@@ -446,7 +446,7 @@ test('Mercari Size row shows a size the picker can hold, and an untouched row sa
     itemSizes: [{ id: 1, title: 'S' }, { id: 2, title: 'M' }], itemBrands: [] };
   const listing = { title: 'Tee', size: 'S', direct_category_ids: { mercari: '1' },
     mercari_specifics: { size: 'S', nativeSizeId: 'S' }, form: {} };
-  const size = () => clean(call(c, 'mercariEditorForm', listing, master)).fields.find(row => row.label === 'Size');
+  const size = () => call(c, 'mercariEditorForm', listing, master).fields.find(row => row.label === 'Size');
   // The stored letter is not a choice, so the row shows the size it stands for.
   assert.equal(size().value, 1);
   assert.deepEqual(size().option_aliases, { S: '1' });
@@ -569,7 +569,7 @@ test('Depop form lists the sell page fields in its order, as the page shows them
     ] };
   const listing = { direct_category_ids: { depop: 'menswear_jeans' }, description: 'Dark wash', tags: ['denim'],
     primaryColor: 'Blue', secondaryColor: 'Black' };
-  const form = clean(call(c, 'depopEditorForm', listing, attributes, [{ title: 'Medium' }]));
+  const form = call(c, 'depopEditorForm', listing, attributes, [{ title: 'Medium' }]);
   assert.deepEqual(form.fields.map(row => row.label), [
     '', 'Description', 'Category', 'Type', 'Fit', 'Body fit', 'Brand', 'Condition', 'Color', 'Size', 'Quantity', 'Learn more about SKUs', 'SKU',
     'Source', 'Age', 'Style', 'Item price', 'No selling fees.', 'Learn more about boosting',
@@ -606,17 +606,17 @@ test('Depop form lists the sell page fields in its order, as the page shows them
   assert.equal(rows.Type.help, 'Select up to 3');
   assert.equal(rows.Color.help, 'Select up to two colors');
   assert.equal(rows.Age.help, 'Do you know when this item was made? Add up to 1');
-  const kids = clean(call(c, 'depopEditorForm', { ...listing, direct_category_ids: { depop: 'kidswear_jeans' } }, attributes, []));
+  const kids = call(c, 'depopEditorForm', { ...listing, direct_category_ids: { depop: 'kidswear_jeans' } }, attributes, []);
   assert.ok(!kids.fields.some(row => row.label === 'Type'));
   // The form's Color picks are what direct List posts.
-  assert.deepEqual(clean(call(c, 'depopFormFields', { ...listing, depop_specifics: { colour: ['navy'] } }).colour), ['navy']);
+  assert.deepEqual(call(c, 'depopFormFields', { ...listing, depop_specifics: { colour: ['navy'] } }).colour, ['navy']);
 });
 
 test('Depop Update sends Boost the way Depop\'s product request does, only once the seller set it', () => {
   const c = loadWorker();
   const fields = { product_type: 'jeans', attributes: {}, variants: {}, shipping_methods: [] };
   const product = { picture_ids: [11] };
-  const body = boost => clean(call(c, 'depopLiveWriteBody', product, { price: 20, depop_specifics: boost === undefined ? {} : { boost } }, fields));
+  const body = boost => call(c, 'depopLiveWriteBody', product, { price: 20, depop_specifics: boost === undefined ? {} : { boost } }, fields);
   assert.equal(body(undefined).boost, undefined);
   assert.deepEqual(body(true).boost, { status: 'active' });
   assert.deepEqual(body(false).boost, { status: 'inactive' });

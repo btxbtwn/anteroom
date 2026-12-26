@@ -16,16 +16,6 @@ from anteroom.models.mercari_shipping import (
 
 GENERAL_KEY = "generalDetails"
 LISTINGS_KEY = "listings"
-DEFAULT_ORIGIN = "vendoo"
-CURRENT_ITEM_VERSION = 10
-
-# Every marketplace Vendoo's new-item factory seeds a listings section for.
-ALL_MARKETPLACES = (
-    "ebay", "etsy", "poshmark", "mercari", "depop", "facebook",
-)
-
-# generalDetails fields Vendoo stores as a coded object with a display label.
-CODED_FIELDS = ("condition", "primaryColor", "secondaryColor")
 
 _LABEL_KEYS = ("displayName", "label", "name")
 _VALUE_KEYS = ("value", "id", "key", "code")
@@ -214,11 +204,3 @@ def _num_str(value: Any) -> str:
     except (TypeError, ValueError):
         return str(value)
     return str(int(number)) if number.is_integer() else f"{number:g}"
-
-
-def _bucket(section: dict[str, Any], name: str) -> dict[str, Any]:
-    bucket = section.get(name)
-    if not isinstance(bucket, dict):
-        bucket = {}
-        section[name] = bucket
-    return bucket

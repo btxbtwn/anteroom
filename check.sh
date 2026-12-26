@@ -484,6 +484,7 @@ if changed '^scripts/|^\.github/scripts/|^check\.sh$'; then
     python3 .github/scripts/test-required-checks.py
     python3 .github/scripts/test_outcome_tracker.py
     python3 .github/scripts/test_ci_performance.py
+    python3 .github/scripts/test_workflow_guards.py
     node --test .github/scripts/test-browser-evidence.mjs
     python3 .github/scripts/test_deploy_blocker_report.py
     python3 scripts/test_review_eval.py

@@ -74,44 +74,7 @@ describe("shared desktop and cloud API transport", () => {
   });
 
   it("notifies onUploadComplete before the response finishes and enforces hosted auth/abort on studioUpload", async () => {
-    const instances: FakeXhr[] = [];
-    class FakeXhr {
-      method = "";
-      url = "";
-      withCredentials = true;
-      headers: Record<string, string> = {};
-      status = 0;
-      statusText = "";
-      responseText = "";
-      readyState = 0;
-      aborted = false;
-      private uploadLoadend: (() => void) | null = null;
-      upload = {
-        addEventListener: (event: string, cb: () => void) => {
-          if (event === "loadend") this.uploadLoadend = cb;
-        },
-      };
-      onreadystatechange: (() => void) | null = null;
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      ontimeout: (() => void) | null = null;
-      onabort: (() => void) | null = null;
-      constructor() { instances.push(this); }
-      open(method: string, url: string) { this.method = method; this.url = url; }
-      setRequestHeader(k: string, v: string) { this.headers[k] = v; }
-      getAllResponseHeaders() { return "Content-Type: application/json\r\nRetry-After: 5\r\n"; }
-      send() {}
-      finishUpload() { this.uploadLoadend?.(); }
-      respond(status: number, body: string) {
-        this.status = status;
-        this.responseText = body;
-        this.readyState = 4;
-        this.onreadystatechange?.();
-        this.onload?.();
-      }
-      abort() { this.aborted = true; this.onabort?.(); }
-    }
-    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const instances = stubUploads();
     const unauthorized = vi.fn();
     dispose = installHostedApiSession({ seller: "seller", origin: ORIGIN, accessToken: async () => "tok", unauthorized });
 
@@ -171,45 +134,7 @@ describe("shared desktop and cloud API transport", () => {
   it("aborts stalled uploads and response bodies without cutting off post-upload inference", async () => {
     vi.useFakeTimers();
     try {
-      const instances: FakeTimedXhr[] = [];
-      class FakeTimedXhr {
-        status = 0;
-        statusText = "";
-        responseText = "";
-        readyState = 0;
-        aborted = false;
-        private uploadLoadend: (() => void) | null = null;
-        upload = {
-          addEventListener: (event: string, cb: () => void) => {
-            if (event === "loadend") this.uploadLoadend = cb;
-          },
-        };
-        onreadystatechange: (() => void) | null = null;
-        onload: (() => void) | null = null;
-        onprogress: ((event: { loaded: number }) => void) | null = null;
-        onerror: (() => void) | null = null;
-        ontimeout: (() => void) | null = null;
-        onabort: (() => void) | null = null;
-        constructor() { instances.push(this); }
-        open() {}
-        setRequestHeader() {}
-        getAllResponseHeaders() { return "Content-Type: application/json\r\n"; }
-        send() {}
-        finishUpload() { this.uploadLoadend?.(); }
-        receiveHeaders() {
-          this.readyState = 2;
-          this.onreadystatechange?.();
-        }
-        respond(status: number, body: string) {
-          this.status = status;
-          this.responseText = body;
-          this.readyState = 4;
-          this.onreadystatechange?.();
-          this.onload?.();
-        }
-        abort() { this.aborted = true; this.onabort?.(); }
-      }
-      vi.stubGlobal("XMLHttpRequest", FakeTimedXhr);
+      const instances = stubUploads();
       dispose = installHostedApiSession({ seller: "seller", origin: ORIGIN, accessToken: async () => "tok", unauthorized: vi.fn() });
 
       // Stalled upload before loadend times out and releases onUploadComplete.
@@ -425,3 +350,50 @@ it("rejects if the seller signs out or switches accounts while reading an ETagge
   resolveBody(JSON.stringify([{ id: "alice-secret" }]));
   await expect(pending).rejects.toThrow("Your account changed");
 });
+
+function stubUploads() {
+  const instances: FakeXhr[] = [];
+  class FakeXhr {
+    method = "";
+    url = "";
+    withCredentials = true;
+    headers: Record<string, string> = {};
+    status = 0;
+    statusText = "";
+    responseText = "";
+    readyState = 0;
+    aborted = false;
+    private uploadLoadend: (() => void) | null = null;
+    upload = {
+      addEventListener: (event: string, cb: () => void) => {
+        if (event === "loadend") this.uploadLoadend = cb;
+      },
+    };
+    onreadystatechange: (() => void) | null = null;
+    onload: (() => void) | null = null;
+    onprogress: ((event: { loaded: number }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    ontimeout: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    constructor() { instances.push(this); }
+    open(method: string, url: string) { this.method = method; this.url = url; }
+    setRequestHeader(k: string, v: string) { this.headers[k] = v; }
+    getAllResponseHeaders() { return "Content-Type: application/json\r\nRetry-After: 5\r\n"; }
+    send() {}
+    finishUpload() { this.uploadLoadend?.(); }
+    receiveHeaders() {
+      this.readyState = 2;
+      this.onreadystatechange?.();
+    }
+    respond(status: number, body: string) {
+      this.status = status;
+      this.responseText = body;
+      this.readyState = 4;
+      this.onreadystatechange?.();
+      this.onload?.();
+    }
+    abort() { this.aborted = true; this.onabort?.(); }
+  }
+  vi.stubGlobal("XMLHttpRequest", FakeXhr);
+  return instances;
+}

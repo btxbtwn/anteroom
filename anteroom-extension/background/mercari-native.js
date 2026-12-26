@@ -677,10 +677,6 @@ async function mercariBrandSelection(listing, deadline) {
   return { id, explicit: false };
 }
 
-async function mercariBrandId(listing, deadline) {
-  return (await mercariBrandSelection(listing, deadline)).id;
-}
-
 function applyMercariBrand(common, brand) {
   if (brand.id) common.brandId = brand.id;
   else if (brand.explicit) common.brandId = MERCARI_EMPTY_BRAND;
@@ -829,7 +825,6 @@ function mercariWithQuery(body, multipart, operationName) {
 // even when ``resend: false`` limits other retries, because a persisted-query
 // miss is rejected before the mutation executes.
 async function mercariRequest(body, { multipart = null, deadline, operationName = body?.operationName, retry = false, resend = true }) {
-  const write = !operationName.endsWith('Query') && !/^\s*query\b/.test(body?.query || '');
   const isRead = !multipart && (
     String(operationName || '').endsWith('Query')
     || /^\s*query\b/.test(body?.query || '')
@@ -847,7 +842,7 @@ async function mercariRequest(body, { multipart = null, deadline, operationName 
       const { data } = await marketplaceFetch(MERCARI_API, { marketplace: 'mercari', step: operationName, method: 'POST', headers,
         body: requestMultipart || JSON.stringify(requestBody), deadline, timeoutMs: requestMultipart ? 45000 : 25000, retry });
       if (!data.errors?.length && data.data) return data.data;
-      failure = mercariFailure(operationName, data.errors, write && !retry, { readOnly });
+      failure = mercariFailure(operationName, data.errors, !isRead && !retry, { readOnly });
     } catch (error) {
       failure = error;
     }
@@ -1022,9 +1017,7 @@ async function runMercariNative(msg, recovery = false) {
     }
     const session = await mercariCurrentSession(payload.deadline);
     const observedAccountId = assertExpectedAccount('mercari', session.user.userId, payload.expected_account_id);
-    const listing = await mercariPreparedListing(payload.listing, payload.deadline);
-    const common = mercariCommon(listing);
-    applyMercariBrand(common, await mercariBrandSelection(payload.listing, payload.deadline));
+    const common = await mercariExpected(payload.listing, payload.deadline);
     const photos = payload.photos || [];
     // Mercari replaces the image list on edit too; leaving it out clears the draft's photos.
     common.imageIds = await mercariUploadPhotos(msg.job_id, photos, payload.deadline);
@@ -1089,9 +1082,7 @@ async function publishMercariDraft(payload, storeReceipt, recovery) {
   try {
     const session = await mercariCurrentSession(payload.deadline);
     const observedAccountId = assertExpectedAccount('mercari', session.user.userId, payload.expected_account_id);
-    const listing = await mercariPreparedListing(payload.listing, payload.deadline);
-    const common = mercariCommon(listing);
-    applyMercariBrand(common, await mercariBrandSelection(payload.listing, payload.deadline));
+    const common = await mercariExpected(payload.listing, payload.deadline);
     const draft = await readMercariDraft(id, payload.deadline);
     if (payload.action === 'publish_relist') verifyMercariReplacement(draft, id, common, payload.expected_photo_ids);
     else {
@@ -1267,10 +1258,12 @@ function mercariLiveDifferences(form, wanted, photoCount = null) {
 // condition kept), and ship-on-your-own sent as class 0 with no units.
 function mercariEditInput(form, changed) {
   const merged = { ...form, ...changed };
+  if (!merged.isAutoPriceDrop) delete merged.minPriceForAutoPriceDrop;
   const soyo = merged.shippingClassIds?.[0] === 0;
   const input = {};
   for (const [key, value] of Object.entries({ ...merged, isShippingSoyo: soyo || !merged.shippingClassIds?.length })) {
-    if ((key === 'categoryId' || key === 'conditionId') && value === 0) input[key] = 0;
+    if (key === 'isAutoPriceDrop' && changed.isAutoPriceDrop === false) input[key] = false;
+    else if ((key === 'categoryId' || key === 'conditionId') && value === 0) input[key] = 0;
     else if (value && !(Array.isArray(value) && !value.length)) input[key] = value;
   }
   if (soyo) {
@@ -1322,9 +1315,7 @@ async function updateMercariItem(payload, recovery) {
   let stage = 'prepare';
   try {
     if (!recovery && payload.confirm !== true) throw marketplaceError('Confirm updating the live Mercari listing.');
-    const listing = await mercariPreparedListing(payload.listing, payload.deadline);
-    const common = mercariCommon(listing);
-    applyMercariBrand(common, await mercariBrandSelection(payload.listing, payload.deadline));
+    const common = await mercariExpected(payload.listing, payload.deadline);
     const wanted = mercariRevisionForm(common);
     const session = await mercariCurrentSession(payload.deadline);
     const observedAccountId = assertExpectedAccount('mercari', session.user.userId, payload.expected_account_id);

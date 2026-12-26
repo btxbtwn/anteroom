@@ -116,15 +116,13 @@ export function NotificationsSettings({ hosted }: { hosted: boolean }) {
       </SettingsSection>
     </>
   );
-  if (!settings.data) return (
+  const email = !settings.data ? (
     <SettingsSection id="seller-email-alerts" title="Seller email alerts">
       <SettingsRow title="Email preferences" status={
         <SettingsNote tone={settings.error ? "error" : "muted"}>{settings.error?.message ?? "Reading email preferences…"}</SettingsNote>
       } />
     </SettingsSection>
-  );
-
-  return (
+  ) : (
     <>
       <SettingsSection id="seller-email-alerts" title="Seller email alerts">
         <SettingsRow
@@ -197,6 +195,12 @@ export function NotificationsSettings({ hosted }: { hosted: boolean }) {
           : send.isSuccess ? <SettingsNote tone="success" role="status">Test email sent.</SettingsNote>
             : !settings.data.sending_available ? <SettingsNote>Sending is unavailable for this account.</SettingsNote> : null} />
       </SettingsSection>
+    </>
+  );
+
+  return (
+    <>
+      {email}
       {!pushSettings.data ? (
         <SettingsSection id="seller-push-notifications" title="iPhone push notifications">
           <SettingsRow title="Push preferences" status={

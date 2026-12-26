@@ -14,7 +14,6 @@ import type {
   AutoRelistRule,
   AutoRelistRuleBody,
   RelistRefresh,
-  RelistScheduleCadence,
   RelistScheduleCadenceBody,
 } from "../api/automations";
 import { optionsForField } from "../dropdownOptions";
@@ -72,10 +71,6 @@ interface RuleFormState {
   conditions: string[];
   keywords: string;
   labels: string[];
-}
-
-function formFromCadence(cadence: RelistScheduleCadence | undefined): CadenceWindowFormState {
-  return cadenceWindowFromConfig(cadence, false);
 }
 
 function formFromRule(rule: AutoRelistRule): RuleFormState {
@@ -261,7 +256,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
   const [editing, setEditing] = useState<AutoRelistMarketplace | null>(null);
   const [editingCadence, setEditingCadence] = useState(false);
   const [preparationLimit, setPreparationLimit] = useState<string | null>(null);
-  const [cadenceForm, setCadenceForm] = useState<CadenceWindowFormState>(() => formFromCadence(undefined));
+  const [cadenceForm, setCadenceForm] = useState<CadenceWindowFormState>(() => cadenceWindowFromConfig(undefined, false));
   const { data: dropdowns } = useQuery({
     queryKey: ["catalog-dropdown-options"], queryFn: api.catalog.dropdownOptions,
     staleTime: Infinity, enabled: editing !== null,
@@ -371,7 +366,7 @@ export function AutoRelistSection({ onOpenListing }: { onOpenListing?: (id: stri
   const busy = saveRule.isPending || runNow.isPending || saveCadence.isPending || skipScheduled.isPending;
 
   const openCadenceEditor = () => {
-    setCadenceForm(formFromCadence(cadence));
+    setCadenceForm(cadenceWindowFromConfig(cadence, false));
     setError("");
     setEditingCadence(true);
   };

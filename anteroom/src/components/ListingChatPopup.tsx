@@ -22,8 +22,6 @@ export interface ListingChatStatus {
   generate: boolean;
 }
 
-export { isChatToggleShortcut } from "../lib/chatToggleShortcut";
-
 /** The marketplace rail (160px) plus the narrowest comfortable form (440px). */
 export const FORM_ROOM = 160 + 440;
 export const CHAT_COLUMN_WIDTH: PanelWidthLimits & { default: number } = { min: 300, max: 560, maxVw: 40, default: 340 };

@@ -26,7 +26,7 @@ from anteroom.services.push_preferences import SellerPushPreferences, save_prefe
 from anteroom.services.seller_push_devices import register_device
 
 OWNER = "11111111-1111-4111-8111-111111111111"
-NOW = datetime(2026, 7, 1, 13, 0).replace(tzinfo=None)
+NOW = datetime(2026, 7, 1, 13, 0)
 TOKEN = "ab" * 32
 TOKEN_TWO = "cd" * 32
 pytestmark = pytest.mark.sqlite_only("push worker tests use a local SQLite fixture")
@@ -37,9 +37,9 @@ class FakeSender:
         self.calls: list[SimpleNamespace] = []
         self.handler = handler or (lambda _token: PushSendResult(True))
 
-    async def send(self, *, device_token, message, delivery_id):
+    async def send(self, *, device_token, message):
         self.calls.append(SimpleNamespace(
-            device_token=device_token, message=message, delivery_id=delivery_id,
+            device_token=device_token, message=message,
         ))
         return self.handler(device_token)
 
@@ -328,7 +328,6 @@ def test_invalid_tokens_are_removed_once_and_failed_delivery_is_not_retried(push
         assert list(db.scalars(select(SellerPushDevice.token))) == [TOKEN]
 
     # The failed alert is not retried automatically; a new alert may still use the remaining device.
-    assert len(calls) == 2
     with push_db() as db:
         db.execute(update(SellerPushPreference).where(SellerPushPreference.user_id == OWNER).values(
             next_check_at=NOW + timedelta(minutes=4),

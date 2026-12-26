@@ -308,7 +308,7 @@ def test_frontend_does_not_hardcode_app_version() -> None:
     assert not hits, f"Frontend source hardcodes VERSION ({version}); read it from the API instead: {hits}"
 
 
-def test_publish_update_delist_and_opt_in_automations_default_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_publish_update_delist_and_opt_in_automations_default_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     """Core publishing invariant: explicit confirm & named marketplaces; all opt-in automations default OFF."""
     from anteroom.models.automation import MarketplaceRelistRule
     from anteroom.routes.marketplace_listings import DelistRequest

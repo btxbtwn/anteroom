@@ -2,17 +2,13 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { BundleComponentInfo, BundleView } from "../api/bundles";
+import { formatCents } from "./bundleCost";
 import { marketplaceName } from "./marketplaceNames";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { useListingSessionActive } from "./listingSession";
-
-function formatCents(cents: number | null): string {
-  if (cents == null) return "—";
-  return `$${(cents / 100).toFixed(2)}`;
-}
 
 export function BundlePanel({
   convId,
@@ -47,6 +43,11 @@ export function BundlePanel({
     void client.invalidateQueries({ queryKey: ["listing", convId] });
   };
 
+  const invalidCost = drafts.some(({ cost }) => {
+    const amount = cost.trim();
+    return amount !== "" && (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount) || !Number.isSafeInteger(Math.round(Number(amount) * 100)));
+  });
+
   const saveComponents = useMutation({
     mutationFn: () =>
       api.bundles.updateComponents(convId, {
@@ -54,7 +55,7 @@ export function BundlePanel({
         components: drafts.map((row) => ({
           conversation_id: row.conversation_id,
           quantity: Math.max(1, Number.parseInt(row.quantity, 10) || 1),
-          cost_cents: row.cost.trim() === "" ? null : Math.max(0, Math.round(Number(row.cost) * 100)),
+          cost_cents: row.cost.trim() === "" ? null : Math.round(Number(row.cost) * 100),
         })),
       }),
     onSuccess: () => {
@@ -171,6 +172,7 @@ export function BundlePanel({
 
       {editing ? (
         <div className="space-y-2 pt-1">
+          {invalidCost && <p role="alert" className="text-destructive-foreground">Enter a valid cost share with up to two decimal places, or leave it blank.</p>}
           {drafts.map((row, index) => (
             <div key={row.conversation_id} className="grid grid-cols-[1fr_72px_92px_auto] items-center gap-2">
               <span className="truncate font-medium">{row.title}</span>
@@ -214,7 +216,7 @@ export function BundlePanel({
             <Button
               type="button"
               size="xs"
-              disabled={saveComponents.isPending || drafts.length < 2}
+              disabled={saveComponents.isPending || invalidCost || drafts.length < 2}
               onClick={() => saveComponents.mutate()}
             >
               {saveComponents.isPending ? "Saving…" : "Confirm component changes"}

@@ -1,14 +1,15 @@
-import { createListing, expect, test } from "./fixtures";
+import { test } from "./draftWithPhoto";
+import { expect } from "./fixtures";
 
 /**
  * Settings → Connections → Import from a marketplace: the full-width screen
  * opens from the marketplace's row or from Settings search, Open item leaves for
  * the item, and Settings comes back to the same Import screen.
  */
-test("Open item on an Import screen comes back to that screen", async ({ page, request, phone }, info) => {
+test("Open item on an Import screen comes back to that screen", async ({ page, draftWithPhoto, phone }, info) => {
   test.setTimeout(90_000);
   const title = `Imported coat ${crypto.randomUUID().slice(0, 6)}`;
-  const id = await createListing(request, title);
+  const id = await draftWithPhoto(title);
   await page.route(/\/api\/updates(?:\/progress)?$/, route => route.fulfill({ json: { available: false, status: "idle" } }));
   await page.route("**/api/marketplace-accounts**", route => route.fulfill({ json: {
     accounts: { ebay: { connected: true, label: "Sample seller", connectedAt: 1, pending: false } },

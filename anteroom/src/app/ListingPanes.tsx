@@ -63,17 +63,6 @@ export const ListingChatPane = memo(function ListingChatPane({
   );
 });
 
-/**
- * Whether Ant's column is open on this listing. `allowed` is the seller's
- * remembered choice: once they minimize Ant it stays minimized everywhere.
- * Otherwise Ant opens on a listing that has a chat, is generating or still
- * needs generating, and stays a launcher on one that doesn't, so the form
- * keeps the room until the seller opens Ant there or sends something to it.
- */
-export function listingChatOpen({ allowed, hasChat, openedHere }: { allowed: boolean; hasChat: boolean; openedHere: boolean }): boolean {
-  return allowed && (hasChat || openedHere);
-}
-
 /** Desktop: the chat beside or over the form. Its status changes as a reply streams, so it lives here, not in App. */
 const DesktopListingChat = memo(function DesktopListingChat({
   listing,
@@ -93,7 +82,8 @@ const DesktopListingChat = memo(function DesktopListingChat({
   if (listing.queuedMessage && !openedHere) setOpenedHere(true);
   // Generate lives in the chat, so a draft still waiting for it opens Ant too.
   const hasChat = status?.convId === listing.id && (!status.empty || status.generate);
-  const open = listingChatOpen({ allowed, hasChat, openedHere });
+  // Minimizing Ant takes precedence over existing chats and local opens.
+  const open = allowed && (hasChat || openedHere);
   const setOpen = useCallback((next: boolean) => {
     if (next) setOpenedHere(true);
     onOpenChange(next);

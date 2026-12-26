@@ -48,7 +48,7 @@ _STYLE_RE = re.compile(
     re.I,
 )
 _TOPS_RE = re.compile(r"\btops?\b", re.I)
-_SEARCH_STOPWORDS = frozenset({
+SEARCH_STOPWORDS = frozenset({
     "photo", "photos", "photograph", "photographed", "photography", "analysis", "detailed",
     "images", "image", "background", "visible", "appears", "appear", "seller", "details",
     "json", "condition", "notes", "please", "classify", "product", "type", "across",
@@ -120,7 +120,7 @@ def condense_category_search_query(*texts: str, override: str = "") -> str:
     if stated:
         seen = {part.casefold() for part in parts}
         for word in re.findall(r"[A-Za-z0-9']+", stated):
-            if len(word) > 2 and word.casefold() not in seen and word.casefold() not in _SEARCH_STOPWORDS:
+            if len(word) > 2 and word.casefold() not in seen and word.casefold() not in SEARCH_STOPWORDS:
                 seen.add(word.casefold())
                 parts.append(word)
     if parts:
@@ -129,7 +129,7 @@ def condense_category_search_query(*texts: str, override: str = "") -> str:
         return override
     tokens = [
         token for token in re.findall(r"[a-z0-9']+", joined.casefold())
-        if len(token) > 2 and token not in _SEARCH_STOPWORDS
+        if len(token) > 2 and token not in SEARCH_STOPWORDS
     ]
     return " ".join(tokens[:8]).strip()
 

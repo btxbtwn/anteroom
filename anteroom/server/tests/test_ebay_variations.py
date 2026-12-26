@@ -104,12 +104,7 @@ class EbayVariationsTest(unittest.IsolatedAsyncioTestCase):
     setUp = single.EbayListingsTest.setUp
     active = single.EbayListingsTest.active
 
-    def record(self, values):
-        # The record is a table: only its columns can be written.
-        from anteroom.models.marketplace_listing import FIELDS
-
-        self.assertLessEqual(set(values), set(FIELDS))
-        self.binding.update(values)
+    record = single.EbayListingsTest.record
 
     async def run_action(self, action, listing, client, confirm=None):
         with patch.object(ebay_listings.EbayClient, "connect", return_value=client):

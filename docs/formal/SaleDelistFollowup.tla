@@ -2,7 +2,8 @@
 (*
  * TLA+ specification of Anteroom's post-sale auto-delist, pinned listing-ID
  * follow-up retries, and auto-adjust quantity protocol
- * (services/sale_delist_followup.py, services/marketplace_delist.py).
+ * (services/sale_delist_followup.py, services/marketplace_delist.py,
+ *  services/sale_quantity_sync.py).
  *
  * Safety invariants checked:
  *   1. NeverDelistSoldMarket — follow-up never delists the marketplace where
@@ -27,7 +28,7 @@ Gens == 1..MaxGen
 VARIABLES
     autodelistEnabled,      \* BOOLEAN: seller opt-in setting (default FALSE)
     autoAdjustQtyEnabled,   \* BOOLEAN: seller opt-in setting (default FALSE)
-    remainingQty,           \* 0..2: stock left on the item
+    remainingQty,           \* 0..1: stock left on the item
     saleStatus,             \* {"none", "paid", "cancelled", "refunded", "expired"}
     soldMarket,             \* Markets \cup {"none"}
     listingStatus,          \* [m \in Markets -> {"listed", "delisted", "absent"}]
@@ -35,11 +36,11 @@ VARIABLES
     pinnedGen,              \* [m \in Markets -> 0..MaxGen] (0 = unpinned)
     delistedByFollowup,     \* SUBSET (Markets \X Gens)
     unauthorizedDelist,     \* BOOLEAN: set TRUE if an invariant guard were violated
-    absentCreatedSale       \* BOOLEAN: must remain FALSE
+    listedQty               \* Quantity on live listings only
 
 vars == <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty, saleStatus,
           soldMarket, listingStatus, listingGen, pinnedGen,
-          delistedByFollowup, unauthorizedDelist, absentCreatedSale>>
+          delistedByFollowup, unauthorizedDelist, listedQty>>
 
 Init ==
     /\ autodelistEnabled = FALSE
@@ -52,20 +53,20 @@ Init ==
     /\ pinnedGen = [m \in Markets |-> 0]
     /\ delistedByFollowup = {}
     /\ unauthorizedDelist = FALSE
-    /\ absentCreatedSale = FALSE
+    /\ listedQty = [m \in Markets |-> IF m = "mercari" THEN 1 ELSE remainingQty + 1]
 
 \* Seller toggles opt-in automation settings at any time; follow-up re-reads before acting.
 ToggleAutodelist ==
     /\ autodelistEnabled' = ~autodelistEnabled
     /\ UNCHANGED <<autoAdjustQtyEnabled, remainingQty, saleStatus, soldMarket,
                    listingStatus, listingGen, pinnedGen, delistedByFollowup,
-                   unauthorizedDelist, absentCreatedSale>>
+                   unauthorizedDelist, listedQty>>
 
 ToggleAutoAdjustQty ==
     /\ autoAdjustQtyEnabled' = ~autoAdjustQtyEnabled
     /\ UNCHANGED <<autodelistEnabled, remainingQty, saleStatus, soldMarket,
                    listingStatus, listingGen, pinnedGen, delistedByFollowup,
-                   unauthorizedDelist, absentCreatedSale>>
+                   unauthorizedDelist, listedQty>>
 
 \* A marketplace reports a paid sale on market `m`. Pins every OTHER currently listed
 \* marketplace's listing generation (`pin_sale`).
@@ -81,7 +82,7 @@ DetectSale(m) ==
                         ELSE 0]
     /\ UNCHANGED <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty,
                    listingGen, delistedByFollowup, unauthorizedDelist,
-                   absentCreatedSale>>
+                   listedQty>>
 
 \* Order status can transition to cancelled, refunded, or age out past WINDOW (14 days).
 SaleBecomesIneligible(nextStatus) ==
@@ -90,7 +91,7 @@ SaleBecomesIneligible(nextStatus) ==
     /\ saleStatus' = nextStatus
     /\ UNCHANGED <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty,
                    soldMarket, listingStatus, listingGen, pinnedGen,
-                   delistedByFollowup, unauthorizedDelist, absentCreatedSale>>
+                   delistedByFollowup, unauthorizedDelist, listedQty>>
 
 \* Seller (or Auto-Relist) relists marketplace `m`, assigning a new listing ID/generation.
 RelistMarket(m) ==
@@ -99,11 +100,9 @@ RelistMarket(m) ==
     /\ listingStatus' = [listingStatus EXCEPT ![m] = "listed"]
     /\ UNCHANGED <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty,
                    saleStatus, soldMarket, pinnedGen, delistedByFollowup,
-                   unauthorizedDelist, absentCreatedSale>>
+                   unauthorizedDelist, listedQty>>
 
-\* Follow-up executes a confirmed auto-delist on pinned market `m`.
-\* Re-reads `autodelistEnabled`, `saleStatus`, `remainingQty`, and exact pinned ID.
-FollowupAutoDelist(m) ==
+EligibleDelist(m) ==
     /\ autodelistEnabled = TRUE
     /\ saleStatus = "paid"
     /\ remainingQty = 0
@@ -111,40 +110,38 @@ FollowupAutoDelist(m) ==
     /\ listingStatus[m] = "listed"
     /\ pinnedGen[m] > 0
     /\ listingGen[m] = pinnedGen[m]
+
+FollowupAutoDelist(m) ==
+    /\ EligibleDelist(m)
     /\ listingStatus' = [listingStatus EXCEPT ![m] = "delisted"]
     /\ delistedByFollowup' = delistedByFollowup \cup {<<m, listingGen[m]>>}
     /\ unauthorizedDelist' =
         (unauthorizedDelist \/ ~autodelistEnabled \/ saleStatus # "paid" \/ remainingQty > 0)
     /\ UNCHANGED <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty,
                    saleStatus, soldMarket, listingGen, pinnedGen,
-                   absentCreatedSale>>
+                   listedQty>>
 
-\* When stock remains (`remainingQty > 0`) and `autoAdjustQtyEnabled`, follow-up
-\* adjusts quantity on other live marketplaces without delisting them.
-FollowupAdjustQuantity(m) ==
-    /\ autodelistEnabled = TRUE
-    /\ autoAdjustQtyEnabled = TRUE
-    /\ saleStatus = "paid"
-    /\ remainingQty > 0
-    /\ m # soldMarket
+\* One unit sold. Model the in-place sync to other live targets selected at
+\* detection. Mercari already lists one; its sold-side relist is out of scope.
+AdjustQuantity(m) ==
+    /\ autodelistEnabled /\ autoAdjustQtyEnabled
+    /\ saleStatus = "paid" /\ remainingQty > 0
+    /\ m # soldMarket /\ m # "mercari"
     /\ listingStatus[m] = "listed"
-    /\ pinnedGen[m] > 0
     /\ listingGen[m] = pinnedGen[m]
+    /\ listedQty[m] > remainingQty
+    /\ listedQty' = [listedQty EXCEPT ![m] = remainingQty]
     /\ UNCHANGED <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty,
                    saleStatus, soldMarket, listingStatus, listingGen,
-                   pinnedGen, delistedByFollowup, unauthorizedDelist,
-                   absentCreatedSale>>
+                   pinnedGen, delistedByFollowup, unauthorizedDelist>>
 
-\* Follow-up checks market `m` and discovers the listing is already gone on the marketplace.
-\* Records it as `absent` without creating a sale or recording a delist.
+\* An already-gone response to the same pinned delist attempt.
 RecordAlreadyAbsent(m) ==
-    /\ saleStatus = "paid"
-    /\ m # soldMarket
-    /\ listingStatus[m] = "listed"
+    /\ EligibleDelist(m)
     /\ listingStatus' = [listingStatus EXCEPT ![m] = "absent"]
     /\ UNCHANGED <<autodelistEnabled, autoAdjustQtyEnabled, remainingQty,
                    saleStatus, soldMarket, listingGen, pinnedGen,
-                   delistedByFollowup, unauthorizedDelist, absentCreatedSale>>
+                   delistedByFollowup, unauthorizedDelist, listedQty>>
 
 Next ==
     \/ ToggleAutodelist
@@ -153,7 +150,7 @@ Next ==
     \/ \E s \in {"cancelled", "refunded", "expired"} : SaleBecomesIneligible(s)
     \/ \E m \in Markets : RelistMarket(m)
     \/ \E m \in Markets : FollowupAutoDelist(m)
-    \/ \E m \in Markets : FollowupAdjustQuantity(m)
+    \/ \E m \in Markets : AdjustQuantity(m)
     \/ \E m \in Markets : RecordAlreadyAbsent(m)
 
 Spec == Init /\ [][Next]_vars
@@ -170,7 +167,8 @@ TypeOK ==
     /\ listingGen \in [Markets -> Gens]
     /\ pinnedGen \in [Markets -> 0..MaxGen]
     /\ unauthorizedDelist \in BOOLEAN
-    /\ absentCreatedSale \in BOOLEAN
+    /\ listedQty \in [Markets -> 1..2]
+    /\ delistedByFollowup \subseteq (Markets \X Gens)
 
 NeverDelistSoldMarket ==
     \A p \in delistedByFollowup : p[1] # soldMarket
@@ -183,6 +181,21 @@ NoUnauthorizedAutoDelist ==
     /\ (remainingQty > 0 => delistedByFollowup = {})
 
 AbsentNeverRecordedAsSale ==
-    ~absentCreatedSale
+    [][\A m \in Markets :
+        (listingStatus[m] # "absent" /\ listingStatus'[m] = "absent") =>
+            UNCHANGED <<saleStatus, soldMarket, remainingQty, delistedByFollowup>>]_vars
+
+AuthorizedAbsence ==
+    [][\A m \in Markets :
+        (listingStatus[m] # "absent" /\ listingStatus'[m] = "absent") =>
+            (autodelistEnabled /\ saleStatus = "paid" /\ remainingQty = 0 /\
+             m # soldMarket /\ listingStatus[m] = "listed" /\ listingGen[m] = pinnedGen[m])]_vars
+
+AuthorizedQuantityChange ==
+    [][\A m \in Markets : listedQty'[m] # listedQty[m] =>
+        (autodelistEnabled /\ autoAdjustQtyEnabled /\ saleStatus = "paid" /\
+         m # soldMarket /\ m # "mercari" /\ listingStatus[m] = "listed" /\
+         listingGen[m] = pinnedGen[m] /\ remainingQty > 0 /\ listedQty'[m] = remainingQty /\
+         UNCHANGED <<listingStatus, listingGen>>)]_vars
 
 =============================================================================

@@ -16,6 +16,7 @@ SOURCE_CONTRACT_TESTS: tuple[str, ...] = (
     "server/tests/test_bridge_approvals.py",
     "server/tests/test_bridge_config.py",
     "server/tests/test_chrome_web_store.py",
+    "server/tests/test_cli_and_evaluator_inputs.py",
     "server/tests/test_config.py",
     "server/tests/test_desktop.py",
     "server/tests/test_hosted_browser_relay.py",

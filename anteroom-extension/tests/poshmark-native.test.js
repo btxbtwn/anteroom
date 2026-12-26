@@ -371,13 +371,10 @@ test('Poshmark sends the size system the seller picked and a drop time for Drops
   const c = loadWorker();
   const catalog = structuredClone(CATALOG.data);
   catalog.catalog.departments[0].categories[0].size_sets[0].size_systems.au = { sizes: [{ id: '0AU', display: '0', size_system: 'au' }] };
+  catalog.catalog.departments[0].categories[0].size_sets[0].id = 'standard';
   const soon = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
   const listing = { ...LISTING, poshmark_specifics: { ...LISTING.poshmark_specifics, sizeSystem: 'au', multiItem: 'true', availability: 'coming_soon', makeAvailableAt: soon,
     inventoryRows: [{ sizeSetId: catalog.catalog.departments[0].categories[0].size_sets[0].id, sizeId: '0AU', quantity: 2, sku: '' }] } };
-  // The fixture set has no id; the editor stores the set id it was given.
-  listing.poshmark_specifics.inventoryRows[0].sizeSetId = undefined;
-  catalog.catalog.departments[0].categories[0].size_sets[0].id = 'standard';
-  listing.poshmark_specifics.inventoryRows[0].sizeSetId = 'standard';
   const post = c.poshmarkPostFields(catalog, listing, { brand: 'Hanes', styleTags: [] });
   assert.equal(post.inventory.multi_item, true);
   assert.equal(post.inventory.status, 'coming_soon');
@@ -410,7 +407,16 @@ test('Poshmark private notes and cost support clearing, and shipping discounts r
   assert.deepEqual(Array.from(c.poshmarkPostDifferences(cleared, cleared, 0)), []);
   assert.equal(c.poshmarkPostFields(CATALOG.data, { ...listing, cost: -1 }, {}).seller_private_info.cost_price_amount.val, '-1.00');
   c.poshmarkShippingDiscounts = async () => [];
-  await c.poshmarkPreparedPost(listing, Date.now() + 30000);
+  await assert.rejects(c.poshmarkPreparedPost(listing, Date.now() + 30000), { code: 'missing_fields', message: /shipping discount/i });
+});
+
+test('not-for-sale Poshmark posts suppress explicitly enabled Smart Sell', () => {
+  const { c } = setup();
+  const post = c.poshmarkPostFields(CATALOG.data, { ...LISTING, poshmark_specifics: {
+    ...LISTING.poshmark_specifics, availability: 'not_for_sale', smartSell: { enabled: true, minimumPrice: 12 },
+  } }, {});
+  assert.equal(post.offer_auto_actions_v2_enabled, false);
+  assert.equal(post.offer_auto_actions_min_price_amount, null);
 });
 
 test('an update writes the live Poshmark post and does not create or publish another', async () => {

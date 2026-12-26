@@ -21,6 +21,7 @@ from anteroom.cli.config import (
     login,
     logout,
     public_environments,
+    read_version,
     resolve_target,
     use,
 )
@@ -210,7 +211,7 @@ def _add_logs(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) 
     logs.add_argument("--level", default="info", choices=("error", "warning", "info"))
     logs.add_argument("--since", default="", help="Only lines at or after this timestamp")
     logs.add_argument("--grep", default="", help="Only lines whose message contains this text")
-    logs.add_argument("--follow", action="store_true", help="Keep printing new lines")
+    logs.add_argument("--follow", action="store_true", help="Keep printing new lines (one JSON envelope per entry with --json)")
     logs.add_argument("--limit", type=int, default=200)
     logs.set_defaults(handler=_cmd_logs)
 
@@ -267,25 +268,26 @@ def _print_logs(args: argparse.Namespace, *, level: str) -> int:
         rows = result["data"].get("entries") if isinstance(result.get("data"), dict) else []
         return rows if isinstance(rows, list) else []
 
+    def line(row: dict[str, Any]) -> str:
+        return f"{row.get('at', '')} {row.get('level', '')} {row.get('source', '')}: {row.get('message', '')}"
+
     rows = once()
-    for row in reversed(rows):
-        seen.add(json.dumps(row, sort_keys=True))
-    if args.json and not getattr(args, "follow", False):
-        emit(envelope(ok=True, status=200, data={"entries": rows}), as_json=True)
-        return EXIT_OK
-    human = "\n".join(f"{row.get('at', '')} {row.get('level', '')} {row.get('source', '')}: {row.get('message', '')}" for row in reversed(rows))
     if not getattr(args, "follow", False):
+        human = "\n".join(line(row) for row in reversed(rows))
         emit(envelope(ok=True, status=200, data={"entries": rows}), as_json=args.json, human=human or "No log lines.")
         return EXIT_OK
-    note(human)
     while True:
-        time.sleep(2)
-        for row in reversed(once()):
+        for row in reversed(rows):
             key = json.dumps(row, sort_keys=True)
             if key in seen:
                 continue
             seen.add(key)
-            note(f"{row.get('at', '')} {row.get('level', '')} {row.get('source', '')}: {row.get('message', '')}")
+            if args.json:
+                print(json.dumps(envelope(ok=True, status=200, data={"entries": [row]})), flush=True)
+            else:
+                note(line(row))
+        time.sleep(2)
+        rows = once()
 
 
 def _cmd_set_price(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
@@ -477,7 +479,7 @@ def _cmd_whoami(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
 
 def _cmd_version(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
     del catalog
-    version = _read_version()
+    version = read_version()
     emit(envelope(ok=True, status=None, data={"version": version}), as_json=args.json, human=version)
     return EXIT_OK
 
@@ -545,16 +547,6 @@ def _format_envs(payload: dict[str, Any]) -> str:
     if not lines:
         lines.append("No environments saved.")
     return "\n".join(lines)
-
-
-def _read_version() -> str:
-    from pathlib import Path
-    path = Path(__file__).resolve().parents[3] / "VERSION"
-    try:
-        text = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return "0.0.0"
-    return text or "0.0.0"
 
 
 def _catalog_or_empty() -> dict[str, Any]:

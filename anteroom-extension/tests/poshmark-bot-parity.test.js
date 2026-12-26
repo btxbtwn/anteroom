@@ -18,6 +18,24 @@ const livePost = {
   },
 };
 
+function bundleOffer(c, options) {
+  return c.handleMarketplacePromotion({
+    type: 'marketplace.promote',
+    payload: {
+      marketplace: 'poshmark',
+      action: 'bundle_offer',
+      listing_id: POST,
+      confirm: true,
+      price_cents: 5000,
+      offer_price_cents: 4000,
+      floor_cents: 3500,
+      shipping_discount_id: DISCOUNT,
+      bundle_pause_minutes: 15,
+      ...options,
+    },
+  });
+}
+
 function setupWorker(routes = {}) {
   const c = loadWorker();
   const store = {};
@@ -113,22 +131,10 @@ test('Poshmark private bundle offer waits for like pause, enforces min items, an
     'POST poshmark.com/vm-rest/bundles/bundle-77/offers': [200, { data: {} }],
     'POST poshmark.com/vm-rest/bundles/bundle-77/comments': [200, { data: {} }],
   });
-  await c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-1',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 1,
-      bundle_comment: 'Welcome! Enjoy 20% off your bundle.',
-    },
+  await bundleOffer(c, {
+    action_id: 'bundle-1',
+    bundle_min_items: 1,
+    bundle_comment: 'Welcome! Enjoy 20% off your bundle.',
   });
   assert.equal(results[0].ok, true);
   assert.equal(results[0].bundle_id, 'bundle-77');
@@ -149,22 +155,10 @@ test('Poshmark refuses to apply a single reviewed price to a multi-item bundle',
     'POST poshmark.com/vm-rest/bundles/bundle-77/offers': [200, { data: {} }],
     'POST poshmark.com/vm-rest/bundles/bundle-77/comments': [200, { data: {} }],
   });
-  await c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-1',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 2,
-      bundle_comment: 'Welcome! Enjoy 20% off your bundle.',
-    },
+  await bundleOffer(c, {
+    action_id: 'bundle-1',
+    bundle_min_items: 2,
+    bundle_comment: 'Welcome! Enjoy 20% off your bundle.',
   });
   assert.equal(results[0].ok, false);
   assert.equal(bodies['POST poshmark.com/vm-rest/bundles/bundle-77/offers'], undefined);
@@ -241,23 +235,11 @@ test('Poshmark multi-item bundle uses combined price and enforces combined selle
     ],
     'POST poshmark.com/vm-rest/bundles/bundle-88/offers': [200, { data: {} }],
   });
-  await c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-multi-ok',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      discount_percent: 20,
-      bundle_item_floors: { [POST]: 3500, [OTHER_POST]: 2000 },
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 2,
-    },
+  await bundleOffer(c, {
+    action_id: 'bundle-multi-ok',
+    discount_percent: 20,
+    bundle_item_floors: { [POST]: 3500, [OTHER_POST]: 2000 },
+    bundle_min_items: 2,
   });
   assert.equal(results[0].ok, true);
   assert.equal(results[0].bundle_item_count, 2);
@@ -296,46 +278,22 @@ test('Poshmark multi-item bundle refuses when combined offer is below combined f
 
   // Case 1: combined 20% off ($64) < combined floor ($35 + $35 = $70)
   const below = setupWorker(routes);
-  await below.c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-multi-below',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      discount_percent: 20,
-      bundle_item_floors: { [POST]: 3500, [OTHER_POST]: 3500 },
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 2,
-    },
+  await bundleOffer(below.c, {
+    action_id: 'bundle-multi-below',
+    discount_percent: 20,
+    bundle_item_floors: { [POST]: 3500, [OTHER_POST]: 3500 },
+    bundle_min_items: 2,
   });
   assert.equal(below.results[0].ok, false);
   assert.equal(below.bodies['POST poshmark.com/vm-rest/bundles/bundle-89/offers'], undefined);
 
   // Case 2: missing floor for OTHER_POST
   const missing = setupWorker(routes);
-  await missing.c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-multi-missing',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      discount_percent: 20,
-      bundle_item_floors: { [POST]: 3500 },
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 2,
-    },
+  await bundleOffer(missing.c, {
+    action_id: 'bundle-multi-missing',
+    discount_percent: 20,
+    bundle_item_floors: { [POST]: 3500 },
+    bundle_min_items: 2,
   });
   assert.equal(missing.results[0].ok, false);
   assert.equal(missing.bodies['POST poshmark.com/vm-rest/bundles/bundle-89/offers'], undefined);
@@ -369,21 +327,9 @@ test('Poshmark bundle offer rejects missing/invalid like timestamps and single-i
       { data: [{ user_id: 'buyer-1', username: 'notimestamp' }, { user_id: 'buyer-2', created_at: 'not-a-date' }] },
     ],
   });
-  await missingTs.c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-bad-ts',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 1,
-    },
+  await bundleOffer(missingTs.c, {
+    action_id: 'bundle-bad-ts',
+    bundle_min_items: 1,
   });
   assert.equal(missingTs.results[0].ok, false);
   assert.equal(missingTs.results[0].error_code, 'bundle_waiting');
@@ -408,21 +354,9 @@ test('Poshmark bundle offer rejects missing/invalid like timestamps and single-i
     ],
     'POST poshmark.com/vm-rest/bundles/bundle-drift/offers': [200, { data: {} }],
   });
-  await drifted.c.handleMarketplacePromotion({
-    type: 'marketplace.promote',
-    payload: {
-      marketplace: 'poshmark',
-      action: 'bundle_offer',
-      listing_id: POST,
-      confirm: true,
-      action_id: 'bundle-single-drift',
-      price_cents: 5000,
-      offer_price_cents: 4000,
-      floor_cents: 3500,
-      shipping_discount_id: DISCOUNT,
-      bundle_pause_minutes: 15,
-      bundle_min_items: 1,
-    },
+  await bundleOffer(drifted.c, {
+    action_id: 'bundle-single-drift',
+    bundle_min_items: 1,
   });
   assert.equal(drifted.results[0].ok, false);
   assert.equal(drifted.bodies['POST poshmark.com/vm-rest/bundles/bundle-drift/offers'], undefined);

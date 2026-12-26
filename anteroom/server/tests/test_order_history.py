@@ -278,17 +278,7 @@ def test_poshmark_sync_refreshes_doubled_fees_once_and_skips_old_desktop_bridge(
     # saves the corrected fee, and marks it settled for subsequent passes.
     monkeypatch.setattr("anteroom.services.extension_connection.current_extension",
                         lambda: type("Ext", (), {"version": "0.2.111"})())
-    fixed_bridge_req = AsyncMock(return_value={
-        "ok": True,
-        "parser_version": 2,
-        "orders": [{
-            "order_id": order_id, "status": "paid", "final": True,
-            "sold_at": "2026-11-15T00:31:21Z", "currency": "USD",
-            "totals": {"item_revenue": "10.00", "shipping_credit": "0.00", "refunds": "0.00",
-                       "fees": "2.95", "shipping_cost": "0.00"},
-            "lines": [{"line_id": "l1", "listing_id": "a" * 24, "alt_ids": [], "weight": "10.00", "item_revenue": None}],
-        }],
-    })
+    fixed_bridge_req = AsyncMock(return_value=_poshmark_reply(order_id, "2.95", 2))
     monkeypatch.setattr("anteroom.services.browser_bridge.request", fixed_bridge_req)
     assert asyncio.run(order_history.sync("poshmark", session_factory=history_db))["ok"] is True
     assert order_id not in fixed_bridge_req.await_args.args[2]["settled"]

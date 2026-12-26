@@ -6,6 +6,50 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1695 — 2026-12-26
+
+- Reject invalid item and marketplace prices before saving changes or sending an update.
+- Keep Poshmark activity history accurate when older records use different time zones.
+- Recheck agent access when a scheduled listing is due and report when all selected marketplaces already sold the item.
+- Verify eBay updates against the price chosen for eBay and prevent duplicate quantity adjustments during recovery.
+- Keep failed edits and photo uploads recoverable, and show errors when settings or listing details cannot load.
+
+## 0.1.1694 — 2026-12-26
+
+- Speed up batch and single price markdowns by preloading listing data in bulk, avoiding full revision history scans, and committing once with per-item savepoints.
+
+## 0.1.1693 — 2026-12-26
+
+- Batch promotion previews (`POST /api/promotions/preview`) into fixed database sessions and queries so reviewing many items at once stays fast.
+
+## 0.1.1692 — 2026-12-26
+
+- Speed up post-sale stock checks and auto-delist classification by batching remaining-stock database lookups across incoming sales.
+
+## 0.1.1691 — 2026-12-26
+
+- Speed up bulk Needs Attention dismiss, resolve, and restore actions from MCP assistants by batching database writes into a single transaction.
+
+## 0.1.1690 — 2026-12-26
+
+- Sped up saving listing edits and applying assistant suggestions by reading only the current revision instead of loading every historical revision.
+
+## 0.1.1689 — 2026-12-26
+
+- Skip redundant database settings checks during sale-check cooldown windows to keep background polling lighter and faster.
+
+## 0.1.1688 — 2026-12-25
+
+- Batched category tree and schema database lookups during catalog search and draft category selection so generating listings needs far fewer database round trips.
+
+## 0.1.1687 — 2026-12-25
+
+- Desktop `GET /api/conversations` now caches its pre-serialized JSON response and supports `ETag` / `304 Not Modified` invalidated immediately on SQLite commits, external DB changes (`PRAGMA data_version`), or settings edits.
+
+## 0.1.1686 — 2026-12-25
+
+- Stabilized MCP batch crop storage-error test against concurrent worker execution order.
+
 ## 0.1.1685 — 2026-12-25
 
 - Batch per-rule database preloads in Auto-Relist floor-refresh discovery to reduce lock hold time and query round-trips.

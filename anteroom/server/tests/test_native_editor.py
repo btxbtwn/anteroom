@@ -515,12 +515,6 @@ class NativeEditorTest(unittest.TestCase):
                                if row["path"] == "mercari_specifics.nativeSizeId" for choice in row["options"]])
         self.bridge.assert_not_called()
 
-    def forget_saved_choices(self):
-        """Each account state below is a fresh read, not the copy a previous read saved."""
-        from anteroom.services import saved_choices
-
-        saved_choices._path().unlink(missing_ok=True)
-
     def with_choice_lists(self, form):
         """The form as the editor shows it: each named marketplace list downloaded and filled in."""
         for row in form["fields"]:

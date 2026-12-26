@@ -150,8 +150,7 @@ def _general_photo_count(db: Session, conv_id: str) -> int:
     ) or 0
 
 
-def check_room(db: Session, conv_id: str, adding: int) -> int:
-    """Refuse unless the listing exists, is idle, and has room for ``adding`` more photos."""
+def _require_idle_listing(db: Session, conv_id: str) -> None:
     if ConversationRepo(db).get(conv_id) is None:
         raise ListingNotFound("Listing not found.")
     mcp_http = _mcp()
@@ -159,6 +158,11 @@ def check_room(db: Session, conv_id: str, adding: int) -> int:
         mcp_http._assert_not_busy(db, conv_id)
     except mcp_http.McpToolError as exc:
         raise PhotoToolError(str(exc)) from None
+
+
+def check_room(db: Session, conv_id: str, adding: int) -> int:
+    """Refuse unless the listing exists, is idle, and has room for ``adding`` more photos."""
+    _require_idle_listing(db, conv_id)
     count = _general_photo_count(db, conv_id)
     if count + adding > MAX_PHOTO_COUNT:
         raise PhotoToolError(
@@ -257,12 +261,17 @@ def _tool_add_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> d
 
 def pending_uploads(body: Any) -> list[dict[str, Any]]:
     """The tool results in a response that still hold photos to store."""
+    return results_with_placeholder(body, _UPLOAD_PLACEHOLDER)
+
+
+def results_with_placeholder(body: Any, placeholder: str) -> list[dict[str, Any]]:
+    """Return each result once even when several content items have the placeholder."""
     responses = body if isinstance(body, list) else [body]
     found = []
     for response in responses:
         result = response.get("result") if isinstance(response, dict) else None
         content = result.get("content") if isinstance(result, dict) else None
-        if isinstance(content, list) and any(isinstance(item, dict) and _UPLOAD_PLACEHOLDER in item for item in content):
+        if isinstance(content, list) and any(isinstance(item, dict) and placeholder in item for item in content):
             found.append(result)
     return found
 
@@ -575,14 +584,8 @@ def _tool_set_cover_photo(db: Session, args: dict[str, Any], **_kw: Any) -> dict
 
 
 def _tool_crop_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-    mcp_http = _mcp()
-    conv_id = mcp_http._require_str(args, "conversation_id")
-    if ConversationRepo(db).get(conv_id) is None:
-        raise ListingNotFound("Listing not found.")
-    try:
-        mcp_http._assert_not_busy(db, conv_id)
-    except mcp_http.McpToolError as exc:
-        raise PhotoToolError(str(exc)) from None
+    conv_id = _mcp()._require_str(args, "conversation_id")
+    _require_idle_listing(db, conv_id)
 
     aspect = args.get("aspect")
     raw_crop = args.get("crop")
@@ -663,14 +666,7 @@ def _tool_crop_listing_photos(db: Session, args: dict[str, Any], **_kw: Any) -> 
 
 def pending_crops(body: Any) -> list[dict[str, Any]]:
     """The tool results in a response that still hold photo crops to render and save."""
-    responses = body if isinstance(body, list) else [body]
-    found = []
-    for response in responses:
-        result = response.get("result") if isinstance(response, dict) else None
-        content = result.get("content") if isinstance(result, dict) else None
-        if isinstance(content, list) and any(isinstance(item, dict) and _CROP_PLACEHOLDER in item for item in content):
-            found.append(result)
-    return found
+    return results_with_placeholder(body, _CROP_PLACEHOLDER)
 
 
 async def finish_pending_crops(

@@ -1,3 +1,6 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { EbayVariations } from "../api/types";
@@ -28,6 +31,29 @@ describe("eBay variations", () => {
     expect(html).toContain('aria-label="Remove front.jpg for Red"');
     expect(html).toContain('aria-label="Use back.jpg for Blue"');
     expect(html).toContain("Add variation");
+  });
+
+  it("does not save when an untouched quantity loses focus", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const change = vi.fn();
+    try {
+      await act(async () => root.render(<EbayVariationsEditor convId="c1" listing={{}} value={variations} aspects={[]} onChange={change} />));
+      const input = host.querySelector<HTMLInputElement>('[aria-label="Variation quantity 1"]')!;
+      const blur = () => act(() => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+      blur();
+      expect(change).not.toHaveBeenCalled();
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "4");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      blur();
+      expect(change).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
   it("offers only the photos the eBay form sends", () => {

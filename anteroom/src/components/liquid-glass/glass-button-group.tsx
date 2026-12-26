@@ -50,7 +50,7 @@ import {
 } from 'react'
 
 import type { GlassTempo } from './engine'
-import { GLASS_REVEAL, GlassLayer, GlassReveal, GlassSwap, followGlass, type GlassMaterial } from './glass-layer'
+import { GLASS_REVEAL, GlassLayer, GlassReveal, GlassSwap, followGlass, glassButtonFallback, type GlassMaterial } from './glass-layer'
 
 export type GlassButtonGroupSize = 'sm' | 'md' | 'lg'
 export type GlassButtonGroupOrientation = 'horizontal' | 'vertical'
@@ -146,14 +146,6 @@ const STACKED = { shadowOffset: 0.35, shadowSoftness: 0.35 }
 // Tinted glass with no `bg-*` class of your own is white, in light and dark.
 const WHITE = 'bg-white text-neutral-900'
 
-// The look before the glass draws (first paint, and the permanent look without WebGL2).
-const fallback: Record<GlassMaterial, string> = {
-  // Text follows the glass's own tone once it draws, so it reads on any backdrop.
-  clear:
-    'border border-black/10 bg-white/60 text-neutral-900 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
-  tinted: '',
-}
-
 export function GlassButtonGroup({
   children,
   orientation = 'horizontal',
@@ -186,7 +178,7 @@ export function GlassButtonGroup({
       loop={loop}
       data-glass-host=""
       data-glass-tempo={tempo}
-      className={`inline-flex shrink-0 ${vertical ? 'flex-col items-stretch' : 'items-center'} ${corners} ${bodies[size].pad} font-semibold whitespace-nowrap select-none ${fallback[material]} ${white} ${className}`}
+      className={`inline-flex shrink-0 ${vertical ? 'flex-col items-stretch' : 'items-center'} ${corners} ${bodies[size].pad} font-semibold whitespace-nowrap select-none ${glassButtonFallback[material]} ${white} ${className}`}
       {...rest}
     >
       {/* The glass layer must be the host's first child. */}

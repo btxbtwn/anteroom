@@ -54,7 +54,7 @@ struct ProvidersSettingsView: View {
                     }
                     Section {
                         NavigationLink {
-                            MimoKeyView(api: api, maskedKey: order?.mimoMaskedKey) { Task { await load() } }
+                            ProviderKeyView(api: api, mimoMaskedKey: order?.mimoMaskedKey) { Task { await load() } }
                         } label: {
                             HStack {
                                 Text("Xiaomi MiMo")
@@ -163,7 +163,10 @@ struct ProvidersSettingsView: View {
 /// One provider: its key, a connection test, and the models it uses.
 private struct ProviderKeyView: View {
     let api: AnteroomAPI
-    let provider: KeyProvider
+    // MiMo uses separate key endpoints and fixed models.
+    let provider: KeyProvider?
+    let maskedKey: String?
+    private var label: String { provider?.label ?? "MiMo" }
     let onChanged: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -172,14 +175,24 @@ private struct ProviderKeyView: View {
     @State private var working = false
     @State private var message: String?
     @State private var failure: String?
+    @State private var modelError: String?
     @State private var models: ProviderModels?
     @State private var confirmRemove = false
 
     init(api: AnteroomAPI, provider: KeyProvider, onChanged: @escaping () -> Void) {
         self.api = api
         self.provider = provider
+        maskedKey = provider.maskedKey
         self.onChanged = onChanged
         _configured = State(initialValue: provider.configured)
+    }
+
+    init(api: AnteroomAPI, mimoMaskedKey: String?, onChanged: @escaping () -> Void) {
+        self.api = api
+        provider = nil
+        maskedKey = mimoMaskedKey
+        self.onChanged = onChanged
+        _configured = State(initialValue: !(mimoMaskedKey ?? "").isEmpty)
     }
 
     var body: some View {
@@ -187,28 +200,32 @@ private struct ProviderKeyView: View {
             Group {
                 Section {
                     if configured {
-                        LabeledContent("Saved key", value: provider.maskedKey ?? "Saved")
+                        LabeledContent("Saved key", value: maskedKey ?? "Saved")
                     }
-                    SecureField(configured ? "Replace key" : (provider.keyHint ?? "API key"), text: $newKey)
+                    SecureField(configured ? "Replace key" : (provider?.keyHint ?? (provider == nil ? "MiMo API key" : "API key")), text: $newKey)
                         .textContentType(.password)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     Button(configured ? "Replace key" : "Save key") { saveKey() }
                         .disabled(newKey.trimmingCharacters(in: .whitespaces).isEmpty || working)
-                    if let link = provider.keyURL.flatMap(URL.init(string:)) {
+                    if let provider, let link = provider.keyURL.flatMap(URL.init(string:)) {
                         Link("Get a \(provider.label) key", destination: link)
                     }
                 } header: {
                     Text("API key")
                 } footer: {
-                    Text("Encrypted in your account's private vault and never shown again. Usage is billed by \(provider.label) to your account.")
+                    if let provider {
+                        Text("Encrypted in your account's private vault and never shown again. Usage is billed by \(provider.label) to your account.")
+                    } else {
+                        Text("Encrypted in your private vault and billed to your MiMo account, which uses mimo-v2.5 for photos and mimo-v2.5-pro for listings.")
+                    }
                 }
                 if configured {
                     Section {
                         Button("Test connection") { test() }.disabled(working)
                         Button("Remove key", role: .destructive) { confirmRemove = true }.disabled(working)
                     }
-                    modelSection
+                    if provider != nil { modelSection }
                 }
                 if let message {
                     Section { Label(message, systemImage: "checkmark.circle").foregroundStyle(WorkspaceStyle.success) }
@@ -220,13 +237,15 @@ private struct ProviderKeyView: View {
             .listRowBackground(WorkspaceStyle.surface)
         }
         .workspaceGroupedList()
-        .navigationTitle(provider.label)
+        .navigationTitle(provider?.label ?? "Xiaomi MiMo")
         .navigationBarTitleDisplayMode(.inline)
         .overlay { if working { ProgressView() } }
-        .confirmationDialog("Remove the \(provider.label) key?", isPresented: $confirmRemove, titleVisibility: .visible) {
+        .confirmationDialog("Remove the \(label) key?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove key", role: .destructive) { remove() }
         } message: {
-            Text("Listings stop using \(provider.label) until you add a key again.")
+            if let provider {
+                Text("Listings stop using \(provider.label) until you add a key again.")
+            }
         }
         .task { if configured { await loadModels() } }
     }
@@ -234,6 +253,10 @@ private struct ProviderKeyView: View {
     @ViewBuilder
     private var modelSection: some View {
         Section("Models") {
+            if let modelError {
+                Text(modelError).font(.footnote).foregroundStyle(WorkspaceStyle.destructive)
+                Button("Retry") { run { await loadModels() } }
+            }
             if let models {
                 if let error = models.error {
                     Text(error).font(.footnote).foregroundStyle(WorkspaceStyle.destructive)
@@ -251,7 +274,7 @@ private struct ProviderKeyView: View {
                         ForEach(reasoning.options, id: \.value) { Text($0.label).tag($0.value) }
                     }
                 }
-            } else {
+            } else if modelError == nil {
                 ProgressView("Loading models")
             }
         }
@@ -271,7 +294,11 @@ private struct ProviderKeyView: View {
     private func saveKey() {
         let key = newKey
         run {
-            try await api.saveProviderKey(provider.id, key: key)
+            if let provider {
+                try await api.saveProviderKey(provider.id, key: key)
+            } else {
+                try await api.saveMimoKey(key)
+            }
             newKey = ""
             configured = true
             message = "Key saved."
@@ -282,122 +309,49 @@ private struct ProviderKeyView: View {
 
     private func test() {
         run {
-            if let problem = try await api.testProviderKey(provider.id) {
+            let problem: String?
+            if let provider {
+                problem = try await api.testProviderKey(provider.id)
+            } else {
+                problem = try await api.testMimo()
+            }
+            if let problem {
                 failure = problem
             } else {
-                message = "\(provider.label) answered. The key works."
+                message = "\(label) answered. The key works."
             }
         }
     }
 
     private func remove() {
         run {
-            try await api.removeProviderKey(provider.id)
+            if let provider {
+                try await api.removeProviderKey(provider.id)
+            } else {
+                try await api.removeMimoKey()
+            }
             onChanged()
             dismiss()
         }
     }
 
     private func loadModels() async {
-        models = try? await api.providerModels(provider.id)
+        guard let provider else { return }
+        modelError = nil
+        do {
+            models = try await api.providerModels(provider.id)
+        } catch let failure where failure.isCancellation {
+        } catch {
+            modelError = error.localizedDescription
+        }
     }
 
     private func choose(listing: String? = nil, vision: String? = nil, reasoning: String? = nil) {
+        guard let provider else { return }
         run {
             try await api.setProviderModels(provider.id, vision: vision, listing: listing, reasoning: reasoning)
             await loadModels()
             onChanged()
-        }
-    }
-}
-
-/// Xiaomi MiMo: one key, fixed models (ProvidersSettings.tsx, hosted).
-private struct MimoKeyView: View {
-    let api: AnteroomAPI
-    let maskedKey: String?
-    let onChanged: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var newKey = ""
-    @State private var configured: Bool
-    @State private var working = false
-    @State private var message: String?
-    @State private var failure: String?
-    @State private var confirmRemove = false
-
-    init(api: AnteroomAPI, maskedKey: String?, onChanged: @escaping () -> Void) {
-        self.api = api
-        self.maskedKey = maskedKey
-        self.onChanged = onChanged
-        _configured = State(initialValue: !(maskedKey ?? "").isEmpty)
-    }
-
-    var body: some View {
-        Form {
-            Group {
-                Section {
-                    if configured { LabeledContent("Saved key", value: maskedKey ?? "Saved") }
-                    SecureField(configured ? "Replace key" : "MiMo API key", text: $newKey)
-                        .textContentType(.password).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    Button(configured ? "Replace key" : "Save key") { save() }
-                        .disabled(newKey.trimmingCharacters(in: .whitespaces).isEmpty || working)
-                } header: {
-                    Text("API key")
-                } footer: {
-                    Text("Encrypted in your private vault and billed to your MiMo account, which uses mimo-v2.5 for photos and mimo-v2.5-pro for listings.")
-                }
-                if configured {
-                    Section {
-                        Button("Test connection") { test() }.disabled(working)
-                        Button("Remove key", role: .destructive) { confirmRemove = true }.disabled(working)
-                    }
-                }
-                if let message { Section { Label(message, systemImage: "checkmark.circle").foregroundStyle(WorkspaceStyle.success) } }
-                if let failure { Section { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(WorkspaceStyle.destructive) } }
-            }
-            .listRowBackground(WorkspaceStyle.surface)
-        }
-        .workspaceGroupedList()
-        .navigationTitle("Xiaomi MiMo")
-        .navigationBarTitleDisplayMode(.inline)
-        .overlay { if working { ProgressView() } }
-        .confirmationDialog("Remove the MiMo key?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove key", role: .destructive) { remove() }
-        }
-    }
-
-    private func run(_ change: @escaping () async throws -> Void) {
-        working = true
-        message = nil
-        failure = nil
-        Task {
-            defer { working = false }
-            do { try await change() } catch { failure = error.localizedDescription }
-        }
-    }
-
-    private func save() {
-        let key = newKey
-        run {
-            try await api.saveMimoKey(key)
-            newKey = ""
-            configured = true
-            message = "Key saved."
-            onChanged()
-        }
-    }
-
-    private func test() {
-        run {
-            if let problem = try await api.testMimo() { failure = problem } else { message = "MiMo answered. The key works." }
-        }
-    }
-
-    private func remove() {
-        run {
-            try await api.removeMimoKey()
-            onChanged()
-            dismiss()
         }
     }
 }

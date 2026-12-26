@@ -585,6 +585,12 @@ def _eligibility_error_from_preloaded(
     return None, body_json
 
 
+def _component_cost(conv: Conversation, listing: dict) -> tuple[int, int | None]:
+    quantity = _component_quantity(listing)
+    unit_cost = _cost_cents(listing, parse_notes(conv.notes))
+    return quantity, unit_cost * quantity if unit_cost is not None else None
+
+
 def preview_bundle(db: Session, body: BundlePreviewRequest) -> dict[str, Any]:
     ids = list(dict.fromkeys(body.component_ids))
     if len(ids) < 2:
@@ -623,10 +629,7 @@ def preview_bundle(db: Session, body: BundlePreviewRequest) -> dict[str, Any]:
                 "skip_reason": skip_reason or "Item cannot be bundled.",
             })
             continue
-        notes = parse_notes(conv.notes)
-        quantity = _component_quantity(body_json)
-        unit_cost = _cost_cents(body_json, notes)
-        cost_cents = unit_cost * quantity if unit_cost is not None else None
+        quantity, cost_cents = _component_cost(conv, body_json)
         if cost_cents is not None:
             total_cost_cents += cost_cents
             cost_known = True
@@ -690,10 +693,7 @@ def create_bundle(db: Session, body: BundleCreate) -> dict:
         total_cost_cents = 0
         components = []
         for conv, listing in conversations:
-            notes = parse_notes(conv.notes)
-            quantity = _component_quantity(listing)
-            unit_cost = _cost_cents(listing, notes)
-            cost_cents = unit_cost * quantity if unit_cost is not None else None
+            quantity, cost_cents = _component_cost(conv, listing)
             if cost_cents is not None:
                 total_cost_cents += cost_cents
                 cost_known = True
@@ -810,6 +810,9 @@ def update_bundle_components(db: Session, bundle_id: str, body: BundleComponents
                 if patched_json.get("cost") != total_cost:
                     patched_json["cost"] = total_cost
                     changed_draft = True
+            elif "cost" in patched_json:
+                del patched_json["cost"]
+                changed_draft = True
             if membership_changed:
                 member_ids = [row.component_conversation_id for row in updated_rows]
                 revs = ListingRepo(db).current_revisions_for(member_ids) if member_ids else {}

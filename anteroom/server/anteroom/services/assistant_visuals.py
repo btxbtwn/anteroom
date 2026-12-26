@@ -123,14 +123,7 @@ def _normalize_metric_strip(raw: dict[str, Any]) -> dict[str, Any] | None:
         metrics.append(entry)
     if not metrics:
         return None
-    block: dict[str, Any] = {"type": "metric_strip", "metrics": metrics}
-    title = _clean_text(raw.get("title"), limit=96)
-    if title:
-        block["title"] = title
-    note = _clean_text(raw.get("note"))
-    if note:
-        block["note"] = note
-    return block
+    return {"type": "metric_strip", "metrics": metrics}
 
 
 def _normalize_bar_chart(raw: dict[str, Any], valid_ids: set[str]) -> dict[str, Any] | None:
@@ -160,14 +153,7 @@ def _normalize_bar_chart(raw: dict[str, Any], valid_ids: set[str]) -> dict[str, 
         bars.append(entry)
     if len(bars) < 2:
         return None
-    block: dict[str, Any] = {"type": "bar_chart", "unit": unit, "bars": bars}
-    title = _clean_text(raw.get("title"), limit=96)
-    if title:
-        block["title"] = title
-    note = _clean_text(raw.get("note"))
-    if note:
-        block["note"] = note
-    return block
+    return {"type": "bar_chart", "unit": unit, "bars": bars}
 
 
 def _normalize_listing_table(raw: dict[str, Any], valid_ids: set[str]) -> dict[str, Any] | None:
@@ -201,14 +187,7 @@ def _normalize_listing_table(raw: dict[str, Any], valid_ids: set[str]) -> dict[s
         rows.append(entry)
     if not rows:
         return None
-    block: dict[str, Any] = {"type": "listing_table", "columns": columns, "rows": rows}
-    title = _clean_text(raw.get("title"), limit=96)
-    if title:
-        block["title"] = title
-    note = _clean_text(raw.get("note"))
-    if note:
-        block["note"] = note
-    return block
+    return {"type": "listing_table", "columns": columns, "rows": rows}
 
 
 def parse(db: Session, block: str) -> list[dict[str, Any]] | None:
@@ -243,6 +222,12 @@ def parse(db: Session, block: str) -> list[dict[str, Any]] | None:
         elif kind == "listing_table":
             result = _normalize_listing_table(item, valid_ids)
         if result is not None:
+            title = _clean_text(item.get("title"), limit=96)
+            if title:
+                result["title"] = title
+            note = _clean_text(item.get("note"))
+            if note:
+                result["note"] = note
             normalized.append(result)
     return normalized or None
 

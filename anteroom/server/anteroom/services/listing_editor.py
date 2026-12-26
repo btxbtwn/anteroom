@@ -30,16 +30,12 @@ def reject_corrupt_listing(listing: dict) -> None:
 
 
 def _without_locks(listing: dict, unlock: set[str]) -> dict:
-    from anteroom.services.seller_overrides import SELLER_FIELDS, locked_paths
+    from anteroom.services.seller_overrides import SELLER_FIELDS
 
     if not unlock or not isinstance(listing, dict) or SELLER_FIELDS not in listing:
         return listing
-    remaining = sorted(locked_paths(listing) - unlock)
     cleaned = dict(listing)
-    if remaining:
-        cleaned[SELLER_FIELDS] = remaining
-    else:
-        cleaned.pop(SELLER_FIELDS, None)
+    _drop_locks(cleaned, unlock)
     return cleaned
 
 
@@ -235,8 +231,6 @@ def save_listing_edit(
     notes = parse_notes(conv.notes) if depop_notes is None else None
     if verbatim:
         listing_data = copy.deepcopy(listing_data)
-        validation = validate_listing(copy.deepcopy(listing_data), photo_count, require_photos=True,
-                                      photo_roles=photo_roles)
     else:
         listing_data = prepared_listing(previous_json, listing_data, notes=notes, unlock_fields=unlock)
         from anteroom.services.agent_categories import map_general_category
@@ -246,20 +240,13 @@ def save_listing_edit(
 
         # Validation rewrites dropdown keys. A value the seller owns is put back.
         locked = capture_locked(listing_data)
-        validation = validate_listing(listing_data, photo_count, require_photos=True,
-                                      photo_roles=photo_roles)
+        validate_listing(listing_data, photo_count, require_photos=True, photo_roles=photo_roles)
         restore_locked(listing_data, locked)
     from anteroom.services.vendoo_marketplace_fields import best_offer_error
 
     offer_problem = best_offer_error(listing_data)
     if offer_problem:
         raise HTTPException(400, offer_problem)
-
-    # Generation pins the SKU in Item Details over the model's, so a SKU the
-    # seller edits here goes there too, or Regenerate would bring the old one back.
-    revisions = listing_repo.get_revisions(conv_id)
-    previous_sku = str((revisions[0].listing_json if revisions else {}).get("sku") or "").strip()
-    sku = str(listing_data.get("sku") or "").strip()
 
     revision = listing_persistence.save_revision(listing_repo.db,
         conv_id=conv_id,
@@ -275,8 +262,6 @@ def save_listing_edit(
     from anteroom.services.seller_overrides import notes_for_listing_edits
 
     note_updates = notes_for_listing_edits(previous_json, listing_data)
-    if sku != previous_sku:
-        note_updates["sku"] = sku
     # Item Details feeds snapshots and regeneration. Keep explicitly changed
     # costs and labels level with the same fields saved by the editor.
     if listing_data.get("cost") != previous_json.get("cost"):
@@ -306,7 +291,10 @@ def save_listing_edit(
         clear_corrections(db, conv_id, unlock)
     record_correction(db, conv_id, revision.id, listing_data, changes, source="template" if source == "template" else "user_form")
 
-    if current:
+    validation = validate_listing(copy.deepcopy(revision.listing_json), photo_count, require_photos=True,
+                                  photo_roles=photo_roles)
+    current = listing_repo.get_current(conv_id)
+    if current and current.current_revision_id == revision.id:
         current.validation_status = "valid" if validation.valid else "error"
         current.validation_errors = validation.errors + validation.warnings
 

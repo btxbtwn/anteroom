@@ -341,7 +341,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
         <PageSection
           title="Waiting for approval"
           description="Review each item, action and marketplace before approving one attempt."
-          actions={waiting.length ? <>
+          actions={<>
             <label className="inline-flex min-h-7 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <Checkbox aria-label="Select all awaiting approvals" checked={waiting.every((row) => selectedApprovals.includes(row.id))}
                 onCheckedChange={(next) => toggleAll(next === true)} />
@@ -356,7 +356,7 @@ export function AutomationsPage({ onOpenListing }: { onOpenListing: (id: string)
               </Button>
               {!canApprove ? <span id="bulk-approve-reason" className="basis-full text-xs text-muted-foreground">Approving marketplace actions isn't available in your account yet. Selected items can still be dismissed.</span> : null}
             </> : null}
-          </> : undefined}
+          </>}
         >
           <RowList scrollable label="Items waiting for approval">
             {waiting.map((row) => (

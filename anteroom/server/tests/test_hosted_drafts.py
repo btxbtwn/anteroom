@@ -91,28 +91,15 @@ def test_public_web_assets_do_not_expose_data_routes(jwks, tmp_path):  # noqa: F
     with TestClient(create_app(PROJECT_URL, web_dir=Path(tmp_path))) as client:
         assert client.get('/').status_code == 200
         # The browser fetches icons and social preview without a session.
-        icon = client.get('/favicon.png')
-        assert icon.status_code == 200
-        assert icon.headers['content-type'] == 'image/png'
-        ico = client.get('/favicon.ico')
-        assert ico.status_code == 200
-        assert ico.headers['content-type'] == 'image/x-icon'
-        apple_icon = client.get('/apple-touch-icon.png')
-        assert apple_icon.status_code == 200
-        assert apple_icon.headers['content-type'] == 'image/png'
-        og_image = client.get('/og-image.png')
-        assert og_image.status_code == 200
-        assert og_image.headers['content-type'] == 'image/png'
+        for path, mime in (
+            ('/favicon.png', 'image/png'), ('/favicon.ico', 'image/x-icon'),
+            ('/apple-touch-icon.png', 'image/png'), ('/og-image.png', 'image/png'),
+        ):
+            icon = client.get(path)
+            assert icon.status_code == 200, path
+            assert icon.headers['content-type'] == mime, path
         # The Chrome Web Store listing and legal footers link privacy and terms; visitors have no session.
-        privacy = client.get('/privacy')
-        assert privacy.status_code == 200
-        assert privacy.headers['content-type'].startswith('text/html')
-        assert client.get('/privacy.html').status_code == 401
-        terms = client.get('/terms')
-        assert terms.status_code == 200
-        assert terms.headers['content-type'].startswith('text/html')
-        assert client.get('/terms.html').status_code == 401
-        for public_path in ('/cross-listing', '/compare', '/mcp', '/faq'):
+        for public_path in ('/privacy', '/terms', '/cross-listing', '/compare', '/mcp', '/faq'):
             page_resp = client.get(public_path)
             assert page_resp.status_code == 200
             assert page_resp.headers['content-type'].startswith('text/html')

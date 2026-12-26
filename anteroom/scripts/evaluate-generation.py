@@ -46,9 +46,9 @@ def score_vision_results(cases: list[dict[str, Any]], responses: dict[str, dict[
     hallucinated = 0
     unsupported_total = 0
     size_correct = 0
-    size_predicted = 0
+    size_expected = 0
     brand_correct = 0
-    brand_predicted = 0
+    brand_expected = 0
     schema_passed = 0
     latencies_ms: list[float] = []
     input_tokens = 0
@@ -83,16 +83,16 @@ def score_vision_results(cases: list[dict[str, Any]], responses: dict[str, dict[
         # Size and brand precision
         expected_size = case.get("expected_size")
         pred_size = str(listing.get("size") or "").strip()
-        if pred_size:
-            size_predicted += 1
-            if expected_size is not None and pred_size.casefold() == str(expected_size).strip().casefold():
+        if expected_size is not None:
+            size_expected += 1
+            if pred_size.casefold() == str(expected_size).strip().casefold():
                 size_correct += 1
 
         expected_brand = case.get("expected_brand")
         pred_brand = str(listing.get("brand") or "").strip()
-        if pred_brand:
-            brand_predicted += 1
-            if expected_brand is not None and pred_brand.casefold() == str(expected_brand).strip().casefold():
+        if expected_brand is not None:
+            brand_expected += 1
+            if pred_brand.casefold() == str(expected_brand).strip().casefold():
                 brand_correct += 1
 
         # Schema pass rate
@@ -132,8 +132,8 @@ def score_vision_results(cases: list[dict[str, Any]], responses: dict[str, dict[
 
     flaw_recall = round(flaw_hits / flaw_total, 4) if flaw_total else 1.0
     hallucination_rate = round(hallucinated / unsupported_total, 4) if unsupported_total else 0.0
-    size_precision = round(size_correct / size_predicted, 4) if size_predicted else 1.0
-    brand_precision = round(brand_correct / brand_predicted, 4) if brand_predicted else 1.0
+    size_precision = round(size_correct / size_expected, 4) if size_expected else 1.0
+    brand_precision = round(brand_correct / brand_expected, 4) if brand_expected else 1.0
     schema_pass_rate = round(schema_passed / total_cases, 4) if total_cases else 0.0
 
     passed = (

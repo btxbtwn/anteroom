@@ -26,7 +26,7 @@ from anteroom.models.conversation import Conversation
 from anteroom.models.listing import Listing, ListingRevision
 from anteroom.repositories.note_fields import note_fields
 from anteroom.services.business_expenses import round_cents
-from anteroom.services.item_status import counted_sales, group_paid_lines, read_paid_lines, statuses
+from anteroom.services.item_status import _units, counted_sales, group_paid_lines, read_paid_lines, statuses
 from anteroom.services.sales_ledger import financial_values
 from anteroom.services.vendoo_import import parse_notes, split_vendoo_labels
 
@@ -239,10 +239,7 @@ def build_item_inputs(
         if effective == "sold":
             own_lines = counted_sales(own_lines, derived.quantity)
         sale_lines = [] if effective in _BUSY_STATUSES else own_lines
-        sold_units = sum(
-            line.quantity if type(line.quantity) is int and line.quantity > 0 else 1
-            for line in sale_lines
-        )
+        sold_units = sum(_units(line.quantity) for line in sale_lines)
         merged_away = bool(notes.get("mergedInto")) and effective != "sold"
         if merged_away:
             total_units = sold_units
@@ -271,7 +268,7 @@ def build_item_inputs(
             if not data or stale:
                 continue
             cur = str(data.get("currency") or "USD").upper()
-            line_units = line.quantity if type(line.quantity) is int and line.quantity > 0 else 1
+            line_units = _units(line.quantity)
             raw_item_cost = _parse_decimal(data.get("item_cost"))
             if raw_item_cost is not None:
                 is_vendoo = isinstance(line.financials, dict) and line.financials.get("source") == "vendoo"

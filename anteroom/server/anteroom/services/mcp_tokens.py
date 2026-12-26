@@ -338,6 +338,9 @@ def permissions_for(db: Session, token_id: str) -> dict[str, str]:
     row = db.get(McpAccessToken, token_id)
     if row is None or row.revoked_at is not None:
         return stored_permissions(None)
+    expires = _aware(row.expires_at)
+    if expires is not None and expires <= _now():
+        return stored_permissions(None)
     return stored_permissions(row.permissions)
 
 

@@ -3,6 +3,16 @@ import XCTest
 
 @MainActor
 final class EditorDraftRecoveryTests: XCTestCase {
+    func testRejectedSizeEditKeepsPhotoTag() async {
+        let model = ListingEditorModel(api: StubSignIn().api(), listing: .init(id: "size", title: " "))
+        model.form.sellerInputs.size = "M"
+        model.form.fields.size = "L"
+        let saved = await model.save()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.saveError, "Enter a title.")
+        XCTAssertEqual(model.form.sellerInputs.size, "M")
+    }
+
     func testOldUnversionedEditsSurviveUntilExplicitRecoveryOrDiscard() async throws {
         let id = "recovery-\(UUID().uuidString)"
         var kept = ListingEditorModel.Form()
@@ -11,21 +21,8 @@ final class EditorDraftRecoveryTests: XCTestCase {
         let draft = EditorDraft(listingID: id, revisionID: nil, baselineInputs: SellerInputs(),
                                 form: kept, pending: [:], savedAt: .now)
         EditorDraftStore.save(draft)
-        defer {
-            EditorDraftStore.remove(id)
-            for copy in EditorDraftStore.recoveryCopies(id) ?? [] { EditorDraftStore.removeRecovery(copy) }
-        }
-        StubProtocol.answer([{ request in
-            if request.url?.path.hasSuffix("/screen") == true {
-                return .init(status: 200, body: """
-                {"conversation":{"id":"\(id)","title":"Current title","status":"draft","created_at":"","updated_at":"","notes":"{}"},
-                 "listing":{"conversation_id":"\(id)","listing":{"title":"Current title"},"current_revision_id":null,
-                            "revision_count":0,"can_send":false},
-                 "photos":[],"messages":[],"jobs":[],"activity":{}}
-                """)
-            }
-            return .init(status: 500, body: #"{"detail":"Not needed for this test"}"#)
-        }])
+        defer { clean(id) }
+        stubScreen(id, title: "Current title")
         let model = ListingEditorModel(api: StubSignIn().api(), listing: .init(id: id, title: "Current title"))
         await model.load()
         XCTAssertEqual(model.form.fields.title, "Current title", "No automatic application of the conflicting copy")
@@ -62,10 +59,7 @@ final class EditorDraftRecoveryTests: XCTestCase {
 
     func testTwoConflictingCopiesSurviveReopenStashAndIndividualDiscard() async throws {
         let id = "multiple-recovery-\(UUID().uuidString)"
-        defer {
-            EditorDraftStore.remove(id)
-            for copy in EditorDraftStore.recoveryCopies(id) ?? [] { EditorDraftStore.removeRecovery(copy) }
-        }
+        defer { clean(id) }
         var kept = ListingEditorModel.Form()
         kept.fields.title = "Legacy unsaved title"
         let older = EditorDraft(listingID: id, revisionID: nil, baselineInputs: SellerInputs(),

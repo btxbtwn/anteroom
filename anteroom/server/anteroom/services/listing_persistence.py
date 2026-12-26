@@ -293,10 +293,9 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         category_saved,
     )
 
-    before: dict = {}
     current = repo.get_current(conv_id)
     previous = repo.get_revision(current.current_revision_id) if current and current.current_revision_id else None
-    before = previous.listing_json if previous is not None and isinstance(previous.listing_json, dict) else {}
+    before: dict = previous.listing_json if previous is not None and isinstance(previous.listing_json, dict) else {}
     from anteroom.services import activity
 
     scope = activity.edit_fields.get()
@@ -324,12 +323,12 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
         else:
             # An agent's edit over MCP sets categories on purpose, like the seller's own (#2076),
             # so the old category's answers are cleared as on the seller's own save.
+            from anteroom.services.seller_overrides import SELLER_FIELDS, get_path, locked_paths
+
             seed = before
             mcp_seller_fields: list[str] | None = None
             mcp_present_before: set[str] = set()
             if source == "mcp":
-                from anteroom.services.seller_overrides import SELLER_FIELDS, get_path, locked_paths
-
                 native_contract.invalidate_dependents(before, listing_json)
                 raw_mcp_locks = listing_json.get(SELLER_FIELDS)
                 mcp_seller_fields = copy.deepcopy(raw_mcp_locks) if isinstance(raw_mcp_locks, list) else []
@@ -352,8 +351,6 @@ def save_revision(db: Session, conv_id: str, listing_json: dict, source: str, pa
                 "native_fields", "native_categories", "vendoo_prepare", "category_analysis", "category_schema_cache", "mcp"},
                 keep_evidence=source == "native_fields", use_saved_defaults=use_saved_defaults)
             if source == "mcp":
-                from anteroom.services.seller_overrides import SELLER_FIELDS, get_path
-
                 if mcp_seller_fields:
                     kept_after = [
                         path for path in mcp_seller_fields

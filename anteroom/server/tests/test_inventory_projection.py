@@ -231,21 +231,24 @@ def test_unsent_edits_uses_stored_normalized_hash_without_reading_listing_json(m
         assert db.get(ListingRevision, rev1_id).normalized_hash is not None
         assert db.get(ListingRevision, rev2_id).normalized_hash == db.get(ListingRevision, rev1_id).normalized_hash
 
-        unsent_module._REVISIONS_MATCH.clear()
-        reads: list[str] = []
+        def assert_hash_only(revision_id, expected):
+            unsent_module._REVISIONS_MATCH.clear()
+            reads: list[str] = []
 
-        def capture(_connection, _cursor, statement, _parameters, _context, _many):
-            if statement.lstrip().upper().startswith("SELECT") and "listing_revisions" in statement:
-                reads.append(statement)
+            def capture(_connection, _cursor, statement, _parameters, _context, _many):
+                if statement.lstrip().upper().startswith("SELECT") and "listing_revisions" in statement:
+                    reads.append(statement)
 
-        convs = db.query(Conversation).all()
-        event.listen(engine, "before_cursor_execute", capture)
-        try:
-            assert unsent_module.unsent_edits(db, convs, {"item": rev2_id}) == set()
-        finally:
-            event.remove(engine, "before_cursor_execute", capture)
-        assert reads
-        assert not any("listing_json" in sql for sql in reads)
+            convs = db.query(Conversation).all()
+            event.listen(engine, "before_cursor_execute", capture)
+            try:
+                assert unsent_module.unsent_edits(db, convs, {"item": revision_id}) == expected
+            finally:
+                event.remove(engine, "before_cursor_execute", capture)
+            assert reads
+            assert not any("listing_json" in sql for sql in reads)
+
+        assert_hash_only(rev2_id, set())
 
         # A real content edit is still flagged without reading listing_json.
         rev3 = listing_persistence.save_revision(
@@ -257,16 +260,7 @@ def test_unsent_edits_uses_stored_normalized_hash_without_reading_listing_json(m
         )
         rev3_id = rev3.id
         db.commit()
-        convs = db.query(Conversation).all()
-        unsent_module._REVISIONS_MATCH.clear()
-        reads.clear()
-        event.listen(engine, "before_cursor_execute", capture)
-        try:
-            assert unsent_module.unsent_edits(db, convs, {"item": rev3_id}) == {"item"}
-        finally:
-            event.remove(engine, "before_cursor_execute", capture)
-        assert reads
-        assert not any("listing_json" in sql for sql in reads)
+        assert_hash_only(rev3_id, {"item"})
 
         # Legacy pre-migration rows with NULL normalized_hash backfill on first read
         # when the caller opts in with commit_backfill=True, so the next cold start
@@ -280,16 +274,7 @@ def test_unsent_edits_uses_stored_normalized_hash_without_reading_listing_json(m
         assert db.get(ListingRevision, rev1_id).normalized_hash is not None
         assert db.get(ListingRevision, rev3_id).normalized_hash is not None
 
-        convs = db.query(Conversation).all()
-        unsent_module._REVISIONS_MATCH.clear()
-        reads.clear()
-        event.listen(engine, "before_cursor_execute", capture)
-        try:
-            assert unsent_module.unsent_edits(db, convs, {"item": rev3_id}) == {"item"}
-        finally:
-            event.remove(engine, "before_cursor_execute", capture)
-        assert reads
-        assert not any("listing_json" in sql for sql in reads)
+        assert_hash_only(rev3_id, {"item"})
 
 
 def test_upgrade_adds_normalized_hash_to_existing_revisions(migration_engine):  # noqa: F811

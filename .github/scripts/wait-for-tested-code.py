@@ -63,25 +63,17 @@ import recovery_evidence
 import verification_evidence
 import deploy_span
 
-RELEASE_PREFIX = deploy_span.RELEASE_PREFIX
 DEPLOYED_TITLE = deploy_span.DEPLOYED_TITLE
 MAX_HEALTH_BYTES = 64 * 1024
 MAX_COMPARE_BYTES = 16 * 1024 * 1024
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 CI_ALWAYS_REQUIRED_JOBS = frozenset({"Changed components", "Changelog", "Repo checks", "CI"})
+BACKEND_JOBS = tuple(f"Studio backend ({group}/4)" for group in range(1, 5))
+POSTGRES_JOBS = tuple(f"Studio backend Postgres ({group}/4)" for group in range(1, 5))
 CI_COMPONENT_JOBS: dict[str, tuple[str, ...]] = {
     "frontend": ("Studio frontend",),
-    "backend": (
-        "Studio backend (1/4)",
-        "Studio backend (2/4)",
-        "Studio backend (3/4)",
-        "Studio backend (4/4)",
-        "Studio backend Postgres (1/4)",
-        "Studio backend Postgres (2/4)",
-        "Studio backend Postgres (3/4)",
-        "Studio backend Postgres (4/4)",
-    ),
+    "backend": BACKEND_JOBS + POSTGRES_JOBS,
     "browser": ("Studio browser tests (sandbox)", "Studio browser tests (hosted)"),
     "health": ("Studio code health",),
     "audit": ("Dependency audit / Audit locked Python dependencies",),
@@ -292,11 +284,7 @@ def live_health_version(url: str) -> str:
         raise ValueError("Live health endpoint could not be read.") from error
     if len(raw) > MAX_HEALTH_BYTES:
         raise ValueError("Live health response exceeded its size bound.")
-    payload = json.loads(
-        raw,
-        object_pairs_hook=recovery_evidence.unique_object,
-        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Non-finite JSON.")),
-    )
+    payload = _parse_strict_json(raw)
     if (
         not isinstance(payload, dict)
         or payload.get("status") != "ok"
@@ -353,11 +341,6 @@ def checkpoint_eligible(
     return True, ""
 
 
-def _version_at(run_git, sha: str) -> str:
-    """Read VERSION at a commit, falling back to the pre-rename path for historical commits."""
-    return deploy_span.version_at(run_git, sha)
-
-
 def verify_historical_checkpoint(
     repo: str,
     head: str,
@@ -378,7 +361,7 @@ def verify_historical_checkpoint(
         raise ValueError(reason)
     assert pin is not None
 
-    expected_version = _version_at(run_git, pin.production_base)
+    expected_version = deploy_span.version_at(run_git, pin.production_base)
     if not expected_version:
         raise ValueError("Could not read expected VERSION for the pinned production base.")
     live_version = (live_version_fn or live_health_version)(health_url)
@@ -443,11 +426,7 @@ def live_fly_machines(fly_app: str) -> list[dict]:
     if not isinstance(fly_app, str) or not FLY_APP_RE.fullmatch(fly_app):
         raise ValueError(f"Invalid Fly app name {fly_app!r}.")
     raw = recovery_evidence.read_command(["flyctl", "machines", "list", "--app", fly_app, "--json"])
-    payload = json.loads(
-        raw,
-        object_pairs_hook=recovery_evidence.unique_object,
-        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Non-finite JSON.")),
-    )
+    payload = _parse_strict_json(raw)
     if not isinstance(payload, list):
         raise ValueError("Live Fly Machines payload must be a JSON list.")
     return payload
@@ -532,7 +511,7 @@ def reconcile_live_production_base(
         )
 
     run_git = git_fn or _read_git
-    expected_version = _version_at(run_git, pin.production_base)
+    expected_version = deploy_span.version_at(run_git, pin.production_base)
     if not expected_version:
         raise ValueError("Could not read expected VERSION for the pinned production base.")
     live_version = (live_version_fn or live_health_version)(health_url)
@@ -665,7 +644,7 @@ def reconcile_live_release(
         or main_line.index(release.commit) >= main_line.index(release.recorded_base)
     ):
         raise ValueError("The release must follow the recorded base on origin/main first-parent history.")
-    if _version_at(run_git, release.commit) != release.version:
+    if deploy_span.version_at(run_git, release.commit) != release.version:
         raise ValueError("VERSION at the release commit does not match the pinned version.")
 
     def default_fetch(path: str):
@@ -1117,6 +1096,20 @@ def _evaluate_tip_push(
     }
 
 
+def _push_evidence_fetcher(repo: str, failure: str):
+    def default_fetch(path: str):
+        limit = MAX_COMPARE_BYTES if path.startswith("compare/") else recovery_evidence.MAX_ARCHIVE
+        try:
+            raw = recovery_evidence.read_command(
+                ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"], limit=limit
+            )
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise EvidenceReadError(failure) from error
+        return _parse_strict_json(raw)
+
+    return default_fetch
+
+
 def verify_push_coverage(
     repo: str,
     sha: str,
@@ -1161,17 +1154,7 @@ def verify_push_coverage(
     except (KeyError, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
         return "missing", f"Could not inspect local deploy span: {error}"
 
-    def default_fetch(path: str):
-        limit = MAX_COMPARE_BYTES if path.startswith("compare/") else recovery_evidence.MAX_ARCHIVE
-        try:
-            raw = recovery_evidence.read_command(
-                ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"], limit=limit
-            )
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            raise EvidenceReadError("Could not read push CI evidence; awaiting next poll.") from error
-        return _parse_strict_json(raw)
-
-    api_fetch = fetch or default_fetch
+    api_fetch = fetch or _push_evidence_fetcher(repo, "Could not read push CI evidence; awaiting next poll.")
     tip_cache = {} if cache is None else cache
     last_reason = f"No verified multi-commit push covered {sha[:8]}."
     for tip in candidates:
@@ -1281,7 +1264,7 @@ def _inspect_failed_push_jobs(
     if "CI" in failed_jobs:
         pg_ran = any(
             jobs_by_name.get(name, {}).get("conclusion") not in (None, "skipped")
-            for name in ("Studio backend Postgres (1/2)", "Studio backend Postgres (2/2)")
+            for name in POSTGRES_JOBS
         )
         pg_verify_conclusion = _step_conclusion(jobs_by_name["CI"], PG_INVENTORY_VERIFY_STEP)
         if pg_verify_conclusion not in (None, "success", "skipped") or (
@@ -1347,7 +1330,7 @@ def _inspect_passed_push_jobs(
         if (
             ("Studio code health" in succeeded
              and _step_conclusion(jobs_by_name["Studio code health"], SOURCE_CONTRACT_STEP) == "success")
-            or {"Studio backend (1/2)", "Studio backend (2/2)"} <= succeeded
+            or succeeded.issuperset(BACKEND_JOBS)
         ):
             succeeded.add(SOURCE_CONTRACT_TOKEN)
         if _step_conclusion(jobs_by_name["CI"], PG_INVENTORY_VERIFY_STEP) == "success":
@@ -1425,17 +1408,7 @@ def verify_later_ci_supersedes_failure(
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
         return "failed", f"Could not inspect local deploy span: {error}"
 
-    def default_fetch(path: str):
-        limit = MAX_COMPARE_BYTES if path.startswith("compare/") else recovery_evidence.MAX_ARCHIVE
-        try:
-            raw = recovery_evidence.read_command(
-                ["gh", "api", "--method", "GET", f"repos/{repo}/{path}"], limit=limit
-            )
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            raise EvidenceReadError("Could not read push CI evidence.") from error
-        return _parse_strict_json(raw)
-
-    api_fetch = fetch or default_fetch
+    api_fetch = fetch or _push_evidence_fetcher(repo, "Could not read push CI evidence.")
     try:
         failed_run_id, failed_attempt, failed_jobs = _inspect_failed_push_jobs(
             repo, sha, fetch=api_fetch, run_git=run_git

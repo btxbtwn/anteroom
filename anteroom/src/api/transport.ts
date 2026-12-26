@@ -319,13 +319,7 @@ async function executeStudioUpload(
       finish(() => reject(abortError(signal!)));
       xhr.abort();
     };
-    if (signal) {
-      if (signal.aborted) {
-        finish(() => reject(abortError(signal)));
-        return;
-      }
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     xhr.open("POST", url.href, true);
     xhr.withCredentials = false;
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);

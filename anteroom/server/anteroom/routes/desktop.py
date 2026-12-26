@@ -4,7 +4,7 @@ import asyncio
 
 from fastapi import APIRouter, HTTPException
 
-from anteroom.services.chrome_bridge import ChromeBridgeError, chrome_executable, relaunch_studio_chrome
+from anteroom.services.chrome_bridge import ChromeBridgeError, chrome_executable, launch_studio_chrome
 
 router = APIRouter(prefix="/api/desktop", tags=["desktop"])
 
@@ -32,7 +32,7 @@ def chrome_status():
 @router.post("/chrome/connect")
 async def connect_chrome():
     try:
-        result = await asyncio.to_thread(relaunch_studio_chrome, visible=True)
+        result = await asyncio.to_thread(launch_studio_chrome)
         result.setdefault("via", "chrome")
         from anteroom.services.extension_connection import (
             extension_manager,

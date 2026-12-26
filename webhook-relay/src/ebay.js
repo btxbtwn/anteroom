@@ -160,7 +160,12 @@ export async function ebayResearch(env, input, imageBytes = null) {
     }
     response = await fetchWithDeadline("eBay research", url, init, RESEARCH_TIMEOUT_MS);
     // Do not forward provider headers, credentials, or private error echoes.
-    body = response.ok ? await response.text() : JSON.stringify({ error: "eBay research unavailable" });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      body = JSON.stringify({ error: "eBay research unavailable" });
+    } else {
+      body = response.status === 204 || response.status === 205 ? null : await response.text();
+    }
   } catch (error) {
     if (!isTimeout(error)) throw error;
     console.error("[EBAY]", error.message);

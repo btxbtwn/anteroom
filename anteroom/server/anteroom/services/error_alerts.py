@@ -129,17 +129,13 @@ def _request() -> dict[str, Any] | None:
     return info
 
 
-def _app_module(frame: traceback.FrameSummary) -> str | None:
-    """The frame's module path inside Anteroom's package, or None for library code."""
-    return app_module_path(frame.filename)
-
-
 def build_report(record: logging.LogRecord) -> dict[str, Any]:
     exc_type = exc_message = stack = None
     exc_http_status: int | None = None
     database_pool = None
     location = f"{Path(record.pathname).name}:{record.lineno} in {record.funcName}"
-    identity_message = scrub(record.getMessage(), MAX_MESSAGE)
+    message = scrub(record.getMessage(), MAX_MESSAGE)
+    identity_message = message
     if record.name == "anteroom.listing_promotions":
         # Listing slugs and automation IDs identify attempts, not different
         # failures. Keep marketplace, action and refusal text in the identity;
@@ -149,7 +145,6 @@ def build_report(record: logging.LogRecord) -> dict[str, Any]:
     if record.exc_info and record.exc_info[0] and record.exc_info[1]:
         etype, value, tb = record.exc_info
         assert etype is not None
-        from sqlalchemy.exc import TimeoutError as PoolTimeout
         if isinstance(value, PoolTimeout):
             database_pool = getattr(value, "database_pool", None)
         exc_type = f"{etype.__module__}.{etype.__qualname__}".removeprefix("builtins.")
@@ -168,8 +163,8 @@ def build_report(record: logging.LogRecord) -> dict[str, Any]:
         # values). Groups that already keep an Anteroom frame are unchanged.
         # Pool timeouts stay one group per incident: whichever function was
         # waiting for a connection is not a different failure.
-        if not isinstance(value, PoolTimeout) and not any(_app_module(f) for f in identity_frames[-8:]):
-            site = next(((module, f.name) for f in reversed(identity_frames) if (module := _app_module(f))), None)
+        if not isinstance(value, PoolTimeout) and not any(app_module_path(f.filename) for f in identity_frames[-8:]):
+            site = next(((module, f.name) for f in reversed(identity_frames) if (module := app_module_path(f.filename))), None)
             if site is not None:
                 identity += (site,)
         raw_http_status = getattr(value, "http_status", None)
@@ -184,7 +179,6 @@ def build_report(record: logging.LogRecord) -> dict[str, Any]:
         exc_message = scrub(browser["message"] or "", MAX_MESSAGE)
         stack = scrub(browser.get("stack") or "", MAX_STACK) or None
         location = browser.get("path") or "-"
-    message = scrub(record.getMessage(), MAX_MESSAGE)
     marketplace_context = sanitize_context(getattr(record, "marketplace_context", None))
     if exc_http_status is not None and "response_status" not in marketplace_context:
         marketplace_context["response_status"] = exc_http_status

@@ -12,7 +12,6 @@ from anteroom.models.marketplace_sale import MarketplaceSale
 from anteroom.models.seller_change import SellerChange, TOPIC_BY_TABLE
 from anteroom.services import hosted_read_snapshots, inventory_analytics
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 
@@ -69,22 +68,14 @@ def test_snapshot_topics_cover_observed_seller_reads(cloud, signing_keys):  # no
     client, engine = cloud
     alice = headers(signing_keys)
     assert client.post('/api/drafts', headers=alice, json={'title': 'Probe tee'}).status_code == 201
-    statements = []
-
-    def listener(_conn, _cursor, statement, *_args):
-        statements.append(statement)
 
     for name, path in [('inventory', '/api/conversations'), ('still_listed', '/api/marketplace-sales/still-listed'),
                        *WHOLE_SHOP_SNAPSHOTS]:
         client.get(path, headers=alice)
         client.app.state.seller_reads.completed.clear()
         inventory_analytics._inputs_cache.clear()  # Observe the full read, not the kept one.
-        statements.clear()
-        event.listen(engine, 'before_cursor_execute', listener)
-        try:
-            assert client.get(path, headers=alice).status_code == 200
-        finally:
-            event.remove(engine, 'before_cursor_execute', listener)
+        statements, response = _statements(engine, lambda path=path: client.get(path, headers=alice))
+        assert response.status_code == 200
         tables = {table for statement in statements
                   for table in re.findall(r'\b(?:FROM|JOIN|UPDATE|INTO)\s+"?(\w+)', statement, re.IGNORECASE)}
         read_topics = {TOPIC_BY_TABLE[table] for table in tables if table in TOPIC_BY_TABLE}
@@ -577,28 +568,21 @@ def test_marketplace_sales_batches_and_reuses_hosted_snapshot(cloud, signing_key
             ))
         db.commit()
 
-    statements = []
+    def read_sales():
+        return client.get('/api/marketplace-sales', headers=auth)
 
-    def listener(_conn, _cursor, statement, *_args):
-        statements.append(statement)
+    statements, first = _statements(engine, read_sales)
+    assert first.status_code == 200
+    assert len(first.json()['sales']) == 6
+    # Batched reads: never one marketplace_listings query per sold item.
+    ml_queries = [s for s in statements if 'FROM marketplace_listings' in s]
+    assert len(ml_queries) <= 2, f'expected batched marketplace_listings read, got {len(ml_queries)}'
 
-    event.listen(engine, 'before_cursor_execute', listener)
-    try:
-        first = client.get('/api/marketplace-sales', headers=auth)
-        assert first.status_code == 200
-        assert len(first.json()['sales']) == 6
-        # Batched reads: never one marketplace_listings query per sold item.
-        ml_queries = [s for s in statements if 'FROM marketplace_listings' in s]
-        assert len(ml_queries) <= 2, f'expected batched marketplace_listings read, got {len(ml_queries)}'
-
-        statements.clear()
-        second = client.get('/api/marketplace-sales', headers=auth)
-        assert second.status_code == 200
-        assert second.json() == first.json()
-        sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
-        assert sales_queries == [], f'expected warm snapshot hit, got {len(sales_queries)} sales queries'
-    finally:
-        event.remove(engine, 'before_cursor_execute', listener)
+    statements, second = _statements(engine, read_sales)
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
+    assert sales_queries == [], f'expected warm snapshot hit, got {len(sales_queries)} sales queries'
 
 
 def test_still_listed_reuses_snapshot_past_one_minute(cloud, signing_keys, monkeypatch):  # noqa: F811
@@ -608,25 +592,21 @@ def test_still_listed_reuses_snapshot_past_one_minute(cloud, signing_keys, monke
     clock = [1000.0]
     monkeypatch.setattr(hosted_read_snapshots, 'monotonic', lambda: clock[0])
 
-    assert client.get('/api/marketplace-sales/still-listed', headers=auth).status_code == 200
+    def read_still_listed():
+        return client.get('/api/marketplace-sales/still-listed', headers=auth)
 
-    statements = []
+    assert read_still_listed().status_code == 200
 
-    def listener(_conn, _cursor, statement, *_args):
-        statements.append(statement)
+    # 2 minutes later with no sales/listings/settings changes: warm snapshot hit.
+    clock[0] = 1120.0
+    statements, response = _statements(engine, read_still_listed)
+    assert response.status_code == 200
+    sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
+    assert sales_queries == [], f'expected warm still_listed hit at +120s, got {len(sales_queries)}'
 
-    event.listen(engine, 'before_cursor_execute', listener)
-    try:
-        # 2 minutes later with no sales/listings/settings changes: warm snapshot hit.
-        clock[0] = 1120.0
-        assert client.get('/api/marketplace-sales/still-listed', headers=auth).status_code == 200
-        sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
-        assert sales_queries == [], f'expected warm still_listed hit at +120s, got {len(sales_queries)}'
-
-        # Past the 30-minute window TTL: refreshes from Postgres.
-        clock[0] = 2801.0
-        assert client.get('/api/marketplace-sales/still-listed', headers=auth).status_code == 200
-        sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
-        assert len(sales_queries) == 1
-    finally:
-        event.remove(engine, 'before_cursor_execute', listener)
+    # Past the 30-minute window TTL: refreshes from Postgres.
+    clock[0] = 2801.0
+    statements, response = _statements(engine, read_still_listed)
+    assert response.status_code == 200
+    sales_queries = [s for s in statements if 'FROM marketplace_sales' in s]
+    assert len(sales_queries) == 1

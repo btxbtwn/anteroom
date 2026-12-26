@@ -77,7 +77,7 @@ export function savedGarment(notes: string | null): Garment | null {
 function chooseGarment(saved: Garment | null, measurements: Measurements, listing?: ListingHint, explicit = false): Garment {
   if (saved && (explicit || saved !== DEFAULTS.garment)) return saved;
   const typed = GARMENTS.filter((g) => Object.keys(measurements[g.id]).length).map((g) => g.id);
-  if (typed.length) return saved && typed.includes(saved) ? saved : saved ?? typed[0]!;
+  if (typed.length) return saved && typed.includes(saved) ? saved : typed[0]!;
   const guess = listing ? garmentForListing(listing) : DEFAULTS.garment;
   return guess !== DEFAULTS.garment ? guess : saved ?? DEFAULTS.garment;
 }
@@ -91,10 +91,11 @@ function tagSize(value: unknown): string {
 export interface ListingHint { category?: string; title?: string }
 
 export function parseNotes(notes: string | null, defaultPackageDimensions = DEFAULTS.packageDimensions, listing?: ListingHint): ItemDetailsData {
-  if (!notes) {
+  function fallback(sellerNotes = ""): ItemDetailsData {
     const measurements = parseMeasurements(null);
-    return { ...DEFAULTS, packageDimensions: defaultPackageDimensions, measurements, garment: chooseGarment(null, measurements, listing) };
+    return { ...DEFAULTS, sellerNotes, packageDimensions: defaultPackageDimensions, measurements, garment: chooseGarment(null, measurements, listing) };
   }
+  if (!notes) return fallback();
   try {
     const value: unknown = JSON.parse(notes);
     const parsed = isStructuredNotes(value) ? value as Omit<Partial<ItemDetailsData>, "garment"> & { garment?: string; garmentExplicit?: boolean } : { sellerNotes: notes };
@@ -112,8 +113,7 @@ export function parseNotes(notes: string | null, defaultPackageDimensions = DEFA
       measurements,
     };
   } catch {
-    return { ...DEFAULTS, sellerNotes: notes, packageDimensions: defaultPackageDimensions, measurements: parseMeasurements(null),
-      garment: chooseGarment(null, parseMeasurements(null), listing) };
+    return fallback(notes);
   }
 }
 

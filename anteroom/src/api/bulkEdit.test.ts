@@ -73,3 +73,7 @@ describe("bulk price changes and remaining fields", () => {
     expect(() => marketplaceFieldValue("ebay", "price", "0")).toThrow();
   });
 });
+
+it("allows zero pounds or ounces without clearing the field", () => {
+  expect(bulkEditsFromInputs({ weight_lb: "0", weight_oz: "0" }, "keep", "").values).toEqual({ weight_lb: 0, weight_oz: 0 });
+});

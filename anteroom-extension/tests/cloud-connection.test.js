@@ -181,3 +181,9 @@ test('reinjectCloudTabs injects top-frame hosted tabs in manifest order and tole
     { target: { tabId: 13, allFrames: false }, files: ['cloud-marketplace-protocol.js', 'content-scripts/cloud-connection.js'] },
   ]);
 });
+
+test('Bridge consent discloses background actions before connection', () => {
+  const html = require('node:fs').readFileSync(require.resolve('../cloud-connect.html'), 'utf8');
+  assert.doesNotMatch(html, /review any marketplace action/i);
+  assert.match(html, /automations you enable.*without.*confirmation/i);
+});

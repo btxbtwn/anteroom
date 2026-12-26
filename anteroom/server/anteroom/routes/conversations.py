@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
+import sqlite3
+import threading
 
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from sqlalchemy import event, func, select, text
 from sqlalchemy.orm import Session
 
 from anteroom.routes.api_contract import (
@@ -64,11 +68,142 @@ def create_conversation(body: ConversationCreate, db: Session = Depends(get_db))
     return _conv_response(conv)
 
 
+_DESKTOP_INVENTORY_LOCK = threading.Lock()
+_DESKTOP_DB_COMMIT_EPOCH = 0
+_DESKTOP_INVENTORY_CACHE: tuple[tuple, str, bytes] | None = None
+_SQLITE_OBSERVERS: dict[str, tuple[int, sqlite3.Connection]] = {}
+_SUMMARY_LIST_ADAPTER = TypeAdapter(list[ConversationSummary])
+
+
+@event.listens_for(Session, "after_commit")
+def _bump_desktop_commit_epoch(_session: Session) -> None:
+    global _DESKTOP_DB_COMMIT_EPOCH
+    with _DESKTOP_INVENTORY_LOCK:
+        _DESKTOP_DB_COMMIT_EPOCH += 1
+
+
+def _stat_sig(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _sqlite_external_version(db: Session, engine) -> tuple | None:
+    """Database-wide SQLite change signature using a stable read-only observer connection.
+
+    ``PRAGMA data_version`` is connection-local, so reading it from a pooled
+    SQLAlchemy session misses or collides with writes on other connections.
+    Reading it from a dedicated read-only observer connection per DB path
+    guarantees it advances on every commit from any connection or process.
+    """
+    db_path = engine.url.database
+    if not db_path or db_path == ":memory:":
+        try:
+            return (db.execute(text("PRAGMA data_version")).scalar(),)
+        except Exception:
+            return None
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    wal_sig = _stat_sig(f"{db_path}-wal")
+    shm_sig = _stat_sig(f"{db_path}-shm")
+    with _DESKTOP_INVENTORY_LOCK:
+        entry = _SQLITE_OBSERVERS.get(db_path)
+        if entry is None or entry[0] != st.st_ino:
+            if entry is not None:
+                try:
+                    entry[1].close()
+                except Exception:
+                    pass
+                _SQLITE_OBSERVERS.pop(db_path, None)
+            if len(_SQLITE_OBSERVERS) >= 8:
+                oldest_path, (_old_ino, old_conn) = next(iter(_SQLITE_OBSERVERS.items()))
+                try:
+                    old_conn.close()
+                except Exception:
+                    pass
+                _SQLITE_OBSERVERS.pop(oldest_path, None)
+            try:
+                conn = sqlite3.connect(
+                    f"file:{db_path}?mode=ro",
+                    uri=True,
+                    check_same_thread=False,
+                    timeout=1.0,
+                )
+            except sqlite3.Error:
+                return None
+            _SQLITE_OBSERVERS[db_path] = (st.st_ino, conn)
+        else:
+            conn = entry[1]
+        try:
+            row = conn.execute("PRAGMA data_version").fetchone()
+            data_version = row[0] if row is not None else None
+        except sqlite3.Error:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            _SQLITE_OBSERVERS.pop(db_path, None)
+            return None
+    return (st.st_ino, data_version, wal_sig, shm_sig)
+
+
+def _desktop_inventory_key(db: Session) -> tuple | None:
+    """Cheap invalidation key for desktop SQLite inventory polls, or None when uncacheable."""
+    if db.new or db.dirty or db.deleted:
+        return None
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "sqlite":
+        return None
+    engine = bind.engine
+    ext_version = _sqlite_external_version(db, engine)
+    if ext_version is None:
+        return None
+    from anteroom.services.user_settings import settings_path
+    from anteroom.version import app_version
+
+    settings_sig = _stat_sig(str(settings_path()))
+    with _DESKTOP_INVENTORY_LOCK:
+        epoch = _DESKTOP_DB_COMMIT_EPOCH
+    return (app_version(), id(engine), str(engine.url), epoch, ext_version, settings_sig)
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    target = etag.strip()
+    if target.startswith("W/"):
+        target = target[2:].strip()
+    for candidate in if_none_match.split(","):
+        tag = candidate.strip()
+        if tag == "*":
+            return True
+        if tag.startswith("W/"):
+            tag = tag[2:].strip()
+        if tag == target:
+            return True
+    return False
+
+
 @router.get("", response_model=list[ConversationSummary])
-def list_conversations(db: Session = Depends(get_db)):
+def list_conversations(request: Request, db: Session = Depends(get_db)):
+    global _DESKTOP_INVENTORY_CACHE
+    cache_key = _desktop_inventory_key(db)
+    if cache_key is not None:
+        with _DESKTOP_INVENTORY_LOCK:
+            cached = _DESKTOP_INVENTORY_CACHE
+        if cached is not None and cached[0] == cache_key:
+            _key, etag, payload = cached
+            headers = {"ETag": etag, "Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+            if _etag_matches(request.headers.get("if-none-match"), etag):
+                return Response(status_code=304, headers=headers)
+            return Response(content=payload, media_type="application/json", headers=headers)
+
     from dataclasses import replace
 
-    from anteroom.models.marketplace_listing import LIVE_STATES
     from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
     from anteroom.services import bundles
     from anteroom.services.inventory_analytics import read_analytics_inputs, rows_from_inputs
@@ -128,7 +263,7 @@ def list_conversations(db: Session = Depends(get_db)):
     drift = DriftReader(db, live_conv_ids=live_conv_ids, base_prices=base_prices)
     floor_hits = PriceFloorReader(db, conv_ids=floor_conv_ids)
     bundle_info = bundles.bundle_summaries(db, {c.id for c in conversations})
-    return [
+    result = [
         _conv_response(c, {
             **_extras(
                 _cover_photo_url(covers.get(c.id)), facets.get(c.id), revisions.get(c.id), c.id in unsent,
@@ -142,6 +277,16 @@ def list_conversations(db: Session = Depends(get_db)):
         }, parsed_notes=parsed_notes.get(c.id))
         for c in conversations
     ]
+    payload = _SUMMARY_LIST_ADAPTER.dump_json(_SUMMARY_LIST_ADAPTER.validate_python(result))
+    etag = f'"{hashlib.sha256(payload).hexdigest()[:24]}"'
+    after_key = _desktop_inventory_key(db)
+    if cache_key is not None and after_key is not None and after_key == cache_key:
+        with _DESKTOP_INVENTORY_LOCK:
+            _DESKTOP_INVENTORY_CACHE = (after_key, etag, payload)
+    headers = {"ETag": etag, "Cache-Control": "no-store", "Vary": "Accept-Encoding"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=payload, media_type="application/json", headers=headers)
 
 
 @router.get("/{conv_id}", response_model=Conversation, responses=NOT_FOUND)

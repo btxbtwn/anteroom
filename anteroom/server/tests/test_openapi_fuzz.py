@@ -152,12 +152,9 @@ def test_non_boolean_confirm_values_never_confirm_or_500(migrated_engine, bad_co
             )
         for name, res in (("auto-relist", r_relist), ("delist", r_delist), ("schedule", r_sched)):
             assert res.status_code != 404, f"{name} returned 404 (wrong endpoint path): {res.text[:200]}"
-            assert res.status_code < 500, f"{name} with confirm={bad_confirm!r} returned 500: {res.text[:200]}"
-            # Falsy or unparseable non-boolean values must always be rejected with 4xx.
-            if bad_confirm not in ("true", "True", "yes", "1", 1):
-                assert 400 <= res.status_code < 500, (
-                    f"{name} unexpectedly accepted confirm={bad_confirm!r}: {res.status_code}"
-                )
+            assert 400 <= res.status_code < 500, (
+                f"{name} unexpectedly accepted confirm={bad_confirm!r}: {res.status_code}"
+            )
     finally:
         app.dependency_overrides.clear()
 

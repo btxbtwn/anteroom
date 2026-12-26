@@ -20,7 +20,7 @@ export function normalizeExpenseLabel(raw: string): string | null {
 }
 
 export function validateExpenseLabel(raw: string): string | null {
-  const cleaned = raw.trim().replace(/\s+/g, " ");
+  const cleaned = normalizeExpenseLabel(raw);
   if (!cleaned) return null;
   if (cleaned.includes(",")) return "Label cannot contain a comma.";
   if (cleaned.length > MAX_EXPENSE_LABEL_LENGTH) {
@@ -49,12 +49,13 @@ export function resolveItemLabelCost(
 ): ResolvedItemCost {
   const byKey = new Map<string, LabelPoolSummary>();
   for (const pool of pools) {
-    byKey.set(pool.key.trim().replace(/\s+/g, " ").toLowerCase(), pool);
+    const key = normalizeExpenseLabel(pool.key)?.toLowerCase();
+    if (key) byKey.set(key, pool);
   }
   const seen = new Set<string>();
   const matchingPools: LabelPoolSummary[] = [];
   for (const label of labels) {
-    const key = label.trim().replace(/\s+/g, " ").toLowerCase();
+    const key = normalizeExpenseLabel(label)?.toLowerCase();
     if (!key || seen.has(key)) continue;
     const pool = byKey.get(key);
     if (pool) {
@@ -90,38 +91,15 @@ export function resolveItemLabelCost(
     );
   }
 
-  if (hasManualCost) {
-    return {
-      matchingPools,
-      primaryPool,
-      hasMultipleLinkedLabels,
-      hasManualCost: true,
-      manualCostValue,
-      effectiveCost: manualCostValue,
-      source: "manual",
-      warnings,
-    };
-  }
-  if (primaryPool && primaryPool.cost_per_unit != null) {
-    return {
-      matchingPools,
-      primaryPool,
-      hasMultipleLinkedLabels,
-      hasManualCost: false,
-      manualCostValue: null,
-      effectiveCost: primaryPool.cost_per_unit,
-      source: "label",
-      warnings,
-    };
-  }
+  const labelCost = primaryPool?.cost_per_unit ?? null;
   return {
     matchingPools,
     primaryPool,
     hasMultipleLinkedLabels,
-    hasManualCost: false,
-    manualCostValue: null,
-    effectiveCost: null,
-    source: null,
+    hasManualCost,
+    manualCostValue,
+    effectiveCost: manualCostValue ?? labelCost,
+    source: hasManualCost ? "manual" : labelCost != null ? "label" : null,
     warnings,
   };
 }

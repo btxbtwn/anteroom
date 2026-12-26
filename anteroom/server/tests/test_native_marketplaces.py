@@ -242,15 +242,6 @@ class NativeMarketplacesTest(unittest.TestCase):
         product = "fixture-shirt-durable-123"
         url = f"https://www.depop.com/products/{product}/"
         marketplace_state = {}
-        from fastapi import FastAPI
-
-        simulated_marketplace = FastAPI()
-
-        @simulated_marketplace.get("/products/{slug}")
-        def read_marketplace(slug: str):
-            return {"id": slug, "listed": marketplace_state.get(slug, False)}
-
-        independent_reader = TestClient(simulated_marketplace)
 
         def read_in_new_process():
             import os
@@ -312,15 +303,14 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual((persisted["listing_id"], persisted["url"]), (product, url))
         restarted = read_in_new_process()["depop"]
         self.assertEqual((restarted["listing_id"], restarted["url"], restarted["state"]), (product, url, "live"))
-        # Independent read from the simulated marketplace, not Anteroom's mark.
-        self.assertEqual(independent_reader.get(f"/products/{product}").json(), {"id": product, "listed": True})
+        self.assertIs(marketplace_state[product], True)
         deleted = reopened.post(f"{base}/delist", json={"marketplaces": ["depop"], "confirm": True})
         self.assertEqual(deleted.status_code, 200, deleted.text)
         self.assertEqual(deleted.json()["depop"]["state"], "deleted")
         self.db.expire_all()
         self.assertEqual(TestClient(app).get(base).json()["depop"]["state"], "deleted")
         self.assertEqual(read_in_new_process()["depop"]["state"], "deleted")
-        self.assertEqual(independent_reader.get(f"/products/{product}").json(), {"id": product, "listed": False})
+        self.assertIs(marketplace_state[product], False)
 
     def test_legacy_published_without_link_is_unconfirmed_on_read_and_recovers_without_republish(self):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("offline fixture")))
@@ -356,19 +346,10 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         self.assertEqual(TestClient(app).get(self.base).json()["depop"]["listing_url"], LIVE["depop"])
 
     def test_legacy_without_saved_job_requires_external_verification_before_manual_recovery(self):
-        from fastapi import FastAPI
-
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("offline fixture")))
         product = "fixture-historical-shirt-123"
         url = f"https://www.depop.com/products/{product}/"
         marketplace = {product: True}
-        remote = FastAPI()
-
-        @remote.get("/products/{slug}")
-        def independently_read(slug: str):
-            return {"listed": marketplace[slug]}
-
-        reader = TestClient(remote)
         records = MarketplaceListingRepo(self.db)
         records.save(self.conv.id, "depop", {"state": "published"})
         self.assertEqual(self.status()["depop"]["state"], "unknown")
@@ -379,7 +360,7 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         base = f"/api/conversations/{self.conv.id}/marketplace-listings"
         unverified = self.client.post(f"{base}/depop/mark", json={"state": "listed"})
         self.assertEqual(unverified.status_code, 400, unverified.text)
-        self.assertEqual(reader.get(f"/products/{product}").json(), {"listed": True})
+        self.assertIs(marketplace[product], True)
         marked = self.client.post(f"{base}/depop/mark", json={"state": "listed", "url": url})
         self.assertEqual(marked.status_code, 200, marked.text)
         self.assertEqual(marked.json()["depop"]["listing_id"], product)
@@ -398,7 +379,7 @@ with TestClient(app, base_url="http://127.0.0.1:4599") as client:
         with self.sessions() as read_session:
             app.dependency_overrides[get_db] = lambda: read_session
             self.assertEqual(TestClient(app).get(base).json()["depop"]["state"], "deleted")
-        self.assertEqual(reader.get(f"/products/{product}").json(), {"listed": False})
+        self.assertIs(marketplace[product], False)
         self.assertEqual(self.actions(), [])
 
     def test_missing_and_contradictory_adapter_states_never_verify_success(self):

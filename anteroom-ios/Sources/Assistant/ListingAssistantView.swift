@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 struct ListingAssistantView: View {
@@ -8,7 +7,6 @@ struct ListingAssistantView: View {
     @State private var runID = UUID()
     @State private var stopping = false
     @State private var confirmRegenerate = false
-    @State private var picked: [PhotosPickerItem] = []
     @State private var following = true
     @State private var hasCopy: Bool
     @State private var autoGenerate: Bool
@@ -212,26 +210,7 @@ struct ListingAssistantView: View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 8) {
             progressBar
-            if !model.attachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(model.attachments) { attachment in
-                            ZStack(alignment: .topTrailing) {
-                                if let image = UIImage(data: attachment.preview) {
-                                    Image(uiImage: image).resizable().scaledToFill()
-                                        .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 6))
-                                }
-                                Button("Remove image", systemImage: "xmark.circle.fill") {
-                                    model.attachments.removeAll { $0.id == attachment.id }
-                                }
-                                .labelStyle(.iconOnly)
-                                .foregroundStyle(.white, .black.opacity(0.6))
-                                .frame(width: 32, height: 32)
-                            }
-                        }
-                    }
-                }
-            }
+            AssistantAttachmentStrip(attachments: $model.attachments)
             // The web's composer: the message on top, its tools along the bottom.
             VStack(alignment: .leading, spacing: 0) {
                 TextField("Ask about this listing", text: $model.text, axis: .vertical)
@@ -244,12 +223,8 @@ struct ListingAssistantView: View {
                     .disabled(model.isWorking)
                 HStack(spacing: 4) {
                     if model.attachmentsAvailable {
-                        PhotosPicker(selection: $picked, maxSelectionCount: max(1, 6 - model.attachments.count), matching: .images) {
-                            Image(systemName: "paperclip").foregroundStyle(WorkspaceStyle.mutedText)
-                        }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .disabled(model.isWorking || model.attachments.count >= 6)
-                        .accessibilityLabel("Attach images, \(model.attachments.count) of 6")
+                        AssistantPhotoPicker(attachments: $model.attachments, error: $model.error)
+                            .disabled(model.isWorking)
                     }
                     Spacer()
                     ComposerSendButton(
@@ -269,15 +244,7 @@ struct ListingAssistantView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .workspaceComposerBar()
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            picked = []
-            Task {
-                for item in items {
-                    if let data = try? await item.loadTransferable(type: Data.self) { await model.attach(data) }
-                }
-            }
-        }
+
     }
 
     private func start(_ action: AssistantAction) {

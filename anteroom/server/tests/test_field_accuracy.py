@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from anteroom.services.fill_log import FULL_OPTION_LIMIT, canonical_option, prompt_options
+from anteroom.models.listing_values import canonical_option
+from anteroom.services.fill_log import FULL_OPTION_LIMIT, prompt_options
 from anteroom.services.listing_generate import format_photo_analysis
 
 

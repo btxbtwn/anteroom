@@ -90,9 +90,6 @@ def test_finished_runner_logs_kind_wait_outcome_and_peak_without_seller(caplog, 
     monkeypatch.setenv("ANTEROOM_CLOUD_MARKETPLACES", "poshmark")
     monkeypatch.setenv("ANTEROOM_PROCESS_ROLE", "worker")
 
-    async def creds(*_args):
-        return ({"cookies": [], "user_agent": "UA"}, "", 1)
-
     async def runner(marketplace, seller_id, job_id, run_payload, timeout):
         state = worker_pressure.runner_state()
         assert state["running"] == {"marketplace.delete": 1}

@@ -403,14 +403,11 @@ def _automation_note(payload: dict | None) -> str:
 
 
 def message_view(row: AssistantMessage) -> dict[str, Any]:
-    created = row.created_at
-    if created is not None and created.tzinfo is None:
-        created = created.replace(tzinfo=UTC)
     return {
         "id": row.id,
         "role": row.role,
         "text": row.text,
-        "created_at": created.isoformat() if created else None,
+        "created_at": _iso(row.created_at),
         "changes": row.changes,
         "automation": row.automation,
         "visuals": row.visuals,
@@ -840,10 +837,13 @@ async def answer(
         messages += [{"role": "assistant", "content": reply[:lookups[-1].end]}, {"role": "user", "content": result}]
 
 
+def _lookup_comment(sql: str) -> str:
+    first = sql.lstrip().splitlines()[0].strip() if sql.strip() else ""
+    return first[2:].strip(" .")[:80] if first.startswith("--") else ""
+
+
 def _lookup_heading(lookup: Lookup) -> str:
-    first = lookup.body.lstrip().splitlines()[0].strip() if lookup.body.strip() else ""
-    words = first[2:].strip(" .") if first.startswith("--") else ""
-    return words[:80] if words else _lookup_name(lookup.body)
+    return _lookup_comment(lookup.body) or _lookup_name(lookup.body)
 
 
 def _combined(batch: list[Lookup], results: list[str], skipped: int) -> str:
@@ -902,24 +902,11 @@ def find_lookups(reply: str) -> list[Lookup]:
     return found
 
 
-def find_lookup(reply: str) -> Lookup | None:
-    """The first lookup block in a reply, wherever it sits, or None when the reply is an answer."""
-    found = find_lookups(reply)
-    return found[0] if found else None
-
-
-def lookup_sql(reply: str) -> str | None:
-    """The query a reply asks for, or None when it asks for none (an empty block is still a request)."""
-    lookup = find_lookup(reply)
-    return lookup.body if lookup is not None and lookup.kind == "sql" else None
-
-
 def lookup_label(lookup: Lookup | str) -> str:
     """What the seller sees while a lookup runs: the model's own first-line comment."""
     sql = lookup.body if isinstance(lookup, Lookup) else lookup
-    first = sql.lstrip().splitlines()[0].strip() if sql.strip() else ""
-    words = first[2:].strip(" .") if first.startswith("--") else ""
-    return f"Looking up {words[:80]}…" if words else "Looking up more detail…"
+    words = _lookup_comment(sql)
+    return f"Looking up {words}…" if words else "Looking up more detail…"
 
 
 def _run_sql(shop: Shop, body: str) -> str:
@@ -1067,6 +1054,10 @@ def run_lookup(lookups: sqlite3.Connection, sql: str) -> str:
     for row in rows[:LOOKUP_ROWS]:
         line = " | ".join("" if value is None else str(value).replace("\n", " ") for value in row)
         if used + len(line) > LOOKUP_CHARS:
+            if not lines:
+                lines.append(line[:LOOKUP_CHARS])
+                return "\n".join(["Lookup result (first row truncated at character limit, select fewer columns):",
+                                  header, *lines])
             break
         lines.append(line)
         used += len(line) + 1
@@ -1155,6 +1146,7 @@ def _records(
     from anteroom.models.conversation import Conversation
     from anteroom.models.listing import Listing, ListingRevision
     from anteroom.services import size_audit
+    from anteroom.services.listing_generate import using_ebay_size_choices
     from anteroom.services.vendoo_import import parse_notes, split_vendoo_labels
 
     listings: dict[str, Any] = {}
@@ -1191,7 +1183,7 @@ def _records(
     records = []
     detail_rows = []
     seen_details: set[str] = set()
-    with size_audit.with_ebay_size_choices(ebay_size_choices):
+    with using_ebay_size_choices(ebay_size_choices):
         for item in _ordered(rows):
             listing = listings.get(item.conversation_id)
             listing = listing if isinstance(listing, dict) else {}

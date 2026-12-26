@@ -298,10 +298,8 @@ jobs:
         run: |
           set -euo pipefail
           APP="release/Anteroom.app"
-          DETAIL="$(codesign -dv "$APP" 2>&1)"
-          echo "$DETAIL"
-          if [[ "$DETAIL" == *"not signed at all"* ]]; then
-            echo "Packaged app is unsigned." >&2
+          if ! DETAIL="$(codesign -dv "$APP" 2>&1)"; then
+            echo "Could not verify packaged app signature: $DETAIL" >&2
             exit 1
           fi
           if [[ "$DETAIL" == *"Signature=adhoc"* ]]; then
@@ -310,7 +308,7 @@ jobs:
           fi
           PYTHON_FW="$APP/Contents/Frameworks/Python.framework/Versions/3.12/Python"
           if [[ -f "$PYTHON_FW" ]]; then
-            APP_TEAM="$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)"
+            APP_TEAM="$(printf '%s\n' "$DETAIL" | sed -n 's/^TeamIdentifier=//p' | head -1)"
             PY_TEAM="$(codesign -dv "$PYTHON_FW" 2>&1 | sed -n 's/^TeamIdentifier=//p' | head -1)"
             echo "App TeamIdentifier=${APP_TEAM:-none}"
             echo "Python TeamIdentifier=${PY_TEAM:-none}"

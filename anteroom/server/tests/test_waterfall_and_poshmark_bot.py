@@ -107,7 +107,7 @@ class WaterfallAndPoshmarkBotTest(unittest.TestCase):
                 "minimum_price": "25.00",
                 "waterfall_steps": [
                     {"discount_percent": 10, "delay_minutes": 15},
-                    {"discount_percent": 15, "delay_minutes": 1440},
+                    {"discount_percent": 15, "delay_minutes": 1440, "shipping_label": "Free"},
                     {"discount_percent": 20, "delay_minutes": 2880},
                 ],
             },
@@ -116,6 +116,7 @@ class WaterfallAndPoshmarkBotTest(unittest.TestCase):
         data = res.json()
         self.assertFalse(data["enabled"])
         self.assertEqual(len(data["waterfall_steps"]), 3)
+        self.assertEqual(data["waterfall_steps"][1]["shipping_label"], "Free")
         self.assertEqual(data["waterfall_steps"][2]["discount_percent"], 20)
 
     def test_ebay_waterfall_stepping_and_policy_persistence(self):
@@ -537,7 +538,7 @@ class WaterfallAndPoshmarkBotTest(unittest.TestCase):
             timezone="UTC",
             next_run_at=_now() - timedelta(minutes=1),
             waterfall_steps=[
-                {"step": 1, "discount_percent": 10, "delay_minutes": 30},
+                {"step": 1, "discount_percent": 10, "delay_minutes": 30, "shipping_label": "Free"},
                 {"step": 2, "discount_percent": 15, "delay_minutes": 1440},
             ],
         )
@@ -550,7 +551,7 @@ class WaterfallAndPoshmarkBotTest(unittest.TestCase):
             send.price_cents = 5000
             send.offer_price_cents = 4500
             send.floor_cents = 1000
-            send.shipping_options = []
+            send.shipping_options = [{"id": "free", "label": "Free"}]
 
         perform_mock = AsyncMock(return_value={"state": "done"})
 
@@ -589,6 +590,7 @@ class WaterfallAndPoshmarkBotTest(unittest.TestCase):
             assert run3 is not None
             self.assertEqual(run3.sent, 1)
             perform_mock.assert_awaited_once()
+            self.assertEqual(perform_mock.await_args.args[1], "free")
 
     def test_abandoned_account_send_releases_follow_budget_while_unknown_keeps_it(self):
         # Finding #23: _abandon_account_send clears follow_budget to zero (not None!) so subsequent runs aren't blocked

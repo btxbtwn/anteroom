@@ -20,25 +20,9 @@ enum PushNotificationPolicy {
         preferencesEnabled && permissionGranted
     }
 
-    static func shouldRequestToken(
-        preferencesEnabled: Bool, permissionGranted: Bool, storedToken: String?
-    ) -> Bool {
-        canRegister(preferencesEnabled: preferencesEnabled, permissionGranted: permissionGranted)
-            && PushDeviceToken.normalized(storedToken ?? "") == nil
-    }
-
-    /// Registering for remote notifications must also refresh a token that may
-    /// have rotated or been removed by APNs.
-    static func shouldRefreshRemoteRegistration(preferencesEnabled: Bool, permissionGranted: Bool) -> Bool {
-        canRegister(preferencesEnabled: preferencesEnabled, permissionGranted: permissionGranted)
-    }
-
-    static func shouldUnregisterOnPermissionLoss(storedToken: String?, permissionGranted: Bool) -> Bool {
-        PushDeviceToken.normalized(storedToken ?? "") != nil && !permissionGranted
-    }
-
-    static func shouldUnregisterOnSignOut(storedToken: String?) -> Bool {
-        PushDeviceToken.normalized(storedToken ?? "") != nil
+    /// A failed settings load leaves the preference unknown. Revoked permission still requires cleanup.
+    static func shouldUnregister(preferencesEnabled: Bool?, permissionGranted: Bool, hasToken: Bool) -> Bool {
+        hasToken && (!permissionGranted || preferencesEnabled == false)
     }
 
     static func shouldSendToken(

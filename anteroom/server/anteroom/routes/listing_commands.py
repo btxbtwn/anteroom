@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from decimal import InvalidOperation
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -116,8 +117,17 @@ async def set_price(conv_id: str, body: SetPriceBody):
 
     if body.push and sandbox.enabled():
         raise HTTPException(403, sandbox.LISTING_DETAIL)
-    if body.price <= 0:
-        raise HTTPException(400, "Enter a price greater than zero.")
+    from anteroom.services.seller_overrides import money
+
+    for amount in (body.price, body.marketplace_price):
+        if amount is None:
+            continue
+        try:
+            rounded = money(amount)
+        except InvalidOperation:
+            rounded = None
+        if rounded is None or rounded <= 0:
+            raise HTTPException(400, "Enter a price greater than zero.")
     market = str(body.marketplace or "").strip().lower()
     if body.push and market not in _PUSHABLE:
         raise HTTPException(400, f"Name the marketplace to update: one of {', '.join(_PUSHABLE)}.")

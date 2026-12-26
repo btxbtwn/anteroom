@@ -119,7 +119,6 @@ def test_weekly_review_discloses_missing_data_and_hides_buyer_details(alerts_db)
             "currency": "USD", "item_revenue": "50.00", "shipping_credit": "0.00",
             "refunds": "0.00", "fees": None, "shipping_cost": "4.00", "item_cost": None,
         })
-        from anteroom.services.sales_ledger import order_basis
         sale.financials = {**sale.financials, "order_basis": order_basis(sale)}
         db.add(sale)
         db.commit()
@@ -129,14 +128,10 @@ def test_weekly_review_discloses_missing_data_and_hides_buyer_details(alerts_db)
     assert "Missing data" in mail.text
     assert "1 sales have incomplete" in mail.text
     assert "1 active listings lack cost" in mail.text
-    assert "buyer-private" not in mail.text and "buyer-private" not in text_html(mail)
+    assert "buyer-private" not in mail.text and "buyer-private" not in (mail.html or "")
     with alerts_db() as db:
         message = db.scalar(select(AssistantMessage))
         assert message is not None and "1 of 1 active listings have no recorded cost" in message.text
-
-
-def text_html(mail):
-    return mail.html or ""
 
 
 def test_weekly_review_build_failure_is_recorded_once_and_not_silently_retried(alerts_db, monkeypatch):
@@ -192,7 +187,6 @@ def test_weekly_review_keeps_currencies_separate_and_flags_missing_shipping_cred
             "currency": "USD", "item_revenue": "50.00", "shipping_credit": None,
             "refunds": "0.00", "fees": "5.00", "shipping_cost": "4.00", "item_cost": "10.00",
         })
-        from anteroom.services.sales_ledger import order_basis
         missing.financials = {**missing.financials, "order_basis": order_basis(missing)}
         cad = _sale("cad-1", NOW - timedelta(days=2), financials={
             "currency": "CAD", "item_revenue": "100.00", "shipping_credit": "5.00",
@@ -214,7 +208,7 @@ def test_weekly_review_keeps_currencies_separate_and_flags_missing_shipping_cred
         assert message is not None and "1 of 2 sales have incomplete" in message.text
 
 
-def test_weekly_review_counts_only_currently_unresolved_offer_states(alerts_db, monkeypatch):
+def test_weekly_review_counts_only_currently_unresolved_offer_states(alerts_db):
     from anteroom.models.listing_promotion import ListingPromotion
 
     _set_preferences(

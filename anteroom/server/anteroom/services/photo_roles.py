@@ -78,8 +78,6 @@ def classify_view(view: str | None) -> str:
         return TAG
     if _WHOLE_RE.search(text):
         return FULL
-    if _TAG_RE.search(text):
-        return TAG
     if _PART_RE.search(text):
         return CLOSEUP
     return FULL

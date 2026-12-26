@@ -14,7 +14,6 @@ from anteroom.services.hosted_logging import HostedFormatter
 
 def test_correlation_id_sanitization_and_binding() -> None:
     assert correlation.current_correlation_id() is None
-    assert correlation.outbound_headers() == {}
 
     # Valid IDs pass through; injection attempts or short strings are rejected.
     assert correlation.sanitize_correlation_id("corr-1234567890abcdef") == "corr-1234567890abcdef"
@@ -27,11 +26,11 @@ def test_correlation_id_sanitization_and_binding() -> None:
     with correlation.bind_correlation_id("corr-abcdef0123456789") as cid:
         assert cid == "corr-abcdef0123456789"
         assert correlation.current_correlation_id() == cid
-        assert correlation.ensure_correlation_id("ignored-fallback") == cid
-        assert correlation.outbound_headers() == {correlation.CORRELATION_HEADER: cid}
 
     assert correlation.current_correlation_id() is None
-    minted = correlation.ensure_correlation_id("bad\nheader")
+    with correlation.bind_correlation_id("bad\nheader") as minted:
+        assert correlation.current_correlation_id() == minted
+    assert correlation.current_correlation_id() is None
     assert minted.startswith("corr-")
     assert len(minted) == len("corr-") + 16
 

@@ -39,16 +39,21 @@ def test_ebay_form_fixed_price_does_not_require_auction_start_price(ebay_tree): 
          "label": "Reserve price (optional) — fees apply", "input_type": "number", "required": False,
          "section": "Pricing"},
     ]}
-    with SessionLocal() as db:
-        repo = ListingRepo(db)
-        revision = repo.get_revision(repo.get_current(conv_id).current_revision_id)
-        listing = native_contract.copy_listing(revision.listing_json)
-        listing.setdefault("direct_category_ids", {})["ebay"] = "11483"
-        listing["ebay_specifics"] = {"Brand": "Levi's", "listingFormat": "FIXED_PRICE", "listingDuration": "GTC"}
-        listing[native_contract.KEY] = native_contract.capture(listing, {"ebay": form}, ["ebay"])
-        listing_persistence.save_revision(db, conv_id, listing, "native_schema",
-                                          parent_revision_id=revision.id, expected_revision_id=revision.id)
-        db.commit()
+
+    def save_format(listing_format, duration):
+        with SessionLocal() as db:
+            repo = ListingRepo(db)
+            revision = repo.get_revision(repo.get_current(conv_id).current_revision_id)
+            listing = native_contract.copy_listing(revision.listing_json)
+            if listing_format == "FIXED_PRICE":
+                listing.setdefault("direct_category_ids", {})["ebay"] = "11483"
+            listing["ebay_specifics"] = {"Brand": "Levi's", "listingFormat": listing_format, "listingDuration": duration}
+            listing[native_contract.KEY] = native_contract.capture(listing, {"ebay": form}, ["ebay"])
+            listing_persistence.save_revision(db, conv_id, listing, "native_schema",
+                                              parent_revision_id=revision.id, expected_revision_id=revision.id)
+            db.commit()
+
+    save_format("FIXED_PRICE", "GTC")
 
     fixed_res, is_error = _call_tool(client, "get_marketplace_form", {"conversation_id": conv_id, "marketplace": "ebay"})
     assert not is_error, fixed_res
@@ -57,15 +62,7 @@ def test_ebay_form_fixed_price_does_not_require_auction_start_price(ebay_tree): 
     assert fixed_rows["ebay_specifics.auctionStartPrice"]["required"] is False
 
     # Switch to AUCTION without auctionStartPrice: now it must be required and missing.
-    with SessionLocal() as db:
-        repo = ListingRepo(db)
-        revision = repo.get_revision(repo.get_current(conv_id).current_revision_id)
-        listing = native_contract.copy_listing(revision.listing_json)
-        listing["ebay_specifics"] = {"Brand": "Levi's", "listingFormat": "AUCTION", "listingDuration": "DAYS_7"}
-        listing[native_contract.KEY] = native_contract.capture(listing, {"ebay": form}, ["ebay"])
-        listing_persistence.save_revision(db, conv_id, listing, "native_schema",
-                                          parent_revision_id=revision.id, expected_revision_id=revision.id)
-        db.commit()
+    save_format("AUCTION", "DAYS_7")
     auction_res, is_error = _call_tool(client, "get_marketplace_form", {"conversation_id": conv_id, "marketplace": "ebay"})
     assert not is_error, auction_res
     assert auction_res["missing_required"] == ["ebay_specifics.auctionStartPrice"]
