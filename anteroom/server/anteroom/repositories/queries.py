@@ -528,11 +528,18 @@ class ListingRepo:
         self.db.flush()
         return revision
 
+    def _rollback_for_conflict(self) -> None:
+        # Inside ``with db.begin_nested():``, calling ``self.db.rollback()`` would roll
+        # back the entire outer transaction instead of just the savepoint; let the
+        # nested context manager roll back only its savepoint on ``RevisionConflict``.
+        if not self.db.in_nested_transaction():
+            self.db.rollback()
+
     def set_current_revision(self, conv_id: str, revision_id: str, *, expected_revision_id: str | None = None) -> None:
         listing = self.db.query(Listing).filter(Listing.conversation_id == conv_id).first()
         if expected_revision_id == "":
             if listing is not None and listing.current_revision_id is not None:
-                self.db.rollback()
+                self._rollback_for_conflict()
                 raise RevisionConflict("This listing changed since you reviewed it")
             if listing is None:
                 listing = Listing(conversation_id=conv_id, current_revision_id=revision_id)
@@ -540,21 +547,21 @@ class ListingRepo:
                 try:
                     self.db.flush()
                 except IntegrityError as exc:
-                    self.db.rollback()
+                    self._rollback_for_conflict()
                     raise RevisionConflict("This listing changed since you reviewed it") from exc
             else:
                 result = self.db.execute(update(Listing).where(
                     Listing.conversation_id == conv_id, Listing.current_revision_id.is_(None),
                 ).values(current_revision_id=revision_id))
                 if type_cast(CursorResult, result).rowcount != 1:
-                    self.db.rollback()
+                    self._rollback_for_conflict()
                     raise RevisionConflict("This listing changed since you reviewed it")
         elif expected_revision_id is not None:
             result = self.db.execute(update(Listing).where(
                 Listing.conversation_id == conv_id, Listing.current_revision_id == expected_revision_id,
             ).values(current_revision_id=revision_id))
             if type_cast(CursorResult, result).rowcount != 1:
-                self.db.rollback()
+                self._rollback_for_conflict()
                 raise RevisionConflict("This listing changed since you reviewed it")
         elif listing:
             listing.current_revision_id = revision_id
