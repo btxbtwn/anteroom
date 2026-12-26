@@ -6,6 +6,10 @@ file: Settings → General → About → What's new.
 
 Entry format: `## <version> — <YYYY-MM-DD>` followed by bullets.
 
+## 0.1.1708 — 2026-12-26
+
+- Cache marketplace category trees and dropdown options on the device with `ETag` revalidation so reloading the listing editor skips re-downloading unchanged catalog data.
+
 ## 0.1.1707 — 2026-12-26
 
 - Sped up AI Studio photo saves and reduced storage usage by reusing the saved studio image directly instead of re-downloading, re-encoding, and uploading a duplicate copy.
