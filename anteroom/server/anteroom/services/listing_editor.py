@@ -76,7 +76,11 @@ def prepared_listing(
 
     unlock = {str(path).strip() for path in (unlock_fields or ()) if str(path).strip()}
     previous_for_prepare = _without_locks(previous, unlock)
-    updated = copy.deepcopy(listing)
+    # _native_forms is read-only inside prepared_listing; avoid deep-copying 16-200 KB form blobs per edit.
+    updated = {
+        key: (value if key == "_native_forms" else copy.deepcopy(value))
+        for key, value in listing.items()
+    }
     _drop_locks(updated, unlock)
     reject_corrupt_listing(updated)
     keep_direct_categories(previous, updated)

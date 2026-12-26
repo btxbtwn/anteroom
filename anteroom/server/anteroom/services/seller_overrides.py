@@ -930,7 +930,12 @@ def prepare_user_listing(previous: dict | None, submitted: dict, *, notes: dict 
     """Apply one seller save: locks, followed prices, Depop style chips, measurements."""
     from anteroom.services.depop_measurements import sync_depop_measurements
 
-    previous = copy.deepcopy(previous) if isinstance(previous, dict) else {}
+    # _native_forms is never mutated on previous; avoid deep-copying large form blobs per save.
+    previous = (
+        {key: (value if key == "_native_forms" else copy.deepcopy(value)) for key, value in previous.items()}
+        if isinstance(previous, dict)
+        else {}
+    )
     if not isinstance(submitted, dict):
         return submitted
     expand_depop_multi(previous)

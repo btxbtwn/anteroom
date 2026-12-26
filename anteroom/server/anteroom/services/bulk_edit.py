@@ -18,11 +18,15 @@ from typing import Any, Literal, cast
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from anteroom.domain.marketplaces import DirectMarketplace, MARKETPLACE_DISPLAY_NAMES
+from anteroom.models.background_task import BackgroundTask
 from anteroom.models.catalog import CategoryTreeNode
 from anteroom.models.conversation import Conversation
+from anteroom.models.job import ACTIVE_JOB_STATUSES, Job
+from anteroom.models.listing import Listing, ListingRevision
 from anteroom.models.listing_values import marketplace_dropdown_forms
 from anteroom.models.schema import VALID_CONDITIONS
 from anteroom.repositories.queries import ListingRepo
@@ -534,10 +538,18 @@ def resolve_extras(edits: Edits) -> dict:
     return extras
 
 
+def _copy_listing_shallow_forms(listing: dict) -> dict:
+    """Deep-copy a listing dict while sharing the read-only ``_native_forms`` tree."""
+    return {
+        key: (value if key == "_native_forms" else copy.deepcopy(value))
+        for key, value in listing.items()
+    }
+
+
 def edit_values(listing: dict, edits: Edits, categories: dict | None = None, extras: dict | None = None) -> dict:
     from anteroom.services import pricing_rules, shipping_presets
 
-    updated = copy.deepcopy(listing)
+    updated = _copy_listing_shallow_forms(listing)
     for field, value in edits.values.model_dump(exclude_unset=True).items():
         if field == "price":
             updated = apply_price_to_listing(updated, value)
@@ -840,7 +852,12 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
 
     if changed_paths:
         try:
-            validation = validate_listing(copy.deepcopy(after), 0, require_photos=False)
+            # _native_forms is read-only inside validate_listing; avoid deep-copying 16-200 KB form blobs per item.
+            validation_copy = {
+                k: (v if k == "_native_forms" else copy.deepcopy(v))
+                for k, v in after.items()
+            }
+            validation = validate_listing(validation_copy, 0, require_photos=False)
         except Exception:  # field checks already ran; validation is extra detail
             validation = None
         if validation is not None:
@@ -862,13 +879,79 @@ def _field_issues(db: Session, before: dict, after: dict, edits: Edits) -> list[
 
 
 def preview(db: Session, body: PreviewRequest) -> dict:
+    """Preview bulk edits across up to 300 items with batch-preloaded DB state."""
+    from anteroom.repositories.marketplace_listings import MarketplaceListingRepo
+    from anteroom.services import activity
+    from anteroom.services.background_tasks import ACTIVE as ACTIVE_TASK_STATUSES
+    from anteroom.services.native_marketplaces import _running as _marketplace_running
+    from anteroom.services.price_markdown import listing_busy as _default_listing_busy
+    from anteroom.services.streaming import active_generation
+
+    use_custom_busy = listing_busy is not _default_listing_busy
+
     categories = resolve_categories(db, body.edits)
     extras = resolve_extras(body.edits)
+    unique_ids = list(dict.fromkeys(body.conversation_ids))
+    if not unique_ids:
+        return {"rows": []}
+
+    convs = {
+        conv.id: conv
+        for conv in db.query(Conversation).filter(Conversation.id.in_(unique_ids)).populate_existing().all()
+    }
+    present_ids = list(convs)
+    active_tasks: set[str] = set()
+    active_jobs: set[str] = set()
+    records_by_conv: dict[str, dict] = {}
+    revisions_by_conv: dict[str, ListingRevision] = {}
+    if present_ids:
+        active_tasks = {
+            cid for cid in db.scalars(
+                select(BackgroundTask.conversation_id)
+                .where(BackgroundTask.conversation_id.in_(present_ids), BackgroundTask.status.in_(ACTIVE_TASK_STATUSES))
+                .distinct()
+            )
+            if cid is not None
+        }
+        active_jobs = {
+            cid for cid in db.scalars(
+                select(Job.conversation_id)
+                .where(Job.conversation_id.in_(present_ids), Job.status.in_(ACTIVE_JOB_STATUSES))
+                .distinct()
+            )
+            if cid is not None
+        }
+        records_by_conv = MarketplaceListingRepo(db).for_conversations(present_ids)
+        for conv_id, rev in db.execute(
+            select(Listing.conversation_id, ListingRevision)
+            .join(ListingRevision, ListingRevision.id == Listing.current_revision_id)
+            .where(Listing.conversation_id.in_(present_ids))
+        ):
+            revisions_by_conv[conv_id] = rev
+
     rows = []
-    for conv_id in dict.fromkeys(body.conversation_ids):
+    for conv_id in unique_ids:
         row = {"conversation_id": conv_id, "title": "Unavailable listing", "changes": [], "issues": [], "skip_reason": None}
         try:
-            conv, revision = _read(db, conv_id)
+            conv = convs.get(conv_id)
+            if conv is None:
+                raise ValueError("It is no longer in Anteroom")
+            is_busy = (
+                bool(listing_busy(conv_id, db))
+                if use_custom_busy
+                else (
+                    conv_id in active_tasks
+                    or conv_id in active_jobs
+                    or active_generation(conv_id)
+                    or activity.running(conv_id)
+                    or any(_marketplace_running(db, rec) for rec in records_by_conv.get(conv_id, {}).values())
+                )
+            )
+            if is_busy:
+                raise ValueError(BUSY)
+            revision = revisions_by_conv.get(conv_id)
+            if revision is None or not isinstance(revision.listing_json, dict):
+                raise ValueError("It has no saved listing fields yet")
             row["title"] = conv.title or "Untitled"
             updated = edited(revision.listing_json, body.edits, categories, extras, db=db)
             row.update(expected_revision_id=revision.id, expected_basis=basis(conv, revision.id), expected_result=digest(updated),
