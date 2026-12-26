@@ -655,9 +655,8 @@ export const api = {
       const form = new FormData();
       form.append("file", file);
       const response = await studioFetch(`${BASE}/conversations/${seg(convId)}/videos`, { method: "POST", body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The video could not be uploaded.");
-      return data;
+      if (!response.ok) throw new Error(errorMessage(await response.json().catch(() => null), "The video could not be uploaded."));
+      return response.json();
     },
   },
   backups: {
@@ -923,11 +922,6 @@ export const api = {
       try {
         return await postJson<{ ok: boolean; outcomes: AutoRelistLog[] }>("/automations/auto-relist/run");
       } catch (error) {
-        if (error instanceof ApiRequestError && error.status === 0) {
-          throw new Error(
-            "Could not reach the server while running due relists. Check the auto-relist log — the pass may still have finished.",
-          );
-        }
         if (error instanceof TypeError) {
           throw new Error(
             "Could not reach the server while running due relists. Check the auto-relist log — the pass may still have finished.",
@@ -1363,11 +1357,8 @@ export const api = {
       if (marketplace) form.append("marketplace", marketplace);
       return studioFetch(`${BASE}/conversations/${seg(convId)}/photos`, { method: "POST", body: form }).then(
         async (r) => {
-          const data = await r.json();
-          if (!r.ok) {
-            throw new Error(data.detail || `Upload failed: ${r.status}`);
-          }
-          return data;
+          if (!r.ok) throw new Error(errorMessage(await r.json().catch(() => null), `Upload failed: ${r.status}`));
+          return r.json();
         }
       );
     }),
@@ -1876,13 +1867,13 @@ export const api = {
       patchJson<HomeMutationResponse>(`/home/goals/${seg(goalId)}?timezone=${seg(timezone)}`, body),
     deleteGoal: (goalId: string, timezone = browserTimeZone()) =>
       del<HomeMutationResponse>(`/home/goals/${seg(goalId)}?timezone=${seg(timezone)}`),
-    dismissAttention: (itemKey: string, kind: string, _timezone = browserTimeZone()) =>
+    dismissAttention: (itemKey: string, kind: string) =>
       postJson<AttentionSnoozeResult>("/home/attention/dismiss", { item_key: itemKey, kind } satisfies AttentionSnoozeInput),
     resolveAttention: (item: Pick<AttentionItem, "key" | "kind" | "fingerprint">) =>
       postJson<AttentionResolveResult>("/home/attention/resolve", {
           item_key: item.key, kind: item.kind, fingerprint: item.fingerprint ?? "",
         } satisfies AttentionResolveInput),
-    restoreAttention: (itemKey: string, _timezone = browserTimeZone()) =>
+    restoreAttention: (itemKey: string) =>
       postJson<AttentionRestoreResult>("/home/attention/restore", { item_key: itemKey } satisfies AttentionRestoreInput),
     setAttentionPreferences: (hiddenKinds: AttentionKind[]) =>
       putJson<AttentionPreferencesResult>("/home/attention/preferences", { hidden_kinds: hiddenKinds } satisfies AttentionPreferencesInput),

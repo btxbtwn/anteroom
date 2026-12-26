@@ -3,7 +3,9 @@ import XCTest
 
 @MainActor
 final class AssistantCancellationTests: XCTestCase {
-    func testListingStreamCancellationDoesNotReportFailure() async throws {
+    private enum Scenario: Sendable { case cancelled, reconnect, savedChange }
+
+    private func stubListing(_ scenario: Scenario) {
         StubProtocol.answer([{ request in
             switch request.url?.path {
             case "/api/runtime":
@@ -11,13 +13,24 @@ final class AssistantCancellationTests: XCTestCase {
             case "/api/status":
                 return .init(status: 200, body: #"{"provider_configured":true}"#)
             case "/api/conversations/listing/activity":
-                return .init(status: 200, body: #"{"busy":false,"items":[]}"#)
+                // Idle on open, still working when the seller comes back, done after the resumed stream.
+                let calls = StubProtocol.requests.filter { $0.url?.path == request.url?.path }.count
+                return .init(status: 200, body: scenario == .reconnect && calls == 2 ? #"{"busy":true,"items":["Writing the title"]}"# : #"{"busy":false,"items":[]}"#)
             case "/api/conversations/listing/generate":
-                return .init(status: 0, body: "", failure: .cancelled)
+                if scenario == .savedChange { return .init(status: 200, body: "") }
+                let resumed = scenario == .reconnect && request.url?.query?.contains("resume=true") == true
+                return resumed ? .init(status: 200, body: "data: [DONE]\n\n") : .init(status: 0, body: "", failure: .cancelled)
+            case "/api/conversations/listing" where scenario == .savedChange:
+                // Saving the change unscheduled the draft on the server.
+                return .init(status: 200, body: #"{"id":"listing","status":"draft","created_at":"2026-11-25T10:00:00Z","updated_at":"2026-11-25T10:05:00Z","scheduled_publish_at":null}"#)
             default:
                 return .init(status: 200, body: "[]")
             }
         }])
+    }
+
+    func testListingStreamCancellationDoesNotReportFailure() async throws {
+        stubListing(.cancelled)
         let model = ListingAssistantModel(api: StubSignIn().api(), listingID: "listing")
         await model.load()
         XCTAssertTrue(model.canStart)
@@ -36,23 +49,7 @@ final class AssistantCancellationTests: XCTestCase {
     /// Back from a lock or a dropped connection, the listing assistant picks
     /// running work back up by itself (resume, never a second submission).
     func testReturningReconnectsToWorkStillRunning() async throws {
-        StubProtocol.answer([{ request in
-            switch request.url?.path {
-            case "/api/runtime":
-                return .init(status: 200, body: #"{"mode":"hosted","features":["generation"],"views":[],"marketplace_forms":[],"action_marketplaces":[]}"#)
-            case "/api/status":
-                return .init(status: 200, body: #"{"provider_configured":true}"#)
-            case "/api/conversations/listing/activity":
-                // Idle on open, still working when the seller comes back, done after the resumed stream.
-                let calls = StubProtocol.requests.filter { $0.url?.path == request.url?.path }.count
-                return .init(status: 200, body: calls == 2 ? #"{"busy":true,"items":["Writing the title"]}"# : #"{"busy":false,"items":[]}"#)
-            case "/api/conversations/listing/generate":
-                let resumed = request.url?.query?.contains("resume=true") == true
-                return resumed ? .init(status: 200, body: "data: [DONE]\n\n") : .init(status: 0, body: "", failure: .cancelled)
-            default:
-                return .init(status: 200, body: "[]")
-            }
-        }])
+        stubListing(.reconnect)
         let model = ListingAssistantModel(api: StubSignIn().api(), listingID: "listing")
         await model.load()
         await model.run(.generate)
@@ -68,20 +65,7 @@ final class AssistantCancellationTests: XCTestCase {
     }
 
     func testReturningWithNothingRunningSendsNothing() async throws {
-        StubProtocol.answer([{ request in
-            switch request.url?.path {
-            case "/api/runtime":
-                return .init(status: 200, body: #"{"mode":"hosted","features":["generation"],"views":[],"marketplace_forms":[],"action_marketplaces":[]}"#)
-            case "/api/status":
-                return .init(status: 200, body: #"{"provider_configured":true}"#)
-            case "/api/conversations/listing/activity":
-                return .init(status: 200, body: #"{"busy":false,"items":[]}"#)
-            case "/api/conversations/listing/generate":
-                return .init(status: 0, body: "", failure: .cancelled)
-            default:
-                return .init(status: 200, body: "[]")
-            }
-        }])
+        stubListing(.cancelled)
         let model = ListingAssistantModel(api: StubSignIn().api(), listingID: "listing")
         await model.load()
         await model.run(.generate)
@@ -95,23 +79,7 @@ final class AssistantCancellationTests: XCTestCase {
     }
 
     func testListingRunReadsTheScheduleAgainAfterSavingAChange() async throws {
-        StubProtocol.answer([{ request in
-            switch request.url?.path {
-            case "/api/runtime":
-                return .init(status: 200, body: #"{"mode":"hosted","features":["generation"],"views":[],"marketplace_forms":[],"action_marketplaces":[]}"#)
-            case "/api/status":
-                return .init(status: 200, body: #"{"provider_configured":true}"#)
-            case "/api/conversations/listing/activity":
-                return .init(status: 200, body: #"{"busy":false,"items":[]}"#)
-            case "/api/conversations/listing":
-                // Saving the change unscheduled the draft on the server.
-                return .init(status: 200, body: #"{"id":"listing","status":"draft","created_at":"2026-11-25T10:00:00Z","updated_at":"2026-11-25T10:05:00Z","scheduled_publish_at":null}"#)
-            case "/api/conversations/listing/generate":
-                return .init(status: 200, body: "")
-            default:
-                return .init(status: 200, body: "[]")
-            }
-        }])
+        stubListing(.savedChange)
         let scheduled = Date(timeIntervalSince1970: 1_800_000_000)
         let model = ListingAssistantModel(api: StubSignIn().api(), listingID: "listing", scheduledPublishAt: scheduled)
         await model.load()
@@ -120,6 +88,62 @@ final class AssistantCancellationTests: XCTestCase {
         await model.run(.generate)
 
         XCTAssertNil(model.scheduledPublishAt)
+    }
+
+    func testStopBeforeThreadCreationDoesNotSend() async {
+        StubProtocol.answer(.init(status: 200, body: #"{"id":"a","title":"Question"}"#))
+        let model = BusinessAssistantModel(api: StubSignIn().api())
+        model.ask("Question")
+        await model.stop()
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.threadID)
+        XCTAssertEqual(model.answersStopped, 1)
+        XCTAssertTrue(StubProtocol.requests.isEmpty)
+    }
+
+    func testNewChatBeforeThreadCreationDiscardsQueuedFollowUp() async {
+        StubProtocol.answer(.init(status: 200, body: "[]"))
+        let model = BusinessAssistantModel(api: StubSignIn().api())
+        model.ask("Original question")
+        model.ask("Follow-up")
+        XCTAssertEqual(model.queued.count, 1)
+
+        await model.open(nil)
+
+        XCTAssertTrue(model.queued.isEmpty)
+        model.ask("New question")
+        XCTAssertEqual(model.live?.question, "New question")
+        await model.stop()
+    }
+
+    func testSwitchBeforeSendNeverPostsToNewConversation() async throws {
+        StubProtocol.answer(.init(status: 200, body: "[]"))
+        let model = BusinessAssistantModel(api: StubSignIn().api())
+        model.ask("Original question")
+        await model.open("other")
+        for _ in 0..<200 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.threadID, "other")
+        XCTAssertFalse(StubProtocol.requests.contains { $0.httpMethod == "POST" && $0.url?.path == "/api/assistant/messages" })
+    }
+
+    func testFailedTurnReloadDoesNotAnnounceSuccess() async throws {
+        StubProtocol.answer([{ request in
+            if request.url?.path == "/api/assistant/threads", request.httpMethod == "POST" {
+                return .init(status: 200, body: #"{"id":"a","title":"Question"}"#)
+            }
+            if request.url?.path == "/api/assistant/messages" {
+                if request.httpMethod == "GET" { return .init(status: 400, body: #"{"detail":"Unavailable"}"#) }
+                return .init(status: 200, body: "data: [DONE]\n\n")
+            }
+            return .init(status: 200, body: "[]")
+        }])
+        let model = BusinessAssistantModel(api: StubSignIn().api())
+        model.ask("Question")
+        for _ in 0..<500 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.busy)
+        XCTAssertNotNil(model.error)
+        XCTAssertEqual(model.answersFinished, 0)
+        XCTAssertEqual(model.answersFailed, 1)
     }
 
     func testBusinessStreamCancellationDoesNotReconnect() async throws {

@@ -219,13 +219,7 @@ def extract_price(text: str | None) -> float | None:
         raw = match.group(1) if match else None
     if raw is None:
         return None
-    try:
-        price = _amount(raw)
-    except ValueError:
-        return None
-    if price < 1 or price > 9999:
-        return None
-    return price
+    return _usable_price(raw, set())
 
 
 def _non_sale_prices(blob: str) -> set[float]:
@@ -290,6 +284,10 @@ def extract_sold_price(text: str | None, ignore: set[float] | None = None) -> fl
             return price
     if _BEST_OFFER_RE.search(blob):
         return None
+    return _single_price(blob, ignored)
+
+
+def _single_price(blob: str, ignored: set[float]) -> float | None:
     prices = {
         price
         for match in _PRICE_RE.finditer(blob)
@@ -313,14 +311,7 @@ def extract_live_price(text: str | None, ignore: set[float] | None = None) -> fl
     if _UNAVAILABLE_RE.search(blob) or not _ACTIVE_RE.search(blob):
         return None
     ignored = _non_sale_prices(blob) | (ignore or set())
-    prices = {
-        price
-        for match in _PRICE_RE.finditer(blob)
-        if (price := _usable_price(match.group(1), ignored)) is not None
-    }
-    if len(prices) != 1:
-        return None
-    return prices.pop()
+    return _single_price(blob, ignored)
 
 
 def market_range(text: str | None = None, comps: list[SoldComp] | None = None) -> str:
@@ -588,15 +579,14 @@ def comps_from_markdown(text: str | None) -> list[SoldComp]:
         stripped = line.strip()
         nxt = lines[index + 1].strip() if index + 1 < len(lines) else ""
         urls = [url for url in _URL_RE.findall(f"{stripped} {nxt}") if is_listing_url(url)]
-        if not urls and not _ITEM_LINE_RE.match(stripped):
+        # Model-written prices need an observed listing URL.
+        if not urls:
             continue
         window = f"{stripped} {nxt}"
         price = extract_price(stripped) or extract_price(nxt)
-        # Markdown is model-written too; without an observed listing URL this
-        # would turn an unsupported price sentence into a pricing input.
-        if price is None or not urls:
+        if price is None:
             continue
-        url = urls[0] if urls else ""
+        url = urls[0]
         title = _clean_title(stripped) or _clean_title(nxt)
         comps.append(
             _comp(

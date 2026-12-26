@@ -1,8 +1,8 @@
 """Interactive Vendoo browser: routes, WebSocket replies, and directed fills."""
 from __future__ import annotations
 
-import asyncio
 import unittest
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -17,29 +17,26 @@ from anteroom.repositories.queries import ConversationRepo, JobRepo
 from anteroom.services.extension_connection import ExtensionManager
 
 
-class FakeConnection:
-    """Answers each browser request the way the extension would."""
-
-    def __init__(self, manager: ExtensionManager, reply: dict):
-        self.manager = manager
-        self.reply = reply
-        self.sent: list[dict] = []
-
-    async def send_json(self, message: dict) -> None:
-        self.sent.append(message)
-        request_id = (message.get("payload") or {}).get("request_id")
-        if request_id:
-            asyncio.get_running_loop().call_soon(self.manager.resolve_wait, request_id, dict(self.reply))
+def _browser_session(test):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    test.addCleanup(engine.dispose)
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine), ExtensionManager()
 
 
+@contextmanager
+def _browser_client(session, manager, handshake):
+    with patch("anteroom.services.extension_connection.SessionLocal", session), \
+         patch("anteroom.services.extension_connection.extension_manager", manager), \
+         patch.object(manager, "verify_token", return_value=True), \
+         patch("anteroom.services.extension_connection._websocket_allowed", return_value=True), \
+         patch("anteroom.services.extension_connection.handshake_extension", side_effect=handshake):
+        yield TestClient(app)
 
 
 class BrowserResultOverWebSocketTest(unittest.TestCase):
     def test_browser_result_resolves_pending_request(self):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
-        Session = sessionmaker(bind=engine)
-        manager = ExtensionManager()
+        Session, manager = _browser_session(self)
         resolved = {}
 
         async def handshake(ws, *_):
@@ -51,13 +48,7 @@ class BrowserResultOverWebSocketTest(unittest.TestCase):
             resolved[request_id] = payload
             original_resolve(request_id, payload)
 
-        with patch("anteroom.services.extension_connection.SessionLocal", Session), \
-             patch("anteroom.services.extension_connection.extension_manager", manager), \
-             patch.object(manager, "verify_token", return_value=True), \
-             patch.object(manager, "resolve_wait", side_effect=record), \
-             patch("anteroom.services.extension_connection._websocket_allowed", return_value=True), \
-             patch("anteroom.services.extension_connection.handshake_extension", side_effect=handshake):
-            client = TestClient(app)
+        with _browser_client(Session, manager, handshake) as client, patch.object(manager, "resolve_wait", side_effect=record):
             with client.websocket_connect("/api/extension/ws") as ws:
                 ws.send_json({"type": "extension.ready", "payload": {"token": "test"}})
                 ws.send_json({"type": "browser.result", "payload": {"request_id": "abc", "ok": True, "fields": []}})
@@ -69,15 +60,11 @@ class BrowserResultOverWebSocketTest(unittest.TestCase):
         self.assertEqual(resolved["abc"]["fields"], [])
 
 
-
-
 class FinishedJobRepliesTest(unittest.TestCase):
     """Sent listings are still read and updated through their finished job."""
 
     def _run(self, status: str, wait: bool):
-        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-        Base.metadata.create_all(engine)
-        Session = sessionmaker(bind=engine)
+        Session, manager = _browser_session(self)
         db = Session()
         conv = ConversationRepo(db).create(title="Tee")
         revision = listing_persistence.save_revision(db, conv.id, {"title": "Tee"}, source="user")
@@ -85,7 +72,6 @@ class FinishedJobRepliesTest(unittest.TestCase):
                                   status=status)
         job_id = job.id
         db.close()
-        manager = ExtensionManager()
         resolved = {}
 
         async def handshake(ws, *_):
@@ -94,12 +80,7 @@ class FinishedJobRepliesTest(unittest.TestCase):
                 future.add_done_callback(lambda f: resolved.setdefault("req-1", f.result()))
             return True
 
-        with patch("anteroom.services.extension_connection.SessionLocal", Session), \
-             patch("anteroom.services.extension_connection.extension_manager", manager), \
-             patch.object(manager, "verify_token", return_value=True), \
-             patch("anteroom.services.extension_connection._websocket_allowed", return_value=True), \
-             patch("anteroom.services.extension_connection.handshake_extension", side_effect=handshake):
-            client = TestClient(app)
+        with _browser_client(Session, manager, handshake) as client:
             with client.websocket_connect("/api/extension/ws") as ws:
                 ws.send_json({"type": "extension.ready", "payload": {"token": "test"}})
                 ws.send_json({"type": "browser.result", "job_id": job_id, "message_id": "req-1", "payload": {
@@ -110,7 +91,8 @@ class FinishedJobRepliesTest(unittest.TestCase):
                     if resolved:
                         break
                     client.get("/api/health")
-        events = [event.event_type for event in JobRepo(Session()).get_events(job_id)]
+        with Session() as db:
+            events = [event.event_type for event in JobRepo(db).get_events(job_id)]
         return resolved, events
 
     def test_reply_reaches_waiter_for_completed_job(self):
@@ -122,8 +104,6 @@ class FinishedJobRepliesTest(unittest.TestCase):
         resolved, events = self._run("completed", wait=False)
         self.assertEqual(resolved, {})
         self.assertEqual(events, [])
-
-
 
 
 if __name__ == "__main__":

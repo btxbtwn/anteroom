@@ -11,9 +11,8 @@ import {
   favoriteCount,
   flaggedForEditCount,
   inactiveCount,
-  labelCounts,
   labelFilterState,
-  labelOptions,
+  labelFacets,
   marketplaceCounts,
   marketplaceOptionSets,
   missingSkuCount,
@@ -93,8 +92,7 @@ export const InventoryTableFilters = memo(function InventoryTableFilters({
     const notListedMarkets = marketSets.missing;
     const listedMarketCounts = marketplaceCounts(listings);
     return {
-      labels: labelOptions(listings),
-      counts: labelCounts(listings),
+      ...labelFacets(listings),
       listedMarkets: marketSets.listed,
       notListedMarkets,
       listedMarketCounts,

@@ -55,6 +55,13 @@ export function PhotoTray({ convId, onBulkListingsCreated, onBulkListingCreated 
     queryFn: ({ signal }) => api.conversations.photos(convId, undefined, { signal }),
   });
 
+  const invalidatePhotoDependents = () => {
+    queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
+    queryClient.invalidateQueries({ queryKey: ["listing", convId] });
+    // The sidebar thumbnail comes from the conversation list's cover photo.
+    queryClient.invalidateQueries({ queryKey: ["conversations"] });
+  };
+
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const deleteMutation = useMutation({
     mutationFn: (photoId: string) => api.conversations.deletePhoto(convId, photoId),
@@ -65,10 +72,7 @@ export function PhotoTray({ convId, onBulkListingsCreated, onBulkListingCreated 
     onError: (err: Error) => setUploadError(err.message || "Could not remove the photo. Try again."),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
-      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
-      queryClient.invalidateQueries({ queryKey: ["listing", convId] });
-      // The sidebar thumbnail comes from the conversation list's cover photo.
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      invalidatePhotoDependents();
     },
     onSettled: () => setDeletingId(null),
   });
@@ -132,9 +136,7 @@ export function PhotoTray({ convId, onBulkListingsCreated, onBulkListingCreated 
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["photos", convId] });
-      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
-      queryClient.invalidateQueries({ queryKey: ["listing", convId] });
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      invalidatePhotoDependents();
     },
   });
 
@@ -220,9 +222,7 @@ export function PhotoTray({ convId, onBulkListingsCreated, onBulkListingCreated 
       setUploadError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       await queryClient.invalidateQueries({ queryKey: ["photos", convId] });
-      queryClient.invalidateQueries({ queryKey: ["native-preflight", convId] });
-      queryClient.invalidateQueries({ queryKey: ["listing", convId] });
-      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      invalidatePhotoDependents();
       setUploading(false);
       resetInputs();
     }

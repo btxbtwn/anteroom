@@ -5,6 +5,7 @@ import re
 import shutil
 import logging
 import subprocess
+from collections.abc import Callable
 from datetime import UTC, datetime
 import sys
 import threading
@@ -266,7 +267,42 @@ def check_for_updates_at(root: Path) -> dict:
     }
 
 
+def _run_update(operation: Callable[[], dict], *, prepare: bool = False) -> dict:
+    global _prepared_result
+
+    with _operation_lock:
+        if _operation_state["status"] in {"downloading", "installing"}:
+            raise UpdateBlocked("An update is already in progress.")
+        _operation_state.update(
+            status="downloading",
+            download_percent=0,
+            sha=None,
+            error=None,
+        )
+    try:
+        result = operation()
+        with _operation_lock:
+            updated = result.get("updated")
+            _prepared_result = result if prepare and updated else None
+            _operation_state.update(
+                status=("downloaded" if prepare else "installing") if updated else "idle",
+                download_percent=100 if updated else None,
+                sha=result.get("sha"),
+                error=None,
+            )
+        return result
+    except Exception as exc:
+        with _operation_lock:
+            _prepared_result = None
+            _operation_state.update(status="error", download_percent=None, error=str(exc))
+        raise
+
+
 def apply_update() -> dict:
+    return _run_update(_apply_update)
+
+
+def _apply_update() -> dict:
     # Snapshot before the code changes underneath the database. The git path
     # copies data/ wholesale into a fresh clone while the server is still
     # writing, and a packaged update swaps the app out from under it; either
@@ -290,54 +326,31 @@ def apply_update() -> dict:
 
 def prepare_update() -> dict:
     """Fetch and prepare an update, leaving restart as a separate user action."""
-    global _prepared_result
+    return _run_update(_prepare_update, prepare=True)
 
-    with _operation_lock:
-        if _operation_state["status"] == "downloading":
-            raise UpdateBlocked("An update download is already in progress.")
-        _operation_state.update(
-            status="downloading",
-            download_percent=0,
-            sha=None,
-            error=None,
+
+def _prepare_update() -> dict:
+    from anteroom.services.backups import snapshot_quietly
+
+    snapshot_quietly("pre-update")
+    if is_packaged():
+        from anteroom.services.packaged_updates import (
+            PackagedUpdateError,
+            prepare_packaged_update,
         )
-    try:
-        from anteroom.services.backups import snapshot_quietly
 
-        snapshot_quietly("pre-update")
-        if is_packaged():
-            from anteroom.services.packaged_updates import (
-                PackagedUpdateError,
-                prepare_packaged_update,
+        try:
+            result = prepare_packaged_update(
+                progress_callback=lambda percent: _set_operation_state(download_percent=percent)
             )
-
-            try:
-                result = prepare_packaged_update(
-                    progress_callback=lambda percent: _set_operation_state(download_percent=percent)
-                )
-            except PackagedUpdateError as exc:
-                raise UpdateBlocked(str(exc)) from exc
-        else:
-            try:
-                result = apply_update_at(repo_root())
-            except subprocess.TimeoutExpired as exc:
-                raise UpdateBlocked("Timed out talking to git.") from exc
-        if not result.get("updated"):
-            _prepared_result = None
-            _set_operation_state(status="idle", download_percent=None, sha=result.get("sha"), error=None)
-            return result
-        _prepared_result = result
-        _set_operation_state(
-            status="downloaded",
-            download_percent=100,
-            sha=result.get("sha"),
-            error=None,
-        )
-        return result
-    except Exception as exc:
-        _prepared_result = None
-        _set_operation_state(status="error", download_percent=None, error=str(exc))
-        raise
+        except PackagedUpdateError as exc:
+            raise UpdateBlocked(str(exc)) from exc
+    else:
+        try:
+            result = apply_update_at(repo_root())
+        except subprocess.TimeoutExpired as exc:
+            raise UpdateBlocked("Timed out talking to git.") from exc
+    return result
 
 
 def install_prepared_update() -> dict:
@@ -347,6 +360,7 @@ def install_prepared_update() -> dict:
     with _operation_lock:
         if _operation_state["status"] != "downloaded" or not _prepared_result:
             raise UpdateBlocked("Download the update before restarting to install it.")
+        prepared = _prepared_result
         _operation_state.update(status="installing", error=None)
     try:
         if is_packaged():
@@ -360,8 +374,9 @@ def install_prepared_update() -> dict:
             except PackagedUpdateError as exc:
                 raise UpdateBlocked(str(exc)) from exc
         else:
-            result = dict(_prepared_result)
-        _prepared_result = None
+            result = dict(prepared)
+        with _operation_lock:
+            _prepared_result = None
         return result
     except Exception as exc:
         _set_operation_state(status="downloaded", error=str(exc))
@@ -371,6 +386,10 @@ def install_prepared_update() -> dict:
 def reinstall_app() -> dict:
     if not is_packaged():
         raise UpdateBlocked("Reinstall is only available in the Mac app.")
+    return _run_update(_reinstall_app)
+
+
+def _reinstall_app() -> dict:
     from anteroom.services.packaged_updates import PackagedUpdateError, reinstall_packaged_app
 
     try:

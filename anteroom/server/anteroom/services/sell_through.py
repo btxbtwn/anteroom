@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import statistics
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, UTC
@@ -227,17 +228,17 @@ def _price_of(listing: Any) -> float:
     return float(amount) if amount else 0.0
 
 
-def _parse_moment(text: str) -> datetime | None:
+def _parse_moment(text: str | datetime) -> datetime | None:
     if not text:
         return None
     try:
-        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+        moment = text if isinstance(text, datetime) else datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
-def _days_between(listed: str, sold: str) -> int | None:
+def _days_between(listed: str, sold: str | datetime) -> int | None:
     start, end = _parse_moment(listed), _parse_moment(sold)
     if start is None or end is None:
         return None
@@ -253,8 +254,7 @@ def listing_age_days(notes: str | None, direct: dict[str, dict], *, now: datetim
     listed = oldest_live_listed_at(parse_notes(notes), direct)
     if not listed:
         return None
-    clock = (now or datetime.now(UTC)).isoformat()
-    return _days_between(listed, clock)
+    return _days_between(listed, now or datetime.now(UTC))
 
 
 def _discount_is_evidence(
@@ -262,7 +262,7 @@ def _discount_is_evidence(
     first_price: float,
     sold_price: float,
     first_seen: datetime | None,
-    sold_at: str,
+    sold_at: str | datetime | None,
 ) -> bool:
     """Whether this sale can say anything about how far a price had to move.
 
@@ -289,7 +289,8 @@ def _discount_is_evidence(
 # Keyed on the engine and the seller, most recently used last. Each entry is a
 # few hundred small tuples, so this holds every recently active hosted seller.
 _CACHE_LIMIT = 64
-_outcome_cache: OrderedDict[tuple, tuple[tuple | None, list[SoldOutcome]]] = OrderedDict()
+_cache_lock = threading.Lock()
+_outcome_cache: OrderedDict[tuple, tuple[tuple, list[SoldOutcome]]] = OrderedDict()
 # SQLite binds each id in an IN clause as its own variable; older builds stop
 # at 999 of them, and a seller with that many sold items is not exotic.
 _ID_BATCH = 500
@@ -349,10 +350,11 @@ def collect_outcomes(db, *, use_cache: bool = True) -> list[SoldOutcome]:
     key = _cache_key(db) if use_cache else None
     fingerprint = _evidence_fingerprint(db) if use_cache else None
     if key is not None and fingerprint is not None:
-        cached = _outcome_cache.get(key)
-        if cached and cached[0] == fingerprint:
-            _outcome_cache.move_to_end(key)
-            return list(cached[1])
+        with _cache_lock:
+            cached = _outcome_cache.get(key)
+            if cached and cached[0] == fingerprint:
+                _outcome_cache.move_to_end(key)
+                return list(cached[1])
 
     sold = [row for row in load_rows(db) if row.status == "sold"]
     if not sold:
@@ -384,7 +386,6 @@ def collect_outcomes(db, *, use_cache: bool = True) -> list[SoldOutcome]:
         first_price, _first, first_seen = priced[0]
         last_price, last, _last_seen = priced[-1]
         sold_price = sale.sold_price or 0.0
-        sold_at = sale.sold_at.isoformat() if sale.sold_at else ""
         outcomes.append(
             SoldOutcome(
                 category=category_leaf(last.get("category_path") if isinstance(last, dict) else ""),
@@ -396,7 +397,7 @@ def collect_outcomes(db, *, use_cache: bool = True) -> list[SoldOutcome]:
                     first_price=first_price,
                     sold_price=sold_price or last_price,
                     first_seen=first_seen,
-                    sold_at=sold_at,
+                    sold_at=sale.sold_at,
                 ),
             )
         )
@@ -409,10 +410,11 @@ def _cache_key(db) -> tuple:
 
 
 def _remember(key: tuple | None, fingerprint: tuple | None, outcomes: list[SoldOutcome]):
-    if key is None:
+    if key is None or fingerprint is None:
         return outcomes
-    _outcome_cache[key] = (fingerprint, outcomes)
-    _outcome_cache.move_to_end(key)
-    while len(_outcome_cache) > _CACHE_LIMIT:
-        _outcome_cache.popitem(last=False)
+    with _cache_lock:
+        _outcome_cache[key] = (fingerprint, outcomes)
+        _outcome_cache.move_to_end(key)
+        while len(_outcome_cache) > _CACHE_LIMIT:
+            _outcome_cache.popitem(last=False)
     return list(outcomes)

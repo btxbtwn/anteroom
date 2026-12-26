@@ -14,7 +14,9 @@ from test_hosted_service_storage import storage  # noqa: F401
 from test_seller_sessions import PROJECT_URL, USER_ID, jwks, signing_keys  # noqa: F401
 from anteroom.hosted import create_app
 from anteroom.models.background_task import BackgroundTask, BackgroundTaskEvent
-from anteroom.models.conversation import Message, Photo
+from anteroom.models.conversation import Conversation, Message, Photo
+from anteroom.services.hosted_context import for_seller
+from anteroom.services.service_context import use
 
 
 @pytest.mark.parametrize('kind', ['generate', 'chat'])
@@ -22,11 +24,8 @@ def test_submission_releases_connection_before_resolving_seller_provider(
         kind, migrated_engine, monkeypatch):
     from sqlalchemy import create_engine
 
-    from anteroom.models.conversation import Conversation
     from anteroom.models.user_preference import UserPreference
     from anteroom.routes import hosted_tasks
-    from anteroom.services.hosted_context import for_seller
-    from anteroom.services.service_context import use
 
     if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
@@ -205,7 +204,6 @@ def test_background_work_runs_off_the_request_event_loop(monkeypatch):
     # Background work uses blocking database sessions. On the request loop, a
     # wait for a pooled connection froze every request, including the ones that
     # would have returned connections, until the pool timed out.
-    import threading
 
     monkeypatch.setenv('ANTEROOM_BACKGROUND_WORKER', '1')
     seen = {}
@@ -255,7 +253,6 @@ def test_a_connection_taken_on_the_request_loop_is_logged(monkeypatch, caplog):
 def test_a_task_waits_past_the_deadline_while_the_worker_is_processing_its_batch(storage):  # noqa: F811
     from datetime import UTC, datetime, timedelta
 
-    from anteroom.models.conversation import Conversation
     from anteroom.services import background_tasks as queue
 
     engine, sessions = storage
@@ -288,10 +285,7 @@ def test_a_task_waits_past_the_deadline_while_the_worker_is_processing_its_batch
 
 def test_a_task_no_worker_claims_ends_its_stream_and_frees_the_draft(migrated_engine, monkeypatch):
     from datetime import UTC, datetime, timedelta
-    from anteroom.models.conversation import Conversation
     from anteroom.routes import hosted_tasks
-    from anteroom.services.hosted_context import for_seller
-    from anteroom.services.service_context import use
 
     if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')
@@ -331,11 +325,9 @@ def test_a_task_no_worker_claims_ends_its_stream_and_frees_the_draft(migrated_en
 
 def test_overlapping_seller_key_submissions_release_settings_before_vault(migrated_engine, monkeypatch):
     from sqlalchemy import create_engine, literal
-    from anteroom.models.conversation import Conversation
     from anteroom.models.user_preference import UserPreference
     from anteroom.routes import hosted_tasks
-    from anteroom.services.hosted_context import VaultSecretStore, for_seller
-    from anteroom.services.service_context import use
+    from anteroom.services.hosted_context import VaultSecretStore
 
     if migrated_engine.dialect.name != 'postgresql':
         pytest.skip('Hosted work requires Postgres')

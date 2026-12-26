@@ -90,7 +90,6 @@ class APNsSender:
         *,
         device_token: str,
         message: PushMessage,
-        delivery_id: str,
     ) -> PushSendResult:
         if sandbox.enabled():
             return PushSendResult(False, "sending_disabled")

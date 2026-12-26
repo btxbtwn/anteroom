@@ -14,6 +14,7 @@ final class InventoryModel {
     private(set) var listings: [ConversationSummary] = []
     private(set) var preferredMarketplaces: [String] = []
     private(set) var runtime: WorkspaceRuntime?
+    @ObservationIgnored private var reloadSequence = 0
     private(set) var isLoading = false
     private(set) var hasLoaded = false
     /// When the inventory last came back from the server.
@@ -90,24 +91,30 @@ final class InventoryModel {
     }
 
     func reload() async {
+        reloadSequence += 1
+        let sequence = reloadSequence
         isLoading = true
-        defer { isLoading = false }
+        defer { if sequence == reloadSequence { isLoading = false } }
         // Runtime capabilities and marketplace order load beside inventory.
         async let selectedRead = try? api.selectedMarketplaces()
         async let runtimeRead = try? api.runtime()
         do {
             let rows = try await api.listings()
             try Task.checkCancellation()
+            guard sequence == reloadSequence else { return }
             changeListings { $0 = rows }
             hasLoaded = true
             loadedAt = Date()
             error = nil
         } catch let failure where failure.isCancellation {
         } catch {
+            guard sequence == reloadSequence else { return }
             self.error = error.localizedDescription
         }
-        if let selected = await selectedRead { preferredMarketplaces = selected }
-        if let loadedRuntime = await runtimeRead { runtime = loadedRuntime }
+        let (selected, loadedRuntime) = await (selectedRead, runtimeRead)
+        guard sequence == reloadSequence, !Task.isCancelled else { return }
+        if let selected { preferredMarketplaces = selected }
+        if let loadedRuntime { runtime = loadedRuntime }
 
         // Fall back to Overview if the active marketplace tab is no longer available.
         if case .marketplace(let market) = activeTab, !availableMarketplaceTabs.contains(market) {
@@ -196,7 +203,6 @@ final class InventoryModel {
             let tokensByID = Dictionary(uniqueKeysWithValues: chunk.map { ($0.id, $0.updatedAt) })
             do {
                 let response = try await api.listingSheet(marketplace: marketplace, ids: ids)
-                try Task.checkCancellation()
                 var current = sheetRows[marketplace] ?? [:]
                 var tokens = sheetRowTokens[marketplace] ?? [:]
                 var succeededIDs = Set<String>()
@@ -347,18 +353,6 @@ final class InventoryModel {
 
     func notListedMarketplaceOptions() -> [String] {
         InventoryQuery.marketplaceOptions(listings, preferred: preferredMarketplaces, includeUnused: true)
-    }
-
-    func toggleMarketplace(_ id: String) {
-        filters.toggleMarketplace(id)
-    }
-
-    func toggleNotListedMarketplace(_ id: String) {
-        filters.toggleNotListedMarketplace(id)
-    }
-
-    func toggleNotListedAnywhere() {
-        filters.toggleNotListedAnywhere()
     }
 
     /// Creates an untitled draft and returns it for the editor to open.

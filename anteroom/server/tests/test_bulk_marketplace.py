@@ -516,7 +516,8 @@ def test_mark_not_listed_changes_only_anteroom(db, client, calls):
     assert "no eBay listing recorded" in rows["Fresh"]["skipped"][0]["reason"]
 
     result = _perform(client, _body(rows["Coat"]))
-    assert result.status_code == 200, result.text and result.json()["ok"] is True
+    assert result.status_code == 200, result.text
+    assert result.json()["ok"] is True
     assert "ebay" not in listings(db, conv.id)
     assert calls == []
 

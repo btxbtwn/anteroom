@@ -175,9 +175,7 @@ def mercari_requirements(snapshot: dict, context: Context) -> list[dict]:
         found.append(gap("description", "Mercari needs a description."))
     elif len(description) > 1000:
         found.append(gap("description", "Mercari descriptions are at most 1,000 characters."))
-    form = snapshot.get("form")
-    if not isinstance(form, dict):
-        form = {}
+    form = _dict(snapshot.get("form"))
     chosen = _category_id(snapshot, "mercari")
     chosen = chosen if re.fullmatch(r"\d{1,6}", chosen) else ""
     children = _mercari_subcategories(chosen) if chosen else []
@@ -186,15 +184,9 @@ def mercari_requirements(snapshot: dict, context: Context) -> list[dict]:
                          f"That Mercari category has subcategories ({', '.join(children)}). Choose the most specific one."))
     elif not chosen:
         found.append(gap("direct_category_ids.mercari", "Mercari needs a category."))
-    specifics = snapshot.get("mercari_specifics")
-    if not isinstance(specifics, dict):
-        specifics = {}
-    package = specifics.get("package")
-    if not isinstance(package, dict):
-        package = {}
-    overrides = form.get("overrides")
-    if not isinstance(overrides, dict):
-        overrides = {}
+    specifics = _dict(snapshot.get("mercari_specifics"))
+    package = _dict(specifics.get("package"))
+    overrides = _dict(form.get("overrides"))
     # Mercari's form asks these on the page. Answering them here keeps List
     # Everywhere from starting a job Chrome would refuse before its first write.
     if not _mercari_ships_from(snapshot, specifics, form):
@@ -356,21 +348,15 @@ def depop_requirements(snapshot: dict, context: Context) -> list[dict]:
     if len(str(specifics.get("sku", snapshot.get("sku")) or "")) > 50:
         found.append(gap("depop_specifics.sku", "Depop SKUs are at most 50 characters."))
     label = str(specifics.get("parcelSize") or specifics.get("parcel_size") or "").strip()
-    if not label:
-        from anteroom.services.depop_form import parcel_choices, parcel_size_message
+    from anteroom.services.depop_form import parcel_choice_matches, parcel_choices, parcel_size_message
 
-        choices = parcel_choices(snapshot)
-        found.append(gap("depop_specifics.parcelSize", parcel_size_message(snapshot, label, missing=True, choices=choices), label="Package size"))
-    else:
-        from anteroom.services.depop_form import parcel_choice_matches, parcel_choices, parcel_size_message
-
-        choices = parcel_choices(snapshot)
-        if not parcel_choice_matches(label, choices):
-            found.append(gap(
-                "depop_specifics.parcelSize",
-                parcel_size_message(snapshot, label, choices=choices),
-                label="Package size",
-            ))
+    choices = parcel_choices(snapshot)
+    if not label or not parcel_choice_matches(label, choices):
+        found.append(gap(
+            "depop_specifics.parcelSize",
+            parcel_size_message(snapshot, label, missing=not label, choices=choices),
+            label="Package size",
+        ))
     if not _category_id(snapshot, "depop"):
         found.append(gap("direct_category_ids.depop", "Depop needs a category from its own list."))
     from anteroom.services.depop_fields import invalid_depop_size

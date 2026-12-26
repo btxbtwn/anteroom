@@ -381,14 +381,6 @@ export const GLOW = {
   riseSpeed: 60,
   fadeSpeed: 5.5,
   spreadSpeed: 5,
-  /**
-   * The press that opens a surface: its light grows with the surface until it covers it whole
-   * (its reach ends at `cover` × the surface's diagonal). It lets go once the surface is this
-   * far open (0–1) and fades at `coverFadeSpeed`: a flash, not a wash.
-   */
-  cover: 0.9,
-  coverUntil: 0.1,
-  coverFadeSpeed: 10,
   /** How much of the light spills past an open surface's edge (0 = none). */
   halo: 0.35,
 }
@@ -444,10 +436,9 @@ export const MIRROR = {
 
 /**
  * The same light on a small control: a single icon, or a label of about five letters (up to
- * roughly twice as wide as it is tall, as in GOOEY). In between the two sets are blended. The
- * light stays close to the press there, comes up slower and holds until the surface is half open.
+ * roughly twice as wide as it is tall). In between the two sets are blended.
  */
-export const GLOW_SMALL: typeof GLOW = { ...GLOW, reach: 0.7, spread: 0.7, riseSpeed: 24, coverUntil: 0.5 }
+export const GLOW_SMALL: typeof GLOW = { ...GLOW, reach: 0.7, spread: 0.7, riseSpeed: 24 }
 
 /**
  * The light of a glass lit once by itself and briefly (`light(view, { brief: true })`): the Tabs
@@ -455,10 +446,6 @@ export const GLOW_SMALL: typeof GLOW = { ...GLOW, reach: 0.7, spread: 0.7, riseS
  * barely and fades fast; these replace GLOW's timing for that one light, whatever the glass's size.
  */
 export const GLOW_BRIEF = { hold: 0.05, riseSpeed: 90, fadeSpeed: 11, spreadSpeed: 10 }
-
-/** The light on a morphing control (Popover): GLOW's, staying longer and adding up a little further. */
-export const MORPH_GLOW: typeof GLOW = { ...GLOW, stack: 3.5, hold: 0.5 }
-const MORPH_GLOW_SMALL: typeof GLOW = { ...GLOW_SMALL, stack: MORPH_GLOW.stack, hold: MORPH_GLOW.hold }
 
 /**
  * LIGHT, the light every glass takes under a press and the only one a surface takes (the rule is
@@ -628,33 +615,7 @@ export const BUD = {
   softness: 0.26,
 }
 
-/**
- * Presses the kit sends itself: GlassPopup keeps a press that would open its surface and hands it
- * on when it is let go. Such a press is no pointer holding the glass: nothing is pulled or lit by
- * it, and no release follows it. Whoever dispatches one adds it here first.
- */
-export const HANDED_ON = new WeakSet<Event>()
-
-/**
- * The kit's two tempos. `default`: every motion at the time it was made with. `quick`: the same
- * motions in less time, after Emil Kowalski's rules for interface motion: a list or a menu that opens
- * is in place within 2% by 250 ms and gone by 200 (closing a little faster than opening), a
- * disclosure by 300, a label that changes by 250. Only the time changes, never the shape. The page's tempo is `setGlassTempo`'s
- * (it also marks <html data-glass-tempo>); a component's `tempo` prop overrides it for that one.
- */
 export type GlassTempo = 'default' | 'quick'
-/** What `quick` plays the motions at. Popups: × their pace. Menu: its spring times (seconds). */
-const QUICK = {
-  /** The stretch (Select, Dropdown Menu): 2.12 × as fast opening (in place by 250 ms), 1.12 × closing (gone by 200 ms). */
-  stretch: { open: 2.12, close: 1.12 },
-  /** The morph (Popover, Dropdown Menu `over`): the way down included, in place by 250 ms; back in by 200 ms. */
-  morph: { open: 3.4, close: 2.08 },
-  /** The growing menu (Menu): MENU.open and MENU.close in place of Glass HQ's 0.42 and 0.32. */
-  menu: { open: 0.4, close: 0.27 },
-}
-let tempoNow: GlassTempo = 'default'
-/** A component's tempo: its own `tempo` prop, else the page's. */
-const tempoOf = (own?: GlassTempo) => own ?? tempoNow
 /**
  * The CSS times `quick` changes, as custom properties: a label or an icon that changes (GlassSwap,
  * Action Button's letters, a popup control's label). The nearest `data-glass-tempo` decides, so a
@@ -667,188 +628,6 @@ export const TEMPO_CSS = `[data-glass-tempo=quick]{--glass-swap-time:.25s;--glas
 export function rubberBand(offset: number, limit: number, resistance = 0.55) {
   if (!(limit > 0)) return 0
   return Math.sign(offset) * limit * (1 - 1 / ((Math.abs(offset) * resistance) / limit + 1))
-}
-
-/**
- * The gooey popup: a surface (a list, a menu, a popover) that swells out of its anchor as one
- * body of glass, holds on by a neck that thins and snaps, and plays the same motion backwards to
- * close. Used by GlassPopup (`glass-popup.tsx`). These values are the look: do not tune them casually.
- */
-const GOOEY = {
-  /** How heavy the two halves are. Heavier glass is thrown less by a jolt and swings back slower. */
-  weight: 6,
-  /** The panel opening: speed, and damping (below 1 it overshoots as it lands). */
-  openSpeed: 11,
-  openDamping: 1,
-  /** Closing replays the opening backwards, at closeSpeed / openSpeed × its pace (equal = the same pace). */
-  closeSpeed: 26,
-  /** The panel lets go of the trigger once it is this far open (0–1). */
-  detachAt: 0.1,
-  /** How fast the neck thins once it lets go (lower = a slower snap). */
-  snapSpeed: 5.6,
-  /** Bridge softness in px at full strength, and how far the panel leans back towards the trigger. */
-  neckSoftness: 50,
-  neckPull: 11,
-  /** The jolt when the neck snaps: its strength, how fast it swings, how soon it dies out (higher = sooner). */
-  kick: 6,
-  recoilSpeed: 4,
-  recoilDamping: 1,
-  /** How far each half is thrown by a jolt, and how far the trigger sags while attached (px). */
-  triggerJolt: 0,
-  panelJolt: 0,
-  triggerSag: 6,
-  /** The list: how far open the panel is when the first option appears (0–1), the delay between options and each one's fade (seconds). */
-  itemsAt: 0.85,
-  itemsGap: 0.06,
-  itemsFade: 0.22,
-  /**
-   * Small controls only: a single icon, or a label of about five letters (up to roughly twice as
-   * wide as they are tall). The bridge is as wide as the whole control there, so it gets its own
-   * softness in px (in place of neckSoftness), a fade of that softness towards the control's far
-   * edge (0–1, and how far in it recovers, × the height) and a neck no thinner than this × the
-   * height, at first and once it has gathered. Wider controls keep the values above.
-   */
-  smallNeckSoftness: 14,
-  smallEdgeFade: 1,
-  smallEdgeReach: 0.5,
-  smallNeck: 0.6,
-  smallNeckWide: 1.2,
-}
-
-/**
- * The morphing popup: a control that becomes its surface. The surface (Card's glass, as in the
- * gooey popup) comes out over the control itself: round all the way, a little past its own box,
- * then settled, while the control lets go of its label and its glass gives way to the card. The
- * surface's content comes into focus inside it as it grows. Closing is a calmer motion of its
- * own: the content goes first and the surface slides back into the control, slowing as it lands. Used by GlassPopup with `opening: 'morph'` (`glass-popup.tsx`). These values are the
- * look: do not tune them casually.
- */
-const MORPH = {
-  /** The side that grows the most: its speed, and damping (below 1 it lands past the surface and comes back). */
-  openSpeed: 30,
-  openDamping: 1,
-  /** The other side follows on a slower spring with more bounce. */
-  crossSpeed: 16,
-  crossDamping: 0.58,
-  /**
-   * While the first side runs ahead of the other, the glass is this much thinner across (× how
-   * far ahead, 0–1); as the other catches up and passes it, as much wider.
-   */
-  pinch: 0,
-  /** Corners, frost and the content's focus follow at this speed, without a bounce. */
-  calmSpeed: 12,
-  /** Closing replays the opening backwards, at this × its pace. */
-  closePace: 1.7,
-  /** The control's label is gone once the surface is this far out (0–1). */
-  labelOut: 0.02,
-  /** The content fades in with the calm follow, and is fully visible once that is this far (0–1). */
-  contentFade: 0.75,
-  /** How soft the label gets as it goes, and the content as it starts (a blur, CSS px). */
-  labelBlur: 0,
-  contentBlur: 5.5,
-  /** How much of the surface's growth the content takes: 1 = it is as small as the glass is, 0 = full size from the start, only cut to the glass. */
-  zoom: 1,
-  /**
-   * Not gooey: the surface and the control are two shapes laid over each other, with a clean
-   * edge where they meet. `gooey: 1` melts them there instead, by `softness` CSS px.
-   */
-  gooey: 0,
-  softness: 40,
-  /** How the surface starts, in the control's middle: 0 = a circle as tall as the control, 1 = the control's own box. */
-  seed: 1,
-  /** It stays round all the way until the calm follow is this far (0–1); its own corners come after. */
-  cornersFrom: 0.3,
-  /**
-   * Its weight. At the press the control is thrown down (`kick`: how hard; `throw`: how far a
-   * throw of 1 carries it, CSS px) and swings back at `swingSpeed`, dying out by `swingDamping`
-   * (below 1 it swings to and fro). Heavier glass is thrown less and swings slower.
-   */
-  weight: 8,
-  kick: 8,
-  swingSpeed: 17.5,
-  swingDamping: 0.6,
-  throw: 80,
-  /** The surface comes out this long after the press (seconds): the control is thrown first. */
-  openDelay: 0.1,
-  /**
-   * The surface's way into place: as it grows it is carried up to `drop` CSS px above its place
-   * (negative: below), and comes down `dropDelay` seconds after the press on a soft spring
-   * (`dropSpeed`; `dropDamping` 1 = no bounce). 0 px = it grows where it is.
-   */
-  drop: 60,
-  dropDelay: 0.2,
-  dropSpeed: 9,
-  dropDamping: 1,
-  /** Asked to close, the surface stays as it is this long (seconds) before it goes back in. */
-  closeDelay: 0,
-  /**
-   * `closeSoft: 1`: closing is a motion of its own (`0`: the opening played backwards). The
-   * surface goes back into the control on one spring with no bounce (`closeSpeed`), slowing as it
-   * lands, and the control stays still: it is not thrown, does not swell and does not light up. The content
-   * does not wait for the glass: it is gone `closeFade` seconds after the close begins. A choice's
-   * light comes into the control with the surface and narrows to `closeGlowReach` (× the control's
-   * height) as it does, so it does not flood the control. `closeKick`:
-   * with the opening played backwards, how much of the throw the control takes once the surface
-   * is back in (× `kick`; 0 = it stays still).
-   */
-  closeSoft: 1,
-  closeSpeed: 14,
-  closeFade: 0.12,
-  closeGlowReach: 1,
-  closeKick: 1,
-  /** The control's own glass (clear, lit) gives way to the card's between these two points of the calm follow (0–1). */
-  frostFrom: 0,
-  frostTo: 0.05,
-}
-
-/**
- * The growing popup: a control whose glass becomes its menu. One shape on one spring: the
- * control's own outline grows into the menu's, wherever the menu lies (below, above or beside
- * it), and shrinks back along the same path to close. The side the menu lies on runs ahead and
- * the other follows, so the glass pours towards its place instead of scaling up. The control's
- * label goes as the glass leaves it; the menu's content stays where it is and the glass opens
- * over it. A close that is interrupted carries on from where it is, at the speed it has. It takes
- * no light from a press (GLOW is not used here). Used by
- * GlassPopup with `opening: 'grow'` (`glass-popup.tsx`). The motion and its numbers are those of
- * Glass HQ's liquid-glass 0.0.2 (MIT, https://github.com/Glass-HQ/liquid-glass). These values
- * are the look: do not tune them casually.
- */
-const MENU = {
-  /**
-   * The opening spring's period in seconds (`open`); it lands a little past the menu (`openBounce`:
-   * 0 = not at all, towards 1 = more). 0.94 settles in about 0.59 s, as Popover's shape does.
-   */
-  open: 0.94,
-  openBounce: 0.18,
-  /** Closing: the same, on its own spring. 0.56 settles in about 0.42 s, as Popover's closing does. */
-  close: 0.56,
-  closeBounce: 0.1,
-  /**
-   * The side the menu lies on leads and the other follows, both as exponents: the leading side
-   * goes as 1 − (1 − p)^lead, the other as p^follow (1 and 1: both sides grow evenly).
-   */
-  lead: 1.6,
-  follow: 1.4,
-  /**
-   * On the way the corners stay round: no tighter than `round` × the shape's shorter side, until
-   * the motion is `roundFrom` of the way (0–1), easing to the menu's own corners by `roundUntil`.
-   */
-  round: 0.34,
-  roundFrom: 0.35,
-  roundUntil: 0.8,
-  /** The control's label goes between these two points of the way (0–1), softening by `labelBlur` CSS px. */
-  labelFrom: 0.02,
-  labelTo: 0.3,
-  labelBlur: 3,
-  /** The menu's content shows between these two points, coming out of a blur of `contentBlur` CSS px (0 = none: the cheapest). */
-  contentFrom: 0.4,
-  contentTo: 0.9,
-  /** Closing, the content does not wait for the glass: it is gone this long (seconds) after the close begins. */
-  closeFade: 0.12,
-  contentBlur: 6,
-  /** The control's glass (clear, lit) gives way to the card's between these two points. Done by `labelTo`, so the label is gone before the menu's layer takes the glass over. */
-  frostFrom: 0,
-  frostTo: 0.3,
 }
 
 export const lerp =(a: number, b: number, t: number) => a + (b - a) * t
@@ -885,10 +664,9 @@ void main() { gl_Position = vec4(a, 0.0, 1.0); }
 const FRAGMENT = `#version 300 es
 precision highp float;
 uniform vec2 uSize, uCenter, uHalf, uLightDir;
-uniform float uUnit, uDevicePx, uRadius, uBevel, uBodyX, uBand, uFieldRadius;
+uniform float uUnit, uDevicePx, uBevel, uBodyX, uBand;
 // The body's four corners, where they differ (GlassLens.corners): top left, top right, bottom
-// right, bottom left. uCorners is their radius, uFieldCorners the radius the bend follows at each
-// (as uRadius and uFieldRadius, which all four equal on every other glass).
+// right, bottom left. uCorners is their radius, uFieldCorners the radius the bend follows at each.
 uniform vec4 uCorners, uFieldCorners;
 uniform vec3 uDrop;
 // More droplets (GlassLens.droplets), four at most: centre, radius, bridge softness.
@@ -936,7 +714,7 @@ uniform float uFall, uSoft;
 uniform vec2 uUnder;
 // The glass this one melts into (COHESION), up to four, in this glass's design units. uNear: centre
 // (from the lens centre) and half size. uNearShape: corner radius, the radius its bend follows (as
-// uFieldRadius), the bridge's softness, bevel. What the two share across the bridge: uNearTint
+// uFieldCorners), the bridge's softness, bevel. What the two share across the bridge: uNearTint
 // (tint colour and how much of it covers clear glass, or the colour of tinted glass), uNearLine
 // (rim line colour and opacity), uNearLook (bend, 1 = clear, rim line width, cursor light angle),
 // uNearShade (shadow, its softness and offset, its design unit in this glass's), uNearMirror (as
@@ -1316,7 +1094,7 @@ void main() {
     // Bezel bend (Glisse's optics, MIT). uBezel: the bevel's width, the pull at the very edge
     // (design units), the zoom, and how far apart the colours are read along the pull.
     // The way in from the rim turns smoothly round each corner: that of a shape whose corners
-    // are at least as round as the bevel is wide (the field; see uFieldRadius).
+    // are at least as round as the bevel is wide (the field; see uFieldCorners).
     float fd = field(local);
     vec2 way = normalize(vec2(field(local + vec2(e, 0.0)) - fd, field(local + vec2(0.0, e)) - fd) + 1e-6);
     float x = clamp(-dist / uBezel.x, 0.0, 1.0);
@@ -1698,9 +1476,8 @@ function createEngine(): GlassEngine | null {
     if (mipmapped) gl.generateMipmap(gl.TEXTURE_2D)
     return part ?? null
   }
-  const back = layer()
   const front = layer()
-  if (!back.ctx || !front.ctx) return null
+  if (!front.ctx) return null
   // The pair is kept per size, for the sizes last drawn: one pair sized to every view in turn was
   // given a new backing store for each of them, on every frame. The front canvas is made when a
   // painter first asks for one.
@@ -2577,12 +2354,10 @@ function createEngine(): GlassEngine | null {
     set('uCenter', m.cx / unit, m.cy / unit)
     set('uHalf', Math.max(m.hx / unit, 0.5), Math.max(m.hy / unit, 0.5))
     const radius = Math.max(0, Math.min(m.radius, m.hx - 0.5, m.hy - 0.5) / unit)
-    set('uRadius', radius)
     // (A bezel turns its way in round corners at least as round as it is wide.)
     const band = r ? (bezel ? bezel.depth / unit : (m.band ?? 0)) : 0
     set('uBand', band)
     const field = (corner: number) => Math.min(Math.max(corner, band), Math.max(0, (Math.min(m.hx, m.hy) - 0.5) / unit))
-    set('uFieldRadius', field(radius))
     // Each corner's own radius, where the lens gives one; the body's radius in all four otherwise.
     const [tl, tr, br, bl] = m.corners ? m.corners.map((corner) => Math.max(0, Math.min(corner, m.hx - 0.5, m.hy - 0.5) / unit)) : [radius, radius, radius, radius]
     set('uCorners', tl, tr, br, bl)
@@ -2885,6 +2660,8 @@ function createEngine(): GlassEngine | null {
     wake()
   }
 
+  const subscriptions = new AbortController()
+  const { signal } = subscriptions
   window.addEventListener(
     'pointermove',
     (e) => {
@@ -2895,19 +2672,19 @@ function createEngine(): GlassEngine | null {
       pointer.moved = true
       wake()
     },
-    { passive: true },
+    { signal, passive: true },
   )
   document.documentElement.addEventListener('pointerleave', () => {
     pointer.active = false
     pointer.moved = true
     wake()
-  })
+  }, { signal })
   // Pull (PULL): a press holds the innermost glass under it that asks to be pulled, and it is
   // followed over the whole window until it lets go.
   window.addEventListener(
     'pointerdown',
     (e) => {
-      if (!PULL.on || e.button !== 0 || reduced.matches || !(e.target instanceof Node) || HANDED_ON.has(e)) return
+      if (!PULL.on || e.button !== 0 || reduced.matches || !(e.target instanceof Node)) return
       let held: GlassView | null = null
       let heldHost: HTMLElement | null = null
       for (const v of views) {
@@ -2932,7 +2709,7 @@ function createEngine(): GlassEngine | null {
       held.held = true
       wake()
     },
-    { passive: true, capture: true },
+    { signal, passive: true, capture: true },
   )
   window.addEventListener(
     'pointermove',
@@ -2944,7 +2721,7 @@ function createEngine(): GlassEngine | null {
         wake()
       }
     },
-    { passive: true, capture: true },
+    { signal, passive: true, capture: true },
   )
   const unhold = (e: PointerEvent) => {
     for (const [v, p] of pulls) {
@@ -2953,8 +2730,8 @@ function createEngine(): GlassEngine | null {
       wake()
     }
   }
-  window.addEventListener('pointerup', unhold, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unhold, { passive: true, capture: true })
+  window.addEventListener('pointerup', unhold, { signal, passive: true, capture: true })
+  window.addEventListener('pointercancel', unhold, { signal, passive: true, capture: true })
   // Pointer light (LIGHT): where the lighting pointer is, what it is over and whether it is held.
   // Which glass that lights is decided when each glass is drawn, so every change asks for a frame.
   const lightMoved = () => {
@@ -2971,19 +2748,19 @@ function createEngine(): GlassEngine | null {
       beam.over = e.target
       lightMoved()
     },
-    { passive: true, capture: true },
+    { signal, passive: true, capture: true },
   )
   window.addEventListener(
     'pointerdown',
     (e) => {
-      if (!LIGHT.on || e.button !== 0 || HANDED_ON.has(e)) return
+      if (!LIGHT.on || e.button !== 0) return
       beam.x = e.clientX
       beam.y = e.clientY
       beam.over = e.target
       beam.id = e.pointerId
       lightMoved()
     },
-    { passive: true, capture: true },
+    { signal, passive: true, capture: true },
   )
   const lift = (e: PointerEvent) => {
     if (e.pointerId !== beam.id) return
@@ -2991,14 +2768,14 @@ function createEngine(): GlassEngine | null {
     for (const s of lights.values()) s.press = false
     lightMoved()
   }
-  window.addEventListener('pointerup', lift, { passive: true, capture: true })
-  window.addEventListener('pointercancel', lift, { passive: true, capture: true })
+  window.addEventListener('pointerup', lift, { signal, passive: true, capture: true })
+  window.addEventListener('pointercancel', lift, { signal, passive: true, capture: true })
   // A button's flash (GLOW): a press lights the innermost button under it where it lands, and
   // holds it until that pointer lets go; Space or Enter lights the focused button's centre.
   window.addEventListener(
     'pointerdown',
     (e) => {
-      if (e.button !== 0 || HANDED_ON.has(e) || !(e.target instanceof Node)) return
+      if (e.button !== 0 || !(e.target instanceof Node)) return
       // A choice pressed inside a surface lights that surface around it.
       const choice = e.target instanceof Element ? e.target.closest<HTMLElement>(CHOICES) : null
       const chosen = choice && !choice.matches('[data-disabled], [aria-disabled="true"]') ? choice : null
@@ -3016,7 +2793,7 @@ function createEngine(): GlassEngine | null {
       const f = hit && flash(hit, e.clientX, e.clientY, hit.button === true ? undefined : (chosen ?? undefined))
       if (f) f.by = e.pointerId
     },
-    { passive: true, capture: true },
+    { signal, passive: true, capture: true },
   )
   const unflash = (e: PointerEvent) => {
     for (const f of flashes.values()) {
@@ -3025,8 +2802,8 @@ function createEngine(): GlassEngine | null {
       wake()
     }
   }
-  window.addEventListener('pointerup', unflash, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unflash, { passive: true, capture: true })
+  window.addEventListener('pointerup', unflash, { signal, passive: true, capture: true })
+  window.addEventListener('pointercancel', unflash, { signal, passive: true, capture: true })
   const flashKey = (e: KeyboardEvent) => {
     if (e.key !== ' ' && e.key !== 'Enter') return
     const down = e.type === 'keydown'
@@ -3061,15 +2838,15 @@ function createEngine(): GlassEngine | null {
     }
     wake()
   }
-  window.addEventListener('keydown', flashKey, true)
-  window.addEventListener('keyup', flashKey, true)
+  window.addEventListener('keydown', flashKey, { signal, capture: true })
+  window.addEventListener('keyup', flashKey, { signal, capture: true })
   window.addEventListener(
     'focusout',
     () => {
       for (const f of flashes.values()) f.key = false
       wake()
     },
-    true,
+    { signal, capture: true },
   )
   // Space or Enter on the focused control lights the middle of its glass while the key is down.
   const key = (e: KeyboardEvent) => {
@@ -3087,27 +2864,30 @@ function createEngine(): GlassEngine | null {
     }
     wake()
   }
-  window.addEventListener('keydown', key, true)
-  window.addEventListener('keyup', key, true)
+  window.addEventListener('keydown', key, { signal, capture: true })
+  window.addEventListener('keyup', key, { signal, capture: true })
   window.addEventListener(
     'focusout',
     () => {
       for (const s of lights.values()) s.key = false
       wake()
     },
-    true,
+    { signal, capture: true },
   )
   // Theme switches (class="dark", data-theme, color-scheme) re-read every colour.
-  new MutationObserver(invalidateAll).observe(document.documentElement, {
+  const theme = new MutationObserver(invalidateAll)
+  theme.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['class', 'data-theme', 'style'],
   })
-  new MutationObserver(invalidateAll).observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', invalidateAll)
+  theme.observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', invalidateAll, { signal })
   // A radial bend scales with the viewport.
-  window.addEventListener('resize', invalidateAll, { passive: true })
+  window.addEventListener('resize', invalidateAll, { signal, passive: true })
   glCanvas.addEventListener('webglcontextlost', () => {
     dead = true
+    subscriptions.abort()
+    theme.disconnect()
     for (const v of views) {
       v.lost()
       v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
@@ -3122,7 +2902,7 @@ function createEngine(): GlassEngine | null {
     pulls.clear()
     startCoast()
     engine = undefined
-  })
+  }, { once: true })
 
   return {
     add: (v) => {
@@ -3205,5 +2985,3 @@ export function scheduleGlassInit(fn: () => void): () => void {
   const id = window.setTimeout(fn, 50)
   return () => window.clearTimeout(id)
 }
-
-void [MORPH_GLOW_SMALL, QUICK, tempoOf, GOOEY, MORPH, MENU]

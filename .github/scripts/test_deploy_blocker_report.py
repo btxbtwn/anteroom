@@ -78,7 +78,7 @@ class FakeGit:
             sequence = list(reversed(self.shas[: self.shas.index(target) + 1]))
             if max_count is not None:
                 sequence = sequence[:max_count]
-            return "\n".join(sequence if reverse else sequence)
+            return "\n".join(reversed(sequence) if reverse else sequence)
         if args[0] == "log":
             return self.by_sha[args[-1]]["subject"]
         if args[0] == "show":
@@ -118,6 +118,12 @@ def make_report(
 
 
 class BlockerReportTests(unittest.TestCase):
+    def test_reverse_applies_after_limiting_first_parent_history(self):
+        git = FakeGit([(sha, "", "") for sha in (PROD, FAILED, CORRECTED)])
+        args = ("rev-list", "--first-parent", "--max-count=2")
+        self.assertEqual(git(*args, CORRECTED).splitlines(), [CORRECTED, FAILED])
+        self.assertEqual(git(*args, "--reverse", CORRECTED).splitlines(), [FAILED, CORRECTED])
+
     def test_green_descendant_with_failed_ancestor_uses_gate_span_and_names_exact_blocker(self):
         git = FakeGit(
             [

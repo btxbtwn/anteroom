@@ -304,6 +304,12 @@ class RecoveryEvidenceTests(unittest.TestCase):
         self.downloads[100] += b'tampered'
         with self.assertRaises(ValueError): self.check()
 
+    def replace_receipt_archive(self, raw):
+        self.downloads[100] = raw
+        self.artifacts[0]['size_in_bytes'] = len(raw)
+        self.artifacts[0]['digest'] = 'sha256:'+hashlib.sha256(raw).hexdigest()
+        self.pin = replace(self.pin, receipt_digest=self.artifacts[0]['digest'])
+
     def test_zip_paths_extra_members_duplicate_json_and_oversize_reject(self):
         examples = [archive('../verification-receipt.json', {}), b'not a zip']
         out = io.BytesIO()
@@ -311,10 +317,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
             z.writestr('verification-receipt.json', '{"schema":1,"schema":2}')
         examples.append(out.getvalue())
         for raw in examples:
-            self.downloads[100] = raw
-            self.artifacts[0]['size_in_bytes'] = len(raw)
-            self.artifacts[0]['digest'] = 'sha256:'+hashlib.sha256(raw).hexdigest()
-            self.pin = replace(self.pin, receipt_digest=self.artifacts[0]['digest'])
+            self.replace_receipt_archive(raw)
             with self.assertRaises(ValueError): self.check()
         self.artifacts[0]['size_in_bytes'] = recovery.MAX_ARCHIVE+1
         with self.assertRaises(ValueError): self.check()
@@ -406,10 +409,7 @@ class RecoveryEvidenceTests(unittest.TestCase):
                            if kind == 'extra' else ' '* (recovery.MAX_JSON+1))
                 if kind == 'extra': z.writestr('unexpected.json', '{}')
             raw = out.getvalue()
-            self.downloads[100] = raw
-            self.artifacts[0]['size_in_bytes'] = len(raw)
-            self.artifacts[0]['digest'] = 'sha256:'+hashlib.sha256(raw).hexdigest()
-            self.pin = replace(self.pin, receipt_digest=self.artifacts[0]['digest'])
+            self.replace_receipt_archive(raw)
             with self.subTest(kind=kind), self.assertRaises(ValueError): self.check()
 
     def test_api_failure_has_no_fallback(self):

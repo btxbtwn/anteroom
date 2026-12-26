@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from test_hosted_service_storage import storage, vault_storage  # noqa: F401
-from test_seller_ownership import migration_config, migration_engine  # noqa: F401
+from test_seller_ownership import migration_config
 
 from anteroom import database
 from anteroom.models.business_expense import BusinessExpense

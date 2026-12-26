@@ -155,3 +155,12 @@ it("mints and hands the Bridge a scoped relay token only when its worker has non
   expect(setRelayToken).toHaveBeenCalledWith(`seller.${"s".repeat(32)}`);
   expect(status.mock.calls.length).toBeGreaterThanOrEqual(2);
 });
+
+it("ignores an older status response after a focus check completes", async () => {
+  let finish!: (value: unknown) => void;
+  status.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await render(["account"]);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { finish({ ok: false, state: "disconnected" }); });
+  expect(container.textContent).toBe("connected");
+});

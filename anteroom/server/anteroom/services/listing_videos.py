@@ -189,7 +189,7 @@ def open_verified_video(video: dict) -> Iterator[Path]:
             yield dest
         return
     path = VIDEOS_DIR / Path(str(video.get("stored_filename") or "")).name
-    if not path.name or not path.is_file():
+    if not path.is_file():
         raise ValueError("The selected listing video is missing. Choose another video or clear it.")
     _verify_video_file(path, video)
     yield path

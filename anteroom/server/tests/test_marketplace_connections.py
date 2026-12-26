@@ -986,7 +986,7 @@ def test_connection_scoped_ebay_and_etsy_tokens_and_identity_checks(isolated_acc
         db.add_all([ebay_a, ebay_b, etsy_a, etsy_b])
         db.commit()
         ebay_a_id, ebay_b_id = ebay_a.id, ebay_b.id
-        _etsy_a_id, etsy_b_id = etsy_a.id, etsy_b.id
+        etsy_b_id = etsy_b.id
         ebay_b_connected_at = ebay_b.connected_at
         etsy_b_connected_at = etsy_b.connected_at
 

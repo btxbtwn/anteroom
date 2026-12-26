@@ -824,6 +824,9 @@ def summarize(
             "units_sold": sum(item.sale_quantity for item in previous_sales),
             "sell_through_rate": _period_sell_through(len(previous_sales), inventory["active"]),
         }
+    from anteroom.services.user_settings import LABEL_COLORS_KEY, get_ui_prefs
+
+    colors = {label.casefold(): color for label, color in get_ui_prefs()[LABEL_COLORS_KEY].items()}
     return {
         "range": range_id,
         "undated_sales": sum(1 for item in items if item.status == "sold" and item.sold_at is None),
@@ -845,8 +848,8 @@ def summarize(
         "marketplaces": _ranked_groups(_groups(sales, _marketplace_key)),
         "categories": _ranked_groups(_groups(sales, _category_key)),
         "brands": _ranked_groups(_groups(sales, _brand_key)),
-        "labels": _label_groups(sales, label_pools),
-        "label_pools": _label_pool_rows(label_pools),
+        "labels": _label_groups(sales, label_pools, colors),
+        "label_pools": _label_pool_rows(label_pools, colors),
         "price_tiers": _price_tiers(sales),
         "aging": _aging(items, now),
         "stale": _stale(items, now),
@@ -1021,12 +1024,10 @@ def _brand_key(item: AnalyticsItem) -> tuple[str, str]:
 
 def _label_groups(
     sales: list[AnalyticsItem],
-    label_pools: LabelCostSnapshot | None = None,
+    label_pools: LabelCostSnapshot | None,
+    colors: dict[str, str],
 ) -> list[dict[str, Any]]:
     """A sale counts once under each of its item's labels, with the color the seller gave the label."""
-    from anteroom.services.user_settings import LABEL_COLORS_KEY, get_ui_prefs
-
-    colors = {label.casefold(): color for label, color in get_ui_prefs()[LABEL_COLORS_KEY].items()}
     groups: dict[str, tuple[str, list[AnalyticsItem]]] = {}
     for item in sales:
         keys = {label.casefold(): label for label in reversed(item.labels)}
@@ -1053,13 +1054,10 @@ def _label_groups(
     return result
 
 
-def _label_pool_rows(label_pools: LabelCostSnapshot | None) -> list[dict[str, Any]]:
+def _label_pool_rows(label_pools: LabelCostSnapshot | None, colors: dict[str, str]) -> list[dict[str, Any]]:
     """Every expense-linked label with spent, returned, profit, ROI and live $/item."""
     if label_pools is None or not label_pools.pools:
         return []
-    from anteroom.services.user_settings import LABEL_COLORS_KEY, get_ui_prefs
-
-    colors = {label.casefold(): color for label, color in get_ui_prefs()[LABEL_COLORS_KEY].items()}
     return [
         {
             "id": pool.key,

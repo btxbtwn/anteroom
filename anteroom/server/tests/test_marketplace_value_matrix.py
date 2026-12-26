@@ -149,15 +149,11 @@ def test_every_apparel_category_lands_in_apparel_or_nowhere(market):
 # Etsy's category is read from its taxonomy by ``pick_etsy_leaf`` when the General
 # category changes. General's root words choose nothing, and a pet or wedding
 # leaf needs the category to say so, so no family lands in Pet Supplies.
-ETSY_FAMILY_GAPS: dict[str, str] = {}
 ETSY_ROOTS = {"Clothing", "Shoes", "Accessories"}
 
 
 @pytest.mark.parametrize("family", FAMILIES, ids=[short(family["general"]) for family in FAMILIES])
-def test_etsy_category_for_each_family_stays_in_apparel(family, request):
-    name = short(family["general"])
-    if name in ETSY_FAMILY_GAPS:
-        request.applymarker(pytest.mark.xfail(strict=True, reason=f"Etsy picks {ETSY_FAMILY_GAPS[name]}"))
+def test_etsy_category_for_each_family_stays_in_apparel(family):
     hit = pick_etsy_leaf(list(etsy_leaves()), family["general"])
     assert hit is None or hit["path"].split(" > ")[0] in ETSY_ROOTS, hit
 

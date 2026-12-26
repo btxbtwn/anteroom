@@ -30,6 +30,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 const mocks = vi.hoisted(() => ({
+  turns: [] as { id: string; role: string; text: string }[],
   createThread: vi.fn(),
   ask: vi.fn(),
   resume: vi.fn(),
@@ -40,11 +41,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: [], isLoading: false, isError: false, isFetching: false, error: null }),
+  useQuery: ({ queryKey }: { queryKey: string[] }) => ({ data: queryKey[1] === "messages" ? mocks.turns : [], isLoading: false, isError: false, isFetching: false, error: null }),
   useMutation: () => ({ mutate: vi.fn(), isPending: false, isError: false }),
   useQueryClient: () => ({
     invalidateQueries: vi.fn(() => Promise.resolve()),
-    getQueryData: vi.fn(() => []),
+    getQueryData: vi.fn(() => mocks.turns),
     setQueryData: vi.fn(),
   }),
 }));
@@ -104,6 +105,25 @@ describe("AssistantPage concurrency and background failure recovery", () => {
 
   afterEach(() => {
     resetComposerDrafts();
+  });
+
+  it("restores a dropped question even if an earlier turn used the same words", async () => {
+    vi.useFakeTimers();
+    mocks.turns = [{ id: "old", role: "user", text: "repeat" }];
+    mocks.ask.mockRejectedValueOnce(new Error("offline"));
+    const root = createRoot(document.createElement("div"));
+    const item = newQueuedChatMessage("repeat", { threadId: "repeat" });
+    enqueueChatMessage("assistant", item);
+    try {
+      await act(async () => root.render(<AssistantPage threadId="repeat" onOpenProviders={vi.fn()} onOpenListing={vi.fn()} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(getComposerDraft("assistant:repeat").text).toBe("repeat");
+    } finally {
+      await act(async () => root.unmount());
+      removeChatMessage("assistant", item.id);
+      mocks.turns = [];
+      vi.useRealTimers();
+    }
   });
 
   it("sends a saved follow-up after an empty resume", async () => {
@@ -203,9 +223,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
       .mockReturnValueOnce(secondAskDeferred.promise);
 
     const onThreadReady = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { root, sendButton, cleanup } = mountAssistantRoot();
 
     try {
       await act(async () => {
@@ -219,7 +237,6 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         );
       });
 
-      const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="send-button"]')!;
 
       // Submit first question on the new-chat composer; createThread() stays pending.
       await act(async () => {
@@ -297,10 +314,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         await flushMicrotasks();
       });
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -314,9 +328,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
     const photo = new File(["img-bytes"], "jacket-tag.png", { type: "image/png" });
     const attachment = { id: "img-bg-1", file: photo };
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, sendButton, cleanup } = mountAssistantRoot();
 
     try {
       setComposerDraftImages("assistant:thread-bg-a", [attachment]);
@@ -332,7 +344,6 @@ describe("AssistantPage concurrency and background failure recovery", () => {
       });
 
       // Start an image-only send on thread-bg-a while image preparation is pending.
-      const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="send-button"]')!;
       await act(async () => {
         sendButton().click();
         await flushMicrotasks();
@@ -389,10 +400,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
 
       expect(container.textContent).toContain("Model quota exceeded.");
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -409,9 +417,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
     const photo = new File(["img-bytes"], "sleeve-flaw.png", { type: "image/png" });
     const attachment = { id: "img-newer-1", file: photo };
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, sendButton, button, cleanup } = mountAssistantRoot();
 
     try {
       setComposerDraftText("assistant:thread-newer-a", "Check sleeve flaw pricing");
@@ -427,7 +433,6 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         );
       });
 
-      const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="send-button"]')!;
       await act(async () => {
         sendButton().click();
         await flushMicrotasks();
@@ -482,7 +487,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
       expect(getComposerDraft("assistant:thread-newer-a").text).toBe("Newer unsent follow-up");
 
       // Retrying resends the complete original submission without touching the newer draft.
-      const retryButton = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Retry");
+      const retryButton = button("Retry");
       expect(retryButton).toBeTruthy();
       await act(async () => {
         retryButton!.click();
@@ -504,10 +509,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         await flushMicrotasks();
       });
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -529,9 +531,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
     const photo = new File(["img-bytes"], "receipt-photo.png", { type: "image/png" });
     const attachment = { id: "img-create-fail-1", file: photo };
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, sendButton, button, cleanup } = mountAssistantRoot();
 
     try {
       setComposerDraftImages("assistant:__new__", [attachment]);
@@ -546,7 +546,6 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         );
       });
 
-      const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="send-button"]')!;
       await act(async () => {
         sendButton().click();
         await flushMicrotasks();
@@ -589,7 +588,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
       expect(container.textContent).toContain("Database offline");
       expect(container.textContent).toContain("receipt-photo.png");
 
-      const retryButton = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Retry");
+      const retryButton = button("Retry");
       expect(retryButton).toBeTruthy();
       await act(async () => {
         retryButton!.click();
@@ -610,10 +609,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         await flushMicrotasks();
       });
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -727,9 +723,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
     };
 
     const onThreadReady = vi.fn();
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { root, sendButton, button, cleanup } = mountAssistantRoot();
 
     try {
       setComposerDraftText("assistant:__new__", "Failed question to recover");
@@ -746,7 +740,6 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         );
       });
 
-      const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="send-button"]')!;
       await act(async () => {
         sendButton().click();
         await flushMicrotasks();
@@ -788,7 +781,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         setComposerDraftImages("assistant:__new__", [freshAttachment]);
       });
 
-      const retryButton = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Retry");
+      const retryButton = button("Retry");
       expect(retryButton).toBeTruthy();
 
       await act(async () => {
@@ -839,10 +832,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
         await flushMicrotasks();
       });
     } finally {
-      await act(async () => {
-        root.unmount();
-      });
-      container.remove();
+      await cleanup();
     }
   });
 
@@ -874,9 +864,7 @@ describe("AssistantPage concurrency and background failure recovery", () => {
 
     const askDeferred = deferred<{ error?: string }>();
     mocks.ask.mockReturnValueOnce(askDeferred.promise);
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+    const { container, root, cleanup } = mountAssistantRoot();
     const chunk1 = "I checked your last thirty days of listings and found steady demand across outerwear, denim, and vintage workwear pieces with quick sell-through when priced near recent comps.";
     const assistantRows = () => [...container.querySelectorAll<HTMLElement>('[data-message-role="assistant"]')];
 
@@ -922,9 +910,21 @@ describe("AssistantPage concurrency and background failure recovery", () => {
       // Once the settled turn finishes (no saved rows in mock), live state clears cleanly.
       expect(assistantRows()).toHaveLength(0);
     } finally {
-      await act(async () => root.unmount());
-      container.remove();
+      await cleanup();
       vi.unstubAllGlobals();
     }
   });
 });
+
+function mountAssistantRoot() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const button = (label: string) => Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === label);
+  const cleanup = async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  };
+  const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="send-button"]')!;
+  return { container, root, button, sendButton, cleanup };
+}

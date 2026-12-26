@@ -63,10 +63,6 @@ class StatedDepartmentTest(unittest.TestCase):
         self.assertIn("t-shirt", query)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class EveryVisionProviderAsksForDepartmentTest(unittest.TestCase):
     """Adding a field to one provider's prompt is not adding it.
 
@@ -96,3 +92,7 @@ class EveryVisionProviderAsksForDepartmentTest(unittest.TestCase):
             and "photo_analysis_messages(" not in text
         ]
         self.assertEqual(missing, [], f"vision prompts not using the shared prompt: {missing}")
+
+
+if __name__ == "__main__":
+    unittest.main()

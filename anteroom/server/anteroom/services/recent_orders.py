@@ -59,26 +59,27 @@ async def _refresh(marketplace: str) -> None:
     if key in _running or now < _due.get(key, 0):
         return
     _running.add(key)
-    _due[key] = now + INTERVAL_S
-    factory = context.session_factory if context else SessionLocal
-    today = datetime.now(UTC).date()
-    page, connection, through = 1, None, None
     try:
-        while True:
-            result = await order_recovery.recover(marketplace, today - timedelta(days=6), today, page, str(connected),
-                                                  connection, through, session_factory=factory)
-            if result.get("truncated"):
-                log.warning("Recent %s orders exceed the recovery limit; use a narrower manual recovery range", name)
-            if result.get("nextPage") is None:
-                break
-            page = result["nextPage"]
-            connection = result["connection"]
-            through = datetime.fromisoformat(result["through"])
-    except Exception:  # One failed catch-up must not break the workspace or expose provider payloads.
-        log.warning("Recent %s orders could not be checked; the next catch-up will retry", name)
-    try:
-        await order_amounts.backfill(marketplace, factory)
-    except Exception:  # Older sales' amounts wait for the next catch-up.
-        log.warning("Earlier %s sale amounts could not be read; the next catch-up will retry", name)
+        _due[key] = now + INTERVAL_S
+        factory = context.session_factory if context else SessionLocal
+        today = datetime.now(UTC).date()
+        page, connection, through = 1, None, None
+        try:
+            while True:
+                result = await order_recovery.recover(marketplace, today - timedelta(days=6), today, page, str(connected),
+                                                      connection, through, session_factory=factory)
+                if result.get("truncated"):
+                    log.warning("Recent %s orders exceed the recovery limit; use a narrower manual recovery range", name)
+                if result.get("nextPage") is None:
+                    break
+                page = result["nextPage"]
+                connection = result["connection"]
+                through = datetime.fromisoformat(result["through"])
+        except Exception:  # One failed catch-up must not break the workspace or expose provider payloads.
+            log.warning("Recent %s orders could not be checked; the next catch-up will retry", name)
+        try:
+            await order_amounts.backfill(marketplace, factory)
+        except Exception:  # Older sales' amounts wait for the next catch-up.
+            log.warning("Earlier %s sale amounts could not be read; the next catch-up will retry", name)
     finally:
         _running.discard(key)

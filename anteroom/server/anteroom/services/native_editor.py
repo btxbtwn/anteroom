@@ -264,7 +264,7 @@ def save_refreshed_form(db: Session, conv_id: str, marketplace: str, revision_id
         current_label = str((listing.get("mercari_specifics") or {}).get("shippingClassId") or "")
         resolved = str((label_row or {}).get("value") or "")
         form_block = dict(listing.get("form") or {}) if isinstance(listing.get("form"), dict) else {}
-        had_notice = bool(str(form_block.pop("mercari_shipping_label_notice", "") or "").strip())
+        previous_notice = str(form_block.pop("mercari_shipping_label_notice", "") or "").strip()
         notice = str(form.get("shipping_label_notice") or "").strip()
         if offered and current_label and current_label not in offered and resolved in offered:
             specifics = listing.setdefault("mercari_specifics", {})
@@ -273,7 +273,7 @@ def save_refreshed_form(db: Session, conv_id: str, marketplace: str, revision_id
                 shipping_label_changed = True
         if notice:
             form_block["mercari_shipping_label_notice"] = notice
-        notice_changed = had_notice or bool(notice)
+        notice_changed = previous_notice != notice
         if notice_changed:
             listing["form"] = form_block
     existing_contracts = listing.get(native_contract.KEY) or {}

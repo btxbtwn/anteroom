@@ -48,10 +48,6 @@ class ChromeImportError(RuntimeError):
         self.status_code = status_code
 
 
-def _name(marketplace: str) -> str:
-    return _NAMES[marketplace]
-
-
 def _check(marketplace: str) -> None:
     if marketplace not in MARKETPLACES:
         raise ChromeImportError(404, "Import through Chrome supports Poshmark, Mercari and Depop.")
@@ -64,7 +60,7 @@ def listing_id_from(marketplace: str, value: str) -> str:
     reference = listing_reference(marketplace, text)
     candidate = reference[0] if reference else (text.lower() if marketplace == "poshmark" else text)
     if not _LISTING_ID[marketplace].fullmatch(candidate):
-        raise ChromeImportError(422, f"Paste a {_name(marketplace)} listing link or ID.")
+        raise ChromeImportError(422, f"Paste a {_NAMES[marketplace]} listing link or ID.")
     return candidate
 
 
@@ -92,15 +88,15 @@ async def _ask(marketplace: str, message_type: str, payload: dict) -> dict:
     except (cloud_marketplace.CloudExecutionUnavailable, cloud_sessions.CloudSessionError) as exc:
         raise ChromeImportError(503, str(exc)) from exc
     except (browser_bridge.BrowserBridgeError, ChromeReadError) as exc:
-        raise ChromeImportError(503, f"{exc} Then sign in to {_name(marketplace)} in Chrome.") from exc
+        raise ChromeImportError(503, f"{exc} Then sign in to {_NAMES[marketplace]} in Chrome.") from exc
     if not isinstance(reply, dict):
         source = "Cloud" if use_cloud else "Chrome"
-        raise ChromeImportError(502, f"{source} did not return {_name(marketplace)}'s listings.")
+        raise ChromeImportError(502, f"{source} did not return {_NAMES[marketplace]}'s listings.")
     if reply.get("ok") is not True:
         code = reply.get("error_code")
         status = 409 if code in {"busy", "rejected"} else 403 if code == "signed_out" else 429 if code == "rate_limited" else 502
         source = "Cloud" if use_cloud else "Chrome"
-        raise ChromeImportError(status, str(reply.get("error") or f"{source} could not read {_name(marketplace)}."))
+        raise ChromeImportError(status, str(reply.get("error") or f"{source} could not read {_NAMES[marketplace]}."))
     return reply
 
 
@@ -283,7 +279,7 @@ async def active_listings(marketplace: str, cursor: str | None) -> dict:
     reply = await _ask(marketplace, "marketplace.import.page", {"cursor": cursor})
     raw = reply.get("rows")
     if not isinstance(raw, list):
-        raise ChromeImportError(502, f"Chrome did not return {_name(marketplace)}'s listings.")
+        raise ChromeImportError(502, f"Chrome did not return {_NAMES[marketplace]}'s listings.")
     return await in_worker_session(_page, marketplace, reply, raw)
 
 
@@ -352,7 +348,7 @@ def snapshot(marketplace: str, listing: dict) -> tuple[dict, list[str]]:
         # Anteroom's titles are at most 80 characters; the full title stays in the description.
         title = title[:80].rsplit(" ", 1)[0].rstrip(" ,-") or title[:80]
     if not title:
-        raise ChromeImportError(409, f"{_name(marketplace)} did not return a title for this listing.")
+        raise ChromeImportError(409, f"{_NAMES[marketplace]} did not return a title for this listing.")
     if price is None or listing.get("currency") != "USD":
         raise ChromeImportError(409, "This import supports listings priced in USD.")
     quantity = _quantity(listing.get("quantity"))
@@ -554,7 +550,7 @@ async def _read(marketplace: str, listing_id: str) -> dict:
     reply = await _ask(marketplace, "marketplace.import.listing", {"listing_id": listing_id})
     listing = reply.get("listing")
     if not isinstance(listing, dict) or listing.get("id") != listing_id:
-        raise ChromeImportError(409, f"{_name(marketplace)} returned a different listing. Nothing was imported.")
+        raise ChromeImportError(409, f"{_NAMES[marketplace]} returned a different listing. Nothing was imported.")
     return listing
 
 
@@ -583,9 +579,9 @@ async def import_listing(marketplace: str, listing: str, *, unless_matched: bool
     if account is not None:
         signed_in = _account(read.get("account"))
         if signed_in is None:
-            raise ChromeImportError(409, f"Update Anteroom Bridge in Chrome to 0.2.79 or later to import all your {_name(marketplace)} listings at once.")
+            raise ChromeImportError(409, f"Update Anteroom Bridge in Chrome to 0.2.79 or later to import all your {_NAMES[marketplace]} listings at once.")
         if signed_in != account:
-            raise ChromeImportError(409, f"Chrome is signed in to a different {_name(marketplace)} account now. Nothing was imported.")
+            raise ChromeImportError(409, f"Chrome is signed in to a different {_NAMES[marketplace]} account now. Nothing was imported.")
     data, photos = snapshot(marketplace, read)
     try:
         result = await inventory_import.save_owned_listing(marketplace, listing_id, data, photos, lambda: None,

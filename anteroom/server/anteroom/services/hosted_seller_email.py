@@ -14,11 +14,12 @@ from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
 from anteroom.models.conversation import Conversation, new_id, utcnow
-from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale, SaleSyncEvent
+from anteroom.models.marketplace_sale import PAID_STATUSES, MarketplaceSale
 from anteroom.models.seller_email import SellerEmailDelivery, SellerEmailPreference
 from anteroom.models.stock_location import StockLocation
 from anteroom.services import home_dashboard, sales_ledger, weekly_review
 from anteroom.services.hosted_context import for_seller
+from anteroom.services.marketplace_connections import NAMES as MARKET_NAMES
 from anteroom.services.sale_quantity_sync import resolve_skus
 from anteroom.services.seller_email_content import AlertCard, render_email
 from anteroom.services.seller_email_deliveries import remaining_instant_budget, reserve_delivery, settle_delivery
@@ -30,6 +31,7 @@ from anteroom.services.seller_email_preferences import (
 )
 from anteroom.services.seller_email_sender import EmailSendResult, ResendEmailSender, configured_sender
 from anteroom.services.seller_email_unsubscribe import unsubscribe_available, unsubscribe_link
+from anteroom.services.seller_sale_alerts import sale_sync_events, sale_sync_status
 from anteroom.services.service_context import use
 
 log = logging.getLogger(__name__)
@@ -59,7 +61,6 @@ SUMMARY_LABELS = {
     "poshmark_listing_inactive": "Poshmark listings approaching the 60-day limit",
     "poshmark_sharing_paused": "Poshmark sharing paused",
 }
-MARKET_NAMES = {"ebay": "eBay", "etsy": "Etsy", "poshmark": "Poshmark", "mercari": "Mercari", "depop": "Depop"}
 
 
 @dataclass(frozen=True)
@@ -118,11 +119,7 @@ def _sale_alerts(
     ).order_by(MarketplaceSale.received_at, MarketplaceSale.id).limit(100)))
     if not sales:
         return []
-    events: dict[str, list[SaleSyncEvent]] = defaultdict(list)
-    for event in db.scalars(select(SaleSyncEvent).where(
-        SaleSyncEvent.user_id == owner, SaleSyncEvent.sale_id.in_([sale.id for sale in sales]),
-    ).order_by(SaleSyncEvent.target_marketplace, SaleSyncEvent.action)):
-        events[event.sale_id].append(event)
+    events = sale_sync_events(db, owner, [sale.id for sale in sales])
     sales = [
         sale for sale in sales
         if _clock(sale.received_at) <= now - SETTLE_INTERVAL
@@ -152,20 +149,10 @@ def _sale_alerts(
             f"Sold on {market}" + (f" · {sale.quantity} units" if (sale.quantity or 0) > 1 else ""),
             item.id if item else None, storage or None,
             _sale_money(sale) if values.include_prices else None,
-            _sync_status(events[sale.id]) if values.include_marketplace_status else None,
+            sale_sync_status(events[sale.id]) if values.include_marketplace_status else None,
         )
         alerts.append(Alert("item_sold", sale.id, f"Sold on {market}", "Anteroom recorded a marketplace sale.", (card,)))
     return alerts
-
-
-def _sync_status(events: list[SaleSyncEvent]) -> str | None:
-    success = {"delist": "delisted", "adjust_quantity": "quantity updated", "mercari_relist": "relisted"}
-    outcomes = {"failed": "needs review", "skipped": "skipped", "pending": "pending", "retrying": "retrying"}
-    return " · ".join(
-        f"{MARKET_NAMES.get(event.target_marketplace, 'Marketplace')} "
-        + (success.get(event.action, "updated") if event.status == "succeeded" else outcomes.get(event.status, "pending"))
-        for event in events
-    ) or None
 
 
 def _open_incidents(
@@ -361,7 +348,7 @@ def _weekly_review_alert(
     if existing is not None or not verified_address(db):
         return None
     try:
-        review = weekly_review.build(db, owner, now, values)
+        review = weekly_review.build(db, now, values)
     except Exception as exc:
         db.rollback()
         log.warning("Weekly business review could not be built (%s)", type(exc).__name__)

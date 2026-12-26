@@ -261,6 +261,28 @@ class ScheduledDraftChromeDisconnectTest(_BaseDisconnectDBTest):
         self.assertTrue(outcomes[0]["ok"])
         publish_mock.assert_awaited_once()
 
+    def _recording_publisher(self, dispatched_calls, suffix):
+        async def recording_publish(conv_id: str, markets: list[str], rev_id: str | None) -> dict:
+            claim = draft_scheduling._active_claim.get()
+            assert claim is not None
+            dispatched_calls.append((conv_id, list(markets), rev_id, list(claim["marketplaces"])))
+            # Persist each published channel as Listed, mirroring real native_marketplaces.list_now.
+            with self.Session() as db:
+                for m in markets:
+                    db.add(MarketplaceListing(
+                        id=new_id(),
+                        conversation_id=conv_id,
+                        marketplace=m,
+                        state="published",
+                        revision_id=rev_id,
+                        listing_id=f"{m}-{suffix}",
+                        listing_url=f"https://example.test/{m}/{m}-{suffix}",
+                    ))
+                db.commit()
+            return {"ok": True, "detail": [{"marketplace": m, "ok": True} for m in markets]}
+
+        return recording_publish
+
     def test_mixed_scheduled_draft_publishes_ready_channels_and_reconnect_runs_only_never_attempted_once(self):
         """Synthetic mixed outcome: 4 scheduled (eBay, Poshmark, Depop, Mercari), Etsy excluded.
 
@@ -286,24 +308,7 @@ class ScheduledDraftChromeDisconnectTest(_BaseDisconnectDBTest):
 
         dispatched_calls: list[tuple[str, list[str], str | None, list[str]]] = []
 
-        async def recording_publish(conv_id: str, markets: list[str], rev_id: str | None) -> dict:
-            claim = draft_scheduling._active_claim.get()
-            assert claim is not None
-            dispatched_calls.append((conv_id, list(markets), rev_id, list(claim["marketplaces"])))
-            # Persist each published channel as Listed, mirroring real native_marketplaces.list_now.
-            with self.Session() as db:
-                for m in markets:
-                    db.add(MarketplaceListing(
-                        id=new_id(),
-                        conversation_id=conv_id,
-                        marketplace=m,
-                        state="published",
-                        revision_id=rev_id,
-                        listing_id=f"{m}-live-1",
-                        listing_url=f"https://example.test/{m}/{m}-live-1",
-                    ))
-                db.commit()
-            return {"ok": True, "detail": [{"marketplace": m, "ok": True} for m in markets]}
+        recording_publish = self._recording_publisher(dispatched_calls, "live-1")
 
         disconnected = SimpleNamespace(connected=False, capabilities=frozenset())
         connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS}))
@@ -474,23 +479,7 @@ class ScheduledDraftChromeDisconnectTest(_BaseDisconnectDBTest):
 
         dispatched: list[tuple[str, list[str], str | None, list[str]]] = []
 
-        async def recording_publish(conv_id: str, markets: list[str], rev_id: str | None) -> dict:
-            claim = draft_scheduling._active_claim.get()
-            assert claim is not None
-            dispatched.append((conv_id, list(markets), rev_id, list(claim["marketplaces"])))
-            with self.Session() as db:
-                for m in markets:
-                    db.add(MarketplaceListing(
-                        id=new_id(),
-                        conversation_id=conv_id,
-                        marketplace=m,
-                        state="published",
-                        revision_id=rev_id,
-                        listing_id=f"{m}-reconnect-1",
-                        listing_url=f"https://example.test/{m}/{m}-reconnect-1",
-                    ))
-                db.commit()
-            return {"ok": True, "detail": [{"marketplace": m, "ok": True} for m in markets]}
+        recording_publish = self._recording_publisher(dispatched, "reconnect-1")
 
         connected = SimpleNamespace(connected=True, capabilities=frozenset({MARKETPLACE_ACTIONS}))
         with (
@@ -843,8 +832,8 @@ class PostSaleReconnectRetryTest(_BaseDisconnectDBTest):
         self.db.commit()
 
         # Pre-arm the 60s throttle so a normal run() would skip; reconnect must bypass it.
-        sale_delist_followup._next[""] = 10**12
-        sale_delist_followup._running.clear()
+        self.enterContext(patch.object(sale_delist_followup, "_next", {"": 10**12}))
+        self.enterContext(patch.object(sale_delist_followup, "_running", set()))
 
         delisted_calls: list[tuple[str, list[str]]] = []
 
@@ -1342,7 +1331,7 @@ class OfferAndMidRelistReconnectBackfillTest(unittest.TestCase):
             like_at = base - timedelta(minutes=1)
             like_iso = like_at.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
-            async def fake_bridge_drop(_job, command, _payload, **_kwargs):
+            async def preview_bridge(_job, command, _payload, **_kwargs):
                 if command == "marketplace.like_events":
                     return {"ok": True, "events": [{"listing_id": posh_id, "at": like_iso}]}
                 if command == "marketplace.promotion_check":
@@ -1361,7 +1350,7 @@ class OfferAndMidRelistReconnectBackfillTest(unittest.TestCase):
             # Preview succeeds, then Chrome drops right before perform() dispatches.
             with (
                 patch("anteroom.services.extension_connection.extension_manager", connected),
-                patch("anteroom.services.listing_promotions.browser_bridge.request", new=AsyncMock(side_effect=fake_bridge_drop)),
+                patch("anteroom.services.listing_promotions.browser_bridge.request", new=AsyncMock(side_effect=preview_bridge)),
                 patch.object(
                     listing_promotions,
                     "perform",
@@ -1378,21 +1367,9 @@ class OfferAndMidRelistReconnectBackfillTest(unittest.TestCase):
 
             # Chrome reconnects: check_new_likes MUST backfill and send the offer instead of swallowing it.
             async def fake_bridge_ok(_job, command, _payload, **_kwargs):
-                if command == "marketplace.like_events":
-                    return {"ok": True, "events": [{"listing_id": posh_id, "at": like_iso}]}
-                if command == "marketplace.promotion_check":
-                    return {
-                        "ok": True,
-                        "price_cents": 5500,
-                        "like_count": 1,
-                        "minimum_discount_percent": 10,
-                        "maximum_discount_percent": 79,
-                        "offer_price_cents": 4675,
-                        "shipping_discounts": [],
-                    }
                 if command == "marketplace.promote":
                     return {"ok": True, "state": "done", "recipient_count": 1}
-                raise AssertionError(f"Unexpected command {command}")
+                return await preview_bridge(_job, command, _payload, **_kwargs)
 
             with (
                 patch("anteroom.services.extension_connection.extension_manager", connected),

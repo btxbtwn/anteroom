@@ -423,13 +423,15 @@ def test_mcp_lists_tools_and_calls_health(catalog_file, config_dir):
     publish = next(tool for tool in listed["result"]["tools"] if tool["name"] == "native-marketplaces__conversations-list")
     assert "confirm" in publish["inputSchema"]["required"]
 
+    assert "stock-locations__delete" in names
     refused = handle_message({
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
-        "params": {"name": "stock_locations__delete", "arguments": {"location_id": "loc-1"}},
-    })
+        "params": {"name": "stock-locations__delete", "arguments": {"location_id": "loc-1"}},
+    }, transport=_transport(lambda request: pytest.fail("Unconfirmed delete reached HTTP")))
     assert refused["result"]["isError"] is True
+    assert "Confirmation required" in refused["result"]["content"][0]["text"]
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/health"

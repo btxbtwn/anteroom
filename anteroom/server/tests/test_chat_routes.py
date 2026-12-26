@@ -39,10 +39,6 @@ class AnalyzePhotosStoresTheReadingTest(unittest.TestCase):
         self.assertFalse(photo_analysis_usable("Photo analysis complete. Found: 7 photos analyzed."))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SendMessageStreamTest(unittest.TestCase):
     """A chat send answers at once and does its slow preparation inside the stream.
 
@@ -89,7 +85,7 @@ class SendMessageStreamTest(unittest.TestCase):
                  patch("anteroom.database.SessionLocal", self.Session), \
                  patch("anteroom.routes.chat.build_chat_messages", new=build), \
                  patch("anteroom.routes.chat.persist_chat_result", new=AsyncMock(return_value=(None, False))):
-                return TestClient(app).post(f"/api/conversations/{self.conv_id}/messages", json={"text": "Make it blue"})
+                return TestClient(app, base_url="http://127.0.0.1:4318").post(f"/api/conversations/{self.conv_id}/messages", json={"text": "Make it blue"})
         finally:
             app.dependency_overrides.pop(get_db, None)
 
@@ -187,3 +183,10 @@ class StoppedChatAnswerIsKeptTest(SendMessageStreamTest):
         self.assertTrue(assistant[0].startswith("Blue suits it. I'll change the color"))
         self.assertIn("Stopped", assistant[0])
         self.assertNotIn("json", assistant[0])
+
+
+if __name__ == "__main__":
+    from anteroom.database import load_models
+
+    load_models()
+    unittest.main()

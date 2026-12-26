@@ -33,38 +33,26 @@ export function hasComposerDraft(key: string): boolean {
   return Boolean(current && (current.text.trim().length > 0 || current.images.length > 0));
 }
 
-export function setComposerDraftText(key: string, text: string): void {
-  const current = drafts.get(key) ?? EMPTY_DRAFT;
-  if (current.text === text) return;
-  if (!text && !current.images.length && !current.listingPhotoBatch) {
-    drafts.delete(key);
-  } else {
-    drafts.set(key, { ...current, text });
-  }
+function updateDraft<K extends keyof ComposerDraft>(key: string, field: K, value: ComposerDraft[K]): void {
+  const current = getComposerDraft(key);
+  if (current[field] === value) return;
+  const next = { ...current, [field]: value };
+  if (!next.text && !next.images.length && !next.listingPhotoBatch) drafts.delete(key);
+  else drafts.set(key, next);
   emit();
 }
 
+export function setComposerDraftText(key: string, text: string): void {
+  updateDraft(key, "text", text);
+}
+
 export function setComposerDraftImages(key: string, images: ComposerImage[]): void {
-  const current = drafts.get(key) ?? EMPTY_DRAFT;
-  if (current.images === images) return;
-  if (!current.text && !images.length && !current.listingPhotoBatch) {
-    drafts.delete(key);
-  } else {
-    drafts.set(key, { ...current, images });
-  }
-  emit();
+  updateDraft(key, "images", images);
 }
 
 /** Keep the batch intent across remounts and while a failed image is replaced. */
 export function setComposerListingPhotoBatch(key: string, batch: ComposerDraft["listingPhotoBatch"]): void {
-  const current = getComposerDraft(key);
-  if (current.listingPhotoBatch === batch) return;
-  if (!batch && !current.text && !current.images.length) {
-    drafts.delete(key);
-  } else {
-    drafts.set(key, { ...current, listingPhotoBatch: batch });
-  }
-  emit();
+  updateDraft(key, "listingPhotoBatch", batch);
 }
 
 export function removeComposerDraftImages(key: string, ids: readonly string[]): void {

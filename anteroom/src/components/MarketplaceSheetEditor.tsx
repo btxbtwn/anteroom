@@ -334,11 +334,15 @@ function SheetFieldControl({
       ? `Editing ${marketplaceName(marketplace)} fields is not available on this workspace.`
       : null;
 
-  if (column.kind === "complex" || field?.type === "inventory" || field?.type === "variations") {
+  // Missing native choices must never fall back to free text.
+  const complex = column.kind === "complex" || field?.type === "inventory" || field?.type === "variations";
+  if (complex || (!field && !isPlainTextOrNumber)) {
     return (
       <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2.5">
         <span className="truncate text-sm text-muted-foreground">
-          {text || `Edit ${column.label.toLowerCase()} in the ${marketplaceName(marketplace)} form`}
+          {text || (complex
+            ? `Edit ${column.label.toLowerCase()} in the ${marketplaceName(marketplace)} form`
+            : `Open the ${marketplaceName(marketplace)} form to choose ${column.label.toLowerCase()}`)}
         </span>
         <Button type="button" variant="outline" size="sm" className={phoneNativeSelect ? "min-h-11 shrink-0" : "shrink-0"} onClick={onOpenFull}>
           Open form
@@ -347,19 +351,6 @@ function SheetFieldControl({
     );
   }
 
-  // B2: Never fall back to a free-text input for category/select/multi columns when the native field is missing.
-  if (!field && !isPlainTextOrNumber) {
-    return (
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2.5">
-        <span className="truncate text-sm text-muted-foreground">
-          {text || `Open the ${marketplaceName(marketplace)} form to choose ${column.label.toLowerCase()}`}
-        </span>
-        <Button type="button" variant="outline" size="sm" className={phoneNativeSelect ? "min-h-11 shrink-0" : "shrink-0"} onClick={onOpenFull}>
-          Open form
-        </Button>
-      </div>
-    );
-  }
 
   if (field?.type === "cascade" && field.cascade?.length) {
     const stored = field.optionValues?.[text] ?? text;
@@ -524,8 +515,13 @@ function SheetFieldControl({
 
   const isNumber = column.kind === "number" || field?.type === "number";
   const rule = field && field.type === "number" ? field : isNumber ? { key: fieldKey, type: "number" } : undefined;
-  const validate = (value: string) => {
-    setValidationError(rule ? fieldValueError(rule, value) : undefined);
+  const commitDraft = () => {
+    if (controlDisabled) return;
+    setValidationError(rule ? fieldValueError(rule, draft) : undefined);
+    if (draft !== textRef.current) {
+      textRef.current = draft;
+      onCommit(fieldKey, draft);
+    }
   };
   const errorId = `${id}-error`;
   return (
@@ -550,21 +546,11 @@ function SheetFieldControl({
           setDraft(event.target.value);
           setValidationError(undefined);
         }}
-        onBlur={() => {
-          if (!controlDisabled) validate(draft);
-          if (!controlDisabled && draft !== textRef.current) {
-            textRef.current = draft;
-            onCommit(fieldKey, draft);
-          }
-        }}
+        onBlur={commitDraft}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
-            if (!controlDisabled) validate(draft);
-            if (!controlDisabled && draft !== textRef.current) {
-              textRef.current = draft;
-              onCommit(fieldKey, draft);
-            }
+            commitDraft();
             onDone?.();
           }
         }}
@@ -668,7 +654,7 @@ export function DesktopCellPopover({
               </p>
             ) : (
               <SheetFieldControl
-                key={`${listing.id}-${column.key}`}
+                key={`${convId}-${column.key}`}
                 field={field}
                 column={column}
                 listing={listing}
@@ -927,7 +913,7 @@ export function MarketplaceQuickEditSheet({
                           ) : null}
                         </div>
                         <SheetFieldControl
-                          key={`${docListing.id}-${column.key}`}
+                          key={`${convId}-${column.key}`}
                           field={field}
                           column={column}
                           listing={docListing}

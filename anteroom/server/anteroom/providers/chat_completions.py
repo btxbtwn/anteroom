@@ -521,11 +521,11 @@ class ChatCompletionsProvider:
                         if text:
                             content_chars += len(text.strip())
                             yield StreamChunk(text, "content")
-                    if not content_chars:
-                        raise EmptyCompletionError(self.spec.label, model, finish, reasoning_chars)
             if self.name == "openrouter":
                 from anteroom.services import api_usage
                 await asyncio.to_thread(api_usage.note_openrouter_call, call.record, provider_request_id=request_id)
+            if not content_chars:
+                raise EmptyCompletionError(self.spec.label, model, finish, reasoning_chars)
 
 
 def openrouter_sources(payload: dict) -> list[dict]:

@@ -272,12 +272,6 @@ def save_cadence(
     return _cadence_view(db, cfg, moment=moment, reflowed_count=moved)
 
 
-def _lock_cadence_queue(db: Session) -> None:
-    """Serialize cadence reflows for this seller until the transaction ends (Postgres only;
-    SQLite already allows one writer at a time)."""
-    lock_seller_cadence(db, "anteroom-schedule-cadence")
-
-
 def reflow_cadence(
     db: Session,
     *,
@@ -296,7 +290,7 @@ def reflow_cadence(
     transaction holds: those keep their committed slot, and a transaction that changes
     a cadence row reflows again after this one commits, seeing the result.
     """
-    _lock_cadence_queue(db)
+    lock_seller_cadence(db, "anteroom-schedule-cadence")
     cadence_rows = (
         db.query(Listing)
         .filter(Listing.scheduled_status == "scheduled", Listing.scheduled_mode == "cadence")
@@ -2081,7 +2075,8 @@ def _defer_for_chrome(db: Session, entry: dict[str, Any], moment: datetime) -> N
     db.commit()
 
 
-def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any], moment: datetime) -> dict[str, Any]:
+def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any], moment: datetime,
+                    *, recovery: bool = False) -> dict[str, Any] | None:
     ok = bool(outcome.get("ok"))
     status_override = outcome.get("status_override")
     error = None if ok else str(outcome.get("error") or "Scheduled publish did not confirm.")
@@ -2099,7 +2094,7 @@ def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any],
         values["ready_to_list"] = False
     # Guard by the exact claimed schedule identity so a replacement schedule saved
     # while this publish was in flight is never overwritten.
-    db.execute(
+    result = db.execute(
         update(Listing)
         .execution_options(synchronize_session=False)
         .where(
@@ -2111,6 +2106,9 @@ def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any],
         )
         .values(**values)
     )
+    # Only a real dispatch has an outcome to audit after a seller replaced the claim.
+    if recovery and getattr(result, "rowcount", 0) != 1:
+        return None
     audit = ScheduledPublishLog(
         id=new_id(),
         conversation_id=entry["conversation_id"],
@@ -2124,7 +2122,8 @@ def _settle_publish(db: Session, entry: dict[str, Any], outcome: dict[str, Any],
         finished_at=moment,
     )
     db.add(audit)
-    db.commit()
+    if not recovery:
+        db.commit()
     if not ok:
         from anteroom.services.ebay_client import is_ebay_account_limit_error
         failed_markets = outcome.get("failed")
@@ -2209,7 +2208,9 @@ def _recover_entry(db: Session, entry: dict[str, Any], moment: datetime) -> dict
     if listing is None:
         return None
     outcome = _inspect_marketplace_outcome(db, entry["conversation_id"], list(entry.get("marketplaces") or []))
-    return _settle_publish(db, entry, outcome, moment)
+    settled = _settle_publish(db, entry, outcome, moment, recovery=True)
+    db.commit()
+    return settled
 
 
 def _recover_abandoned_publishes(db: Session, moment: datetime) -> list[dict[str, Any]]:
@@ -2243,7 +2244,11 @@ def _recover_abandoned_publishes(db: Session, moment: datetime) -> list[dict[str
             "scheduled_confirmed_at": row.scheduled_confirmed_at,
         }
         outcome = _inspect_marketplace_outcome(db, row.conversation_id, markets)
-        recovered.append(_settle_publish(db, entry, outcome, moment))
+        settled = _settle_publish(db, entry, outcome, moment, recovery=True)
+        if settled is not None:
+            recovered.append(settled)
+    # Hold every claimed row lock until the whole batch and its audit logs are durable.
+    db.commit()
     return recovered
 
 
@@ -2318,7 +2323,8 @@ async def run_due_scheduled_publishes(
                 continue
             settled = await asyncio.shield(in_worker_session(_settle_publish, entry, result, _now()))
             settled_done = True
-            outcomes.append(settled)
+            if settled is not None:
+                outcomes.append(settled)
         except BaseException:
             if not settled_done:
                 with contextlib.suppress(BaseException):

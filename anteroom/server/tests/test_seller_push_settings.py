@@ -103,8 +103,6 @@ def test_device_registration_is_seller_scoped_and_never_returns_tokens(client, s
 
         # Another seller claiming the same physical phone token takes it over.
         with Session(engine) as db:
-            from datetime import UTC, datetime
-
             from anteroom.models.ownership import LOCAL_USER_ID
 
             db.add(SellerPushDevice(

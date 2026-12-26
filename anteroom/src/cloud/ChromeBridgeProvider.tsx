@@ -40,6 +40,7 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
     let active = true;
     let timer: number | undefined;
     let misses = 0;
+    let generation = 0;
     const ensureRelayToken = async () => {
       if (mintingToken.current || typeof bridge.setRelayToken !== "function") return;
       mintingToken.current = true;
@@ -61,8 +62,9 @@ export function ChromeBridgeProvider({ account, children }: { account: BrowserAc
     };
     const check = () => {
       window.clearTimeout(timer);
+      const request = ++generation;
       void bridge.status().catch(() => UNAVAILABLE).then(status => {
-        if (!active) return;
+        if (!active || request !== generation) return;
         apply(status);
         if (status.ok && status.state === "connected" && status.relay === false) void ensureRelayToken();
         if (status.ok && status.state === "connected") misses = 0;

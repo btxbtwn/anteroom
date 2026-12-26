@@ -163,7 +163,7 @@ def missing_note(changes: list[tuple[str, str]], branch: str | None) -> str | No
 
 
 def check_pull_request(base: str, version: str, branch: str | None) -> None:
-    base_version = (git_show(base, "anteroom/VERSION") or git_show(base, "vendoo-studio/VERSION") or "").strip()
+    base_version = (git_show(base, "anteroom/VERSION") or "").strip()
     if base_version and base_version != version:
         fail(
             f"this pull request changes VERSION ({base_version} → {version}).\n"

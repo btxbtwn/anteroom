@@ -82,12 +82,12 @@ def settle_delivery(
 
 
 async def dispatch_to_devices(
-    sender: APNsSender, tokens: Sequence[str], message: PushMessage, delivery_id: str,
+    sender: APNsSender, tokens: Sequence[str], message: PushMessage,
 ) -> PushDispatchOutcome:
     if not tokens:
         return PushDispatchOutcome(False, "no_devices")
     results = await asyncio.gather(*(
-        sender.send(device_token=token, message=message, delivery_id=delivery_id) for token in tokens
+        sender.send(device_token=token, message=message) for token in tokens
     ))
     accepted = any(result.accepted for result in results)
     invalid = tuple(

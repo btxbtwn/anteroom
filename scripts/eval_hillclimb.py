@@ -682,9 +682,7 @@ def _split_stats(
     rows: list[dict[str, Any]],
     ids: list[str],
     metrics: list[dict[str, Any]],
-    reps: int,
 ) -> dict[str, Any]:
-    allowed = set(ids)
     metric_stats: dict[str, Any] = {}
     for metric in metrics:
         mid = metric["id"]
@@ -751,11 +749,10 @@ def _splits_for(
     train_ids: list[str],
     test_ids: list[str],
     metrics: list[dict[str, Any]],
-    reps: int,
 ) -> dict[str, Any]:
-    splits: dict[str, Any] = {"train": _split_stats(rows, train_ids, metrics, reps)}
+    splits: dict[str, Any] = {"train": _split_stats(rows, train_ids, metrics)}
     if test_ids:
-        splits["test"] = _split_stats(rows, test_ids, metrics, reps)
+        splits["test"] = _split_stats(rows, test_ids, metrics)
     return splits
 
 
@@ -1600,7 +1597,7 @@ def _evaluate_round(
     min_delta = float(state.get("min_delta") or 0.0)
 
     _fill_row_costs(rows, prices)
-    splits = _splits_for(rows, train_ids, test_ids, metrics, reps)
+    splits = _splits_for(rows, train_ids, test_ids, metrics)
     warnings: list[str] = []
     if _target_mean(splits, "train", target) is None:
         raise EvalError(
@@ -1726,28 +1723,22 @@ def _evaluate_round(
             if best_variant == variant
             else read_rows_file(flow / best_variant / "results.jsonl")
         )
-        baseline_rows = (
-            rows
-            if variant == "baseline"
-            else read_rows_file(flow / "baseline" / "results.jsonl")
-        )
+        baseline_rows = read_rows_file(flow / "baseline" / "results.jsonl")
         _fill_row_costs(best_rows, prices)
         _fill_row_costs(baseline_rows, prices)
         expected_id_set = set(train_ids) | set(test_ids)
-        baseline_ok_keys = {
-            (row["prompt_id"], int(row["rep"]))
-            for row in baseline_rows
-            if row.get("status", "ok") == "ok"
-            and row["prompt_id"] in expected_id_set
-            and 0 <= int(row["rep"]) < reps
-        }
-        candidate_ok_keys = {
-            (row["prompt_id"], int(row["rep"]))
-            for row in rows
-            if row.get("status", "ok") == "ok"
-            and row["prompt_id"] in expected_id_set
-            and 0 <= int(row["rep"]) < reps
-        }
+
+        def successful_keys(results: list[dict[str, Any]]) -> set[tuple[str, int]]:
+            return {
+                (row["prompt_id"], int(row["rep"]))
+                for row in results
+                if row.get("status", "ok") == "ok"
+                and row["prompt_id"] in expected_id_set
+                and 0 <= int(row["rep"]) < reps
+            }
+
+        baseline_ok_keys = successful_keys(baseline_rows)
+        candidate_ok_keys = successful_keys(rows)
         if candidate_ok_keys != baseline_ok_keys:
             missing_keys = sorted(baseline_ok_keys - candidate_ok_keys)
             extra_keys = sorted(candidate_ok_keys - baseline_ok_keys)
@@ -1773,7 +1764,7 @@ def _evaluate_round(
                     f"target metric {target!r} applicability changed on {split_name} split "
                     "(dropping or masking cases changes the denominator; fix coverage first)"
                 )
-        baseline_splits = _splits_for(baseline_rows, train_ids, test_ids, metrics, reps)
+        baseline_splits = _splits_for(baseline_rows, train_ids, test_ids, metrics)
         metrics_by_id = {metric["id"]: metric for metric in metrics}
         target_sign = 1.0 if direction == "higher" else -1.0
         target_deltas: dict[str, Any] = {}
@@ -2011,8 +2002,6 @@ def _evaluate_round(
         if int(entry.get("round", -1)) == int(evaluation["round"]):
             entry["cumulative_spend_usd"] = cumulative_spend
     summary["best"] = state.get("best")
-    summary["rounds_since_best"] = int(state.get("rounds_since_best") or 0)
-    summary["stalled"] = bool(evaluation.get("stalled"))
     summary["cumulative_spend_usd"] = cumulative_spend
     if isinstance(state.get("budget_usd"), (int, float)) and cumulative_spend is not None:
         if cumulative_spend > float(state["budget_usd"]):
@@ -2060,9 +2049,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
                 f"{variant} is out of order; next round is v{max_recorded + 1} "
                 f"(or re-evaluate v{max_recorded})"
             )
-        if any(int(entry.get("round", 0)) == round_no for entry in state.get("rounds") or []):
-            if max_recorded != round_no:
-                raise EvalError(f"{variant} already exists and later rounds exist")
     results_path = flow / variant / "results.jsonl"
     if not results_path.is_file():
         raise EvalError(f"missing {results_path}; run the variant and ingest/write its results first")
@@ -2132,10 +2118,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # Audit: prove the eval can be trusted before climbing
 # ---------------------------------------------------------------------------
-
-
-def _sanitize_metric_rows(path: Path) -> list[dict[str, Any]]:
-    return read_rows_file(path)
 
 
 def _mean_for_rows(rows: list[dict[str, Any]], metric: str) -> float | None:
@@ -2255,10 +2237,19 @@ def run_audit(
             "checks": checks,
         }
     try:
-        rows = _sanitize_metric_rows(baseline_path)
+        rows = read_rows_file(baseline_path)
         errors = read_errors_file(flow / "baseline" / "errors.jsonl")
     except EvalError as exc:
         failures.append(str(exc))
+        return {
+            "passed": False,
+            "flow": str(flow),
+            "failures": failures,
+            "warnings": warnings,
+            "checks": checks,
+        }
+    if not rows:
+        failures.append("baseline/results.jsonl has no rows")
         return {
             "passed": False,
             "flow": str(flow),
@@ -2270,15 +2261,6 @@ def run_audit(
     metrics = prepare_metrics(state, rows)
     target = state["goal"]["target"]
     direction = state["goal"]["direction"]
-    if not rows:
-        failures.append("baseline/results.jsonl has no rows")
-        return {
-            "passed": False,
-            "flow": str(flow),
-            "failures": failures,
-            "warnings": warnings,
-            "checks": checks,
-        }
     row_ids = {row["prompt_id"] for row in rows}
     split_ids = set(train_ids) | set(test_ids)
     missing_from_split = sorted(row_ids - split_ids)
@@ -2321,7 +2303,7 @@ def run_audit(
         failures.append(
             f"baseline results contain rep >= state reps ({reps}); re-run `split --reps`"
         )
-    splits = _splits_for(rows, train_ids, test_ids, metrics, reps)
+    splits = _splits_for(rows, train_ids, test_ids, metrics)
     checks["splits"] = {
         split_name: {
             "n_cases": split_data.get("n_cases"),

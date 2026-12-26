@@ -139,8 +139,6 @@ function AlertDialogClose(props: AlertDialogPrimitive.Close.Props) {
 
 export {
   AlertDialog,
-  AlertDialogPortal,
-  AlertDialogBackdrop,
 
   AlertDialogPopup,
 
@@ -149,5 +147,4 @@ export {
   AlertDialogTitle,
   AlertDialogDescription,
   AlertDialogClose,
-  AlertDialogViewport,
 };

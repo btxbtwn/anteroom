@@ -8,7 +8,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react";
 import { api } from "../api/client";
 import { browserTimeZone } from "../api/home";
-import { inventoryAnalyticsQuery, shiftIsoDay } from "../api/pageQueries";
+import { inventoryAnalyticsQuery, localLastThirtyDays, shiftIsoDay } from "../api/pageQueries";
 import type { AnalyticsGroup, AnalyticsLabelGroup, AnalyticsLabelPool, AnalyticsRange, InventoryAnalytics } from "../api/types";
 import { formatPoolAmount } from "./labelCosts";
 import { labelDotClass } from "../labelColors";
@@ -67,8 +67,9 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
   setMode?: (mode: AccountingMode) => void;
 }) {
   const [range, setRange] = useState<AnalyticsRange>("12m");
-  const [customStart, setCustomStart] = useState(() => isoDay(addDays(new Date(), -29)));
-  const [customEnd, setCustomEnd] = useState(() => isoDay(new Date()));
+  const [initial] = useState(() => localLastThirtyDays());
+  const [customStart, setCustomStart] = useState(initial.start);
+  const [customEnd, setCustomEnd] = useState(initial.end);
   const timezone = useMemo(() => browserTimeZone(), []);
   const queryClient = useQueryClient();
   const pageActive = usePageActive();
@@ -83,7 +84,7 @@ export function InventoryAnalyticsView({ onOpenListing, mode = "accrual", setMod
   const data = query.data;
   const heading = data?.range === "custom"
     ? customHeading(customStart, customEnd)
-    : ANALYTICS_RANGES.find((item) => item.id === (data?.range ?? range))?.heading ?? "Sales";
+    : ANALYTICS_RANGES.find((item) => item.id === (data?.range ?? range))?.label ?? "Sales";
 
   return (
     <>
@@ -667,18 +668,6 @@ function formatSold(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
-function addDays(date: Date, days: number): Date {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-
-function isoDay(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 function customHeading(start: string, end: string): string {

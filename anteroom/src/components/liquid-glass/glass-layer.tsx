@@ -63,6 +63,14 @@ import {
 } from './engine'
 
 export type GlassMaterial = 'clear' | 'tinted'
+
+// The look before the glass draws (first paint, and the permanent look without WebGL2).
+export const glassButtonFallback: Record<GlassMaterial, string> = {
+  // Text follows the glass's own tone once it draws, so it reads on any backdrop.
+  clear:
+    'border border-black/10 bg-white/60 text-neutral-900 shadow-sm backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-white data-[glass-tone=dark]:text-white data-[glass-tone=light]:text-neutral-900',
+  tinted: '',
+}
 export type GlassDroplet = 'none' | 'apart' | 'merged'
 
 /**
@@ -211,15 +219,6 @@ const HOVER_GROW = 0.08
 const MAX_GROW_PX = 6
 /** Gap between the separated droplet and the body, as a share of the height. */
 const DROPLET_GAP = 0.25
-const lightOf = new WeakMap<Element, () => void>()
-/**
- * Lights the glass layer of this host once, at its centre, with no press behind it: for glass
- * that has landed by itself (an item that has opened). A button takes the light of a press, a
- * surface the soft light of a choice (the engine's rule, above GLOW). Nothing where there is no glass.
- */
-const lightGlass = (host: Element) => lightOf.get(host)?.()
-void lightGlass
-
 /** A pulse: the glass swells as if hovered and pressed for this long (seconds, unless `pulseHold` says otherwise), then lets go. */
 const PULSE = 0.16
 /** A droplet melting in: the glass nods once it is this far in (0–1 of the way out). */
@@ -1171,8 +1170,9 @@ export function GlassLayer({
         host.dataset.glassReady = ''
       },
       lost: () => {
-        delete host.dataset.glassReady
         view.grow = 1
+        teardown?.()
+        teardown = null
       },
     }
 
@@ -1203,12 +1203,6 @@ export function GlassLayer({
       engine.light(view)
       dirty()
     }
-    // (See `lightGlass`.)
-    lightOf.set(host, () => {
-      engine.light(view)
-      dirty()
-    })
-    const unlit = () => lightOf.delete(host)
     const onDown = () => {
       if (!swell || isDisabled()) return
       pressed = true
@@ -1295,7 +1289,6 @@ export function GlassLayer({
       pokeRef.current = null
       pulseRef.current = null
       nodRef.current = null
-      unlit()
     }
     })
     return () => {

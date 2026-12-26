@@ -105,6 +105,7 @@ def _leave_legacy_wal_and_tmp_marker(root: str) -> None:
 class ConfigPathTest(unittest.TestCase):
     def setUp(self) -> None:
         self.keys = (
+            "ANTEROOM_DATABASE_URL",
             "ANTEROOM_DATA_DIR",
             "ANTEROOM_RESOURCE_DIR",
             "ANTEROOM_PACKAGED",
@@ -499,11 +500,13 @@ class ConfigPathTest(unittest.TestCase):
             self.assertEqual(_read_sqlite_names(target), ["moved-primary"])
 
     def test_log_path_lives_under_user_data(self):
+        from anteroom import desktop
+
         with tempfile.TemporaryDirectory() as tmp:
             os.environ["ANTEROOM_DATA_DIR"] = tmp
             self.assertEqual(
-                config.log_path(),
-                Path(tmp).resolve() / "logs" / "Anteroom.log",
+                desktop.desktop_log_path(),
+                Path(tmp).resolve() / "logs" / desktop.CHANNEL["log"],
             )
 
     def test_skills_dir_finds_repo_skill(self):

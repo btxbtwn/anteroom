@@ -52,6 +52,11 @@ async def _request(job, message_type: str, payload: dict[str, Any] | None = None
 
     if not owner and needs_regional_bridge(message_type, payload or {}) and MARKETPLACE_REGIONS not in manager.capabilities:
         raise BrowserBridgeError("Update Anteroom Bridge before sending a regional listing.")
+    request_id = uuid.uuid4().hex
+    message = ProtocolMessage(
+        type=message_type, job_id=job.id, message_id=request_id,
+        payload={**(payload or {}), "job_id": job.id, "request_id": request_id},
+    ).model_dump(mode="json")
     if owner:
         from anteroom.services.device_routes import RoutingUnavailable, forward_target, post
         try:
@@ -60,11 +65,6 @@ async def _request(job, message_type: str, payload: dict[str, Any] | None = None
             raise BrowserBridgeError("Could not reach the Chrome extension.") from None
         if target is not None:
             # One attempt. A lost reply stays uncertain; it is not sent again.
-            request_id = uuid.uuid4().hex
-            message = ProtocolMessage(
-                type=message_type, job_id=job.id, message_id=request_id,
-                payload={**(payload or {}), "job_id": job.id, "request_id": request_id},
-            ).model_dump(mode="json")
             try:
                 body = await post(target, "/internal/browser-relay/request", {
                     "user_id": owner, "message": message, "timeout": timeout,
@@ -75,14 +75,8 @@ async def _request(job, message_type: str, payload: dict[str, Any] | None = None
                 raise BrowserBridgeError(body.get("error") or "Could not reach the Chrome extension.")
             reply = body.get("reply")
             return reply if isinstance(reply, dict) else {"ok": False, "error": "Malformed browser reply"}
-    request_id = uuid.uuid4().hex
     waiter = manager.register_wait(request_id, getattr(job, "id", None))
-    sent = await manager.send_message(ProtocolMessage(
-        type=message_type,
-        job_id=job.id,
-        message_id=request_id,
-        payload={**(payload or {}), "job_id": job.id, "request_id": request_id},
-    ).model_dump(mode="json"))
+    sent = await manager.send_message(message)
     if not sent:
         manager.cancel_wait(request_id)
         raise BrowserBridgeError("Could not reach the Chrome extension.")

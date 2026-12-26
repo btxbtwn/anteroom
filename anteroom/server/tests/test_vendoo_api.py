@@ -30,59 +30,6 @@ PROBED_ITEMS = [
     },
 ]
 
-IMAGES = [{"version": 3, "id": "images/u1/a.jpg", "originalMaxDimension": 1600}]
-
-LISTING = {
-    "title": "Levi's 501 Straight Jeans",
-    "description": "Classic fit.",
-    "price": 48.0,
-    "cost": 20,
-    "quantity": 1,
-    "brand": "Levi's",
-    "condition": "Pre-Owned - Good",
-    "primaryColor": "Blue",
-    "category_path": "Clothing > Men > Jeans",
-    "size": "32x34",
-    "sizeType": "Regular",
-    "sku": "LV-501",
-    "tags": ["denim", "vintage"],
-    "labels": ["shelf-a"],
-    "weight_lb": 1,
-    "weight_oz": 8,
-    "package_dimensions_in": "13x10x3",
-    "internal_notes": "bin 4",
-    "ebay_specifics": {"department": "Men", "fit": "Straight", "pattern": None, "shippingService": "USPSGround"},
-    "poshmark_specifics": {"categoryPath": ["Men", "Jeans", "Straight"], "originalPrice": 90},
-    "mercari_specifics": {"categoryPath": ["Men", "Jeans"], "shippingLabel": "USPS Ground Advantage", "smartPricing": True},
-    "depop_specifics": {"style": ["Streetwear"], "source": "Preloved"},
-    # Vintage, so Etsy allows it and Send fills its form.
-    "etsy_specifics": {
-        "who_made": "someone_else", "when_made": "1990s (Vintage)",
-        "materials": ["denim"], "category_specifics": {"Pattern": "Solid"},
-    },
-}
-
-
-def _spec(name, *, options=(), min_values=0, max_values=1, free_text=False):
-    """One entry shaped like Vendoo's category-specifics payload."""
-    built = {}
-    for index, option in enumerate(options):
-        code, display = option if isinstance(option, tuple) else (option, option)
-        built[str(index)] = {"id": code, "display": display}
-    return {
-        "id": name,
-        "display": name,
-        "rules": {
-            "fieldType": "select",
-            "fieldOptions": {
-                "minValues": min_values,
-                "maxValues": max_values,
-                "selectionMode": "FreeText" if free_text else "SelectionOnly",
-            },
-        },
-        "options": built,
-    }
-
 
 class ObserveSchemaTest(unittest.TestCase):
     def test_learns_label_to_code_pairs(self):

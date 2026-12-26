@@ -16,9 +16,6 @@ from anteroom.database import Base
 from anteroom.models.conversation import new_id, utcnow
 from anteroom.models.ownership import SellerOwned
 
-CLOUD_SESSION_STATES = ("pending", "connected", "expired", "revoked", "error")
-CLOUD_AUDIT_EVENTS = ("token_minted", "connect", "decrypt", "refresh_cookies", "revoke", "expired")
-
 
 class CloudMarketplaceSession(SellerOwned, Base):
     __tablename__ = "cloud_marketplace_sessions"

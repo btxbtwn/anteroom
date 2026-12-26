@@ -99,28 +99,30 @@ function ProviderIcon({ id }: { id: ListingProviderId }) {
   );
 }
 
-function TestResult({ result }: { result: string | null }) {
+type ConnectionResult = { ok: boolean; message: string };
+
+function TestResult({ result }: { result: ConnectionResult | null }) {
   if (!result) return null;
-  const ok = result.includes("successful");
+  const { ok, message } = result;
   return (
     <span className={cn("inline-flex items-center gap-1", ok ? "text-success-foreground" : "text-destructive-foreground")}>
       {ok ? <CheckIcon className="size-3" /> : null}
-      {result}
+      {message}
     </span>
   );
 }
 
 function useConnectionTest(run: () => Promise<{ ok: boolean; error?: string | null }>, success = "Connection successful") {
   const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
+  const [result, setResult] = useState<ConnectionResult | null>(null);
   const test = async () => {
     setTesting(true);
     setResult(null);
     try {
       const outcome = await run();
-      setResult(outcome.ok ? success : outcome.error || "Connection failed");
+      setResult({ ok: outcome.ok, message: outcome.ok ? success : outcome.error || "Connection failed" });
     } catch (err) {
-      setResult(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      setResult({ ok: false, message: `Error: ${err instanceof Error ? err.message : String(err)}` });
     }
     setTesting(false);
   };
@@ -209,7 +211,6 @@ function ProviderModelRows({
     if (value && !options.some((option) => option.value === value)) options.push({ value, label: value });
   }
   const listingLabel = options.find((option) => option.value === listingModel)?.label ?? listingModel;
-  const modelOptions = options.map((option) => ({ value: option.value, label: option.label }));
   return (
     <>
       <SettingsRow
@@ -221,7 +222,7 @@ function ProviderModelRows({
             aria-label={`${label} photo model`}
             className="sm:w-56"
             value={visionModel}
-            options={modelOptions}
+            options={options}
             disabled={pending || options.length === 0}
             onChange={(value) => onModel({ vision_model: value })}
           />
@@ -235,7 +236,7 @@ function ProviderModelRows({
             aria-label={`${label} listing model`}
             className="sm:w-56"
             value={listingModel}
-            options={modelOptions}
+            options={options}
             disabled={pending || options.length === 0}
             onChange={(value) => onModel({ listing_model: value })}
           />

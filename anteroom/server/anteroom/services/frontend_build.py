@@ -9,7 +9,6 @@ stamp written by ``vite.config.ts`` closes that gap.
 from __future__ import annotations
 
 import json
-import logging
 import subprocess
 from pathlib import Path
 
@@ -18,8 +17,6 @@ from anteroom.version import app_version
 
 STAMP_NAME = "build-stamp.json"
 GIT_TIMEOUT_S = 10
-
-log = logging.getLogger("anteroom.frontend_build")
 
 
 def stamp_path() -> Path:

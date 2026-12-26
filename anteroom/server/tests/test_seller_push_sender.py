@@ -66,7 +66,7 @@ def test_apns_request_carries_provider_token_alert_and_deep_link_target(monkeypa
         "Sold on eBay", "Vintage jacket sold on eBay", "item_sold",
         {"view": "listings", "conversation_id": "item-1"},
     )
-    result = asyncio.run(sender.send(device_token="a" * 64, message=message, delivery_id="delivery-1"))
+    result = asyncio.run(sender.send(device_token="a" * 64, message=message))
     assert result.accepted and not result.invalid_token and result.error_class is None
     [request] = requests
     assert str(request.url) == f"https://api.push.apple.com/3/device/{'a' * 64}"
@@ -87,7 +87,7 @@ def test_apns_request_carries_provider_token_alert_and_deep_link_target(monkeypa
     }
 
     sender.environment = "sandbox"
-    asyncio.run(sender.send(device_token="b" * 64, message=message, delivery_id="delivery-2"))
+    asyncio.run(sender.send(device_token="b" * 64, message=message))
     assert str(requests[1].url) == f"https://api.sandbox.push.apple.com/3/device/{'b' * 64}"
 
 
@@ -111,7 +111,7 @@ def test_apns_errors_map_to_invalid_token_or_failure_classes(monkeypatch, status
         transport=httpx.MockTransport(lambda _request: httpx.Response(status, json=body)), **kwargs,
     ))
     result = asyncio.run(sender.send(
-        device_token="c" * 64, message=PushMessage("Title", "Body", "item_sold"), delivery_id="delivery",
+        device_token="c" * 64, message=PushMessage("Title", "Body", "item_sold"),
     ))
     assert not result.accepted
     assert result.error_class == error
@@ -133,7 +133,7 @@ def test_apns_timeout_is_unconfirmed_and_never_retries(monkeypatch):
         transport=httpx.MockTransport(handler), **kwargs,
     ))
     result = asyncio.run(sender.send(
-        device_token="d" * 64, message=PushMessage("Title", "Body", "item_sold"), delivery_id="delivery",
+        device_token="d" * 64, message=PushMessage("Title", "Body", "item_sold"),
     ))
     assert result.error_class == "unconfirmed"
     assert calls == 1

@@ -282,7 +282,7 @@ def test_delete_evicts_photo_and_rendition_signed_urls_including_inflight_race(f
 
 
 def test_hosted_photo_and_thumbnail_routes_issue_reused_signed_urls_and_fallback(
-    cloud, signing_keys, fake_storage, monkeypatch,  # noqa: F811
+    cloud, signing_keys, fake_storage,  # noqa: F811
 ):
     client, _engine = cloud
     alice, bob = headers(signing_keys), headers(signing_keys, BOB)

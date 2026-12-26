@@ -15,7 +15,6 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
 
 from anteroom.database import SessionLocal
@@ -883,12 +882,8 @@ def test_crop_listing_photos_records_http_storage_error_per_photo_without_losing
     assert not error, added
     first_id, second_id = added["added_photo_ids"]
 
+    second_source = next(p.stored_filename for p in _listing_photos(conv_id) if p.id == second_id)
     real_write = photo_edits.write_edit
-    second_source = next(
-        p.stored_filename
-        for p in _listing_photos(conv_id)
-        if p.id == second_id
-    )
 
     def fail_second(source, mime, edits):
         if source == second_source:

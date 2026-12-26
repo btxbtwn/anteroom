@@ -8,7 +8,7 @@ from pathlib import Path
 
 from anteroom.providers import claude_sessions
 from anteroom.providers.base import (
-    BaseProvider,
+    parse_json_response,
     collect_stream_text,
     ensure_scratch_dir,
     photo_analysis_messages,
@@ -150,7 +150,7 @@ async def list_models() -> list[dict]:
     return models
 
 
-class ClaudeProvider(BaseProvider):
+class ClaudeProvider:
     name = "claude"
 
     def __init__(self):
@@ -184,7 +184,7 @@ class ClaudeProvider(BaseProvider):
                 emit_thinking=True,
                 empty_error="Claude returned an empty listing response",
             )
-            return self._parse_json_response(content)
+            return parse_json_response(content)
         except Exception as e:
             return {"error": str(e), "evidence": {}}
 

@@ -58,8 +58,6 @@ describe("withDropdownOptions", () => {
     const depopInput: Field[] = [
       { key: "depop_specifics.style", label: "Style" },
       { key: "depop_specifics.productType", label: "Product Type" },
-      { key: "ebay_specifics.type", label: "Type" },
-      { key: "mercari_specifics.shippingLabel", label: "Shipping Label" },
     ];
     const fields = withDropdownOptions(depopInput, "depop", FORMS);
     expect(fields[0].options).toEqual(["Streetwear", "Sportswear"]);

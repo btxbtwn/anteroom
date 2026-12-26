@@ -67,14 +67,24 @@ def _key(name: str) -> str:
     return f"choices:{name}"
 
 
-def _entry(name: str, *, db: Session | None = None) -> dict | None:
+def _read_local(path: Path) -> dict:
+    try:
+        stored = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def _write_local(path: Path, stored: dict) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(stored) + "\n")
+    tmp.replace(path)
+
+
+def read_entry(name: str, *, db: Session | None = None) -> dict | None:
     if not _seller():
         with _lock:
-            try:
-                stored = json.loads(_path().read_text())
-            except (OSError, json.JSONDecodeError):
-                return None
-        entry = stored.get(name) if isinstance(stored, dict) else None
+            entry = _read_local(_path()).get(name)
         return entry if isinstance(entry, dict) else None
     from sqlalchemy import select
 
@@ -89,26 +99,15 @@ def _entry(name: str, *, db: Session | None = None) -> dict | None:
     return entry if isinstance(entry, dict) else None
 
 
-def read_entry(name: str, *, db: Session | None = None) -> dict | None:
-    """Read one saved-choices entry, reusing an open session when given."""
-    return _entry(name, db=db)
-
-
 def _save(name: str, account: str, value: Any) -> None:
     entry = {"account": account, "at": time.time(), "value": value}
     if not _seller():
         with _lock:
             path = _path()
-            try:
-                stored = json.loads(path.read_text())
-            except (OSError, json.JSONDecodeError):
-                stored = {}
-            stored = stored if isinstance(stored, dict) else {}
+            stored = _read_local(path)
             stored[name] = entry
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(stored) + "\n")
-            tmp.replace(path)
+            _write_local(path, stored)
         return
     from sqlalchemy.dialects.postgresql import insert
 
@@ -123,7 +122,7 @@ def _save(name: str, account: str, value: Any) -> None:
 
 def saved(name: str, account: str) -> Any | None:
     """The saved choices for this account, or None."""
-    entry = _entry(name)
+    entry = read_entry(name)
     return entry.get("value") if entry and entry.get("account") == account else None
 
 
@@ -132,16 +131,11 @@ def forget(name: str) -> None:
     if not _seller():
         with _lock:
             path = _path()
-            try:
-                stored = json.loads(path.read_text())
-            except (OSError, json.JSONDecodeError):
+            stored = _read_local(path)
+            if name not in stored:
                 return
-            if not isinstance(stored, dict) or name not in stored:
-                return
-            stored.pop(name, None)
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(stored) + "\n")
-            tmp.replace(path)
+            del stored[name]
+            _write_local(path, stored)
         return
     from sqlalchemy import delete
 
@@ -210,7 +204,7 @@ async def kept(name: str, account: str, read: Read, *, usable: Callable[[Any], b
     if preloaded is not None and name in preloaded:
         entry = preloaded[name]
     else:
-        entry = await asyncio.to_thread(_entry, name)
+        entry = await asyncio.to_thread(read_entry, name)
     if entry and entry.get("account") == account:
         if refresh or time.time() - float(entry.get("at") or 0) >= REFRESH_AFTER_S:
             _refresh_later(name, account, read, usable, background)

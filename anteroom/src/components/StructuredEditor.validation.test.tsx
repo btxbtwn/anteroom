@@ -9,15 +9,15 @@ import { fieldValueError } from "./fieldValidation";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { state } = vi.hoisted(() => ({
-  state: { fields: [] as MarketplaceFormField[], rulesEnabled: false, formRefetchError: false },
+  state: { fields: [] as MarketplaceFormField[] },
 }));
 vi.mock("@tanstack/react-query", async original => ({
   ...await original<typeof import("@tanstack/react-query")>(),
   useQuery: ({ queryKey }: { queryKey: string[] }) => ({
-    isError: queryKey[0] === "native-editor-form" && state.formRefetchError,
+    isError: false,
     data: queryKey[0] === "native-editor-form"
       ? { marketplace: queryKey[2] ?? "mercari", native: true, fields: state.fields }
-      : queryKey[0] === "settings-pricing-rules" ? { enabled: state.rulesEnabled } : undefined,
+      : queryKey[0] === "settings-pricing-rules" ? { enabled: false } : undefined,
   }),
   useMutation: () => ({ mutate: vi.fn(), isPending: false }),
   useQueryClient: () => ({ setQueryData: vi.fn() }),
@@ -62,8 +62,6 @@ async function render(element: React.ReactNode) {
 
 beforeEach(() => {
   state.fields = [];
-  state.rulesEnabled = false;
-  state.formRefetchError = false;
 });
 
 afterEach(async () => {

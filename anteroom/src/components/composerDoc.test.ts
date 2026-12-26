@@ -62,7 +62,7 @@ describe("docToPrompt", () => {
     const commented = withChatCitationComment(WOOL, "use cotton");
     const doc = {
       type: "doc",
-      content: [{ type: "paragraph", content: [{ type: CITATION_NODE, attrs: { citation: commented, source: serializeChatCitation(commented) } }] }],
+      content: [{ type: "paragraph", content: [{ type: CITATION_NODE, attrs: { citation: commented } }] }],
     };
     expect(docToPrompt(doc)).toContain("comment=use+cotton");
   });

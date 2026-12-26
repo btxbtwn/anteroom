@@ -74,7 +74,7 @@ from anteroom.services.marketplace_delist import listings_for
 from anteroom.services.marketplace_identity import listing_id as extract_listing_id
 from anteroom.services.seller_overrides import (
     CANONICAL_PRICE,
-    _write_locks,
+    write_locks,
     locked_paths,
     price_for,
     set_path,
@@ -197,7 +197,7 @@ def _validate_cadence_fields(
     )
 
 
-def _effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _RelistCadenceConfig:
+def effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _RelistCadenceConfig:
     row = db.query(RelistScheduleCadence).first()
     if row is None:
         candidate_tz = fallback_timezone
@@ -246,7 +246,7 @@ def _allocate_relist_slots(
     )
 
 
-def _lock_relist_cadence(db: Session) -> None:
+def lock_relist_cadence(db: Session) -> None:
     """Serialize relist cadence reflows per seller until the transaction ends (Postgres only)."""
     lock_seller_cadence(db, "anteroom-relist-cadence")
 
@@ -342,7 +342,7 @@ def _relisted_today(
     cadence: _RelistCadenceConfig | None = None,
 ) -> int:
     """Count today's cap usage: local calendar day when cadence spreads slots, rolling 24h otherwise."""
-    cfg = cadence if cadence is not None else _effective_cadence(db)
+    cfg = cadence if cadence is not None else effective_cadence(db)
     if cfg.enabled and marketplace in CADENCE_RELIST_MARKETPLACES:
         _, tz = _validate_timezone(cfg.timezone)
         return _relisted_on_local_day(db, marketplace, _local_date(moment, tz), tz)
@@ -431,7 +431,7 @@ def rule_view(
 
 def list_rules(db: Session, *, now: datetime | None = None) -> list[dict[str, Any]]:
     moment = _as_naive_utc(now) or _now()
-    cadence = _effective_cadence(db)
+    cadence = effective_cadence(db)
     summary = _schedule_summary_by_market(db)
     existing = {row.marketplace: row for row in db.query(MarketplaceRelistRule).all()}
     result = []
@@ -600,10 +600,10 @@ def save_rule(db: Session, marketplace: str, body: dict[str, Any], *, confirm: b
         row.updated_at = moment
         db.flush()
         if market in CADENCE_RELIST_MARKETPLACES:
-            if enabled and _effective_cadence(db).enabled:
+            if enabled and effective_cadence(db).enabled:
                 sync_relist_schedules(db, marketplace=market, now=moment, commit=False)
             elif not enabled:
-                _lock_relist_cadence(db)
+                lock_relist_cadence(db)
                 db.query(MarketplaceRelistSchedule).filter(
                     MarketplaceRelistSchedule.marketplace == market,
                 ).delete(synchronize_session=False)
@@ -620,7 +620,6 @@ def _cadence_view(
     preview_count: int = 5,
     reflowed_count: int | None = None,
 ) -> dict[str, Any]:
-    _, tz = _validate_timezone(cfg.timezone)
     rules = {
         row.marketplace: row
         for row in db.query(MarketplaceRelistRule)
@@ -677,24 +676,8 @@ def get_cadence(
     preview_count: int = 5,
 ) -> dict[str, Any]:
     moment = _as_naive_utc(now) or _now()
-    cfg = _effective_cadence(db, fallback_timezone=timezone)
+    cfg = effective_cadence(db, fallback_timezone=timezone)
     return _cadence_view(db, cfg, moment=moment, preview_count=preview_count)
-
-
-def _upsert_cadence_row(db: Session, cfg: _RelistCadenceConfig, moment: datetime) -> RelistScheduleCadence:
-    return _upsert_singleton_cadence(
-        db,
-        RelistScheduleCadence,
-        {
-            "enabled": cfg.enabled,
-            "window_start": cfg.window_start,
-            "window_end": cfg.window_end,
-            "weekdays": list(cfg.weekdays),
-            "timezone": cfg.timezone,
-            "start_next_day": cfg.start_next_day,
-        },
-        moment,
-    )
 
 
 def save_cadence(
@@ -722,7 +705,19 @@ def save_cadence(
         type(preparation_daily_cap) is not int or not 1 <= preparation_daily_cap <= 2147483647
     ):
         raise AutoRelistError("Enter a positive whole number for daily preparations.")
-    row = _upsert_cadence_row(db, cfg, moment)
+    row = _upsert_singleton_cadence(
+        db,
+        RelistScheduleCadence,
+        {
+            "enabled": cfg.enabled,
+            "window_start": cfg.window_start,
+            "window_end": cfg.window_end,
+            "weekdays": list(cfg.weekdays),
+            "timezone": cfg.timezone,
+            "start_next_day": cfg.start_next_day,
+        },
+        moment,
+    )
     if preparation_daily_cap is not None:
         row.preparation_daily_cap = preparation_daily_cap
     moved = sync_relist_schedules(db, now=moment, commit=False, reflow_all=True)
@@ -749,7 +744,7 @@ def sync_relist_schedules(
     them immediately; older missed slots reflow forward so reconnecting Chrome
     never triggers a burst.
     """
-    _lock_relist_cadence(db)
+    lock_relist_cadence(db)
     moment = _as_naive_utc(now) or _now()
     if marketplace is not None:
         market_norm = str(marketplace).strip().lower()
@@ -759,7 +754,7 @@ def sync_relist_schedules(
     else:
         target_markets = CADENCE_RELIST_MARKETPLACES
 
-    cfg = _effective_cadence(db)
+    cfg = effective_cadence(db)
     if not cfg.enabled:
         db.query(MarketplaceRelistSchedule).filter(
             MarketplaceRelistSchedule.marketplace.in_(target_markets),
@@ -825,7 +820,7 @@ def sync_relist_schedules(
         skipped_convs = {row.conversation_id for row in existing_rows if row.status == "skipped"}
         existing_scheduled = [row for row in existing_rows if row.status == "scheduled"]
 
-        candidates = _eligible_candidates(
+        candidates = eligible_candidates(
             db,
             rule,
             moment,
@@ -958,7 +953,7 @@ def sync_relist_schedules(
 
 def reflow_relist_cadence(db: Session, *, now: datetime | None = None, commit: bool = False) -> int:
     """Reflow active scheduled relists if cadence is enabled (called on listing delete, etc.)."""
-    if not _effective_cadence(db).enabled:
+    if not effective_cadence(db).enabled:
         return 0
     return sync_relist_schedules(db, now=now, commit=commit)
 
@@ -1040,7 +1035,7 @@ def list_scheduled_relists(
 
 def skip_scheduled_relist(db: Session, schedule_id: str, *, now: datetime | None = None) -> dict[str, Any]:
     """Skip one scheduled relist for 24 hours and reflow the remaining queue for that marketplace."""
-    _lock_relist_cadence(db)
+    lock_relist_cadence(db)
     moment = _as_naive_utc(now) or _now()
     row = db.get(MarketplaceRelistSchedule, schedule_id)
     if row is None or row.status != "scheduled":
@@ -1284,10 +1279,10 @@ def _sql_age_cutoff(rule: MarketplaceRelistRule, moment: datetime) -> datetime:
     return moment - timedelta(days=max(int(rule.min_age_days or MIN_AGE_DAYS_STANDARD), MIN_AGE_DAYS_STANDARD))
 
 
-def _eligible_candidates(
+def eligible_candidates(
     db: Session,
     rule: MarketplaceRelistRule,
-    moment: datetime,
+    now: datetime,
     *,
     conv_id: str | None = None,
     respect_backoff: bool = True,
@@ -1303,7 +1298,7 @@ def _eligible_candidates(
         if ignore_cap:
             limit_count = max_candidates if max_candidates is not None else MAX_SCHEDULED_PER_MARKETPLACE
         else:
-            done_today = _relisted_today(db, rule.marketplace, moment, cadence=cadence)
+            done_today = _relisted_today(db, rule.marketplace, now, cadence=cadence)
             limit_count = max(min(int(rule.daily_cap), MAX_DAILY_CAP) - done_today, 0)
             if max_candidates is not None:
                 limit_count = min(limit_count, max_candidates)
@@ -1311,7 +1306,7 @@ def _eligible_candidates(
             return []
 
     lookahead = discovery and rule.marketplace == "ebay"
-    age_cutoff = _sql_age_cutoff(rule, moment + timedelta(hours=24) if lookahead else moment)
+    age_cutoff = _sql_age_cutoff(rule, now + timedelta(hours=24) if lookahead else now)
     # Every live item is read on each pass: only the fields deciding whether it is due.
     query = (
         db.query(MarketplaceListing, *summary_columns(db))
@@ -1364,7 +1359,7 @@ def _eligible_candidates(
     }
     in_backoff = set()
     if respect_backoff:
-        backoff_since = moment - RELIST_RETRY_BACKOFF
+        backoff_since = now - RELIST_RETRY_BACKOFF
         in_backoff = {
             excluded_id
             for row in db.query(MarketplaceRelistLog.conversation_id)
@@ -1380,7 +1375,7 @@ def _eligible_candidates(
         if not preview:
             excluded_convs.update(in_backoff)
     if rule.marketplace == "ebay":
-        cycle_since = moment - EBAY_CYCLE_DEDUPE_WINDOW
+        cycle_since = now - EBAY_CYCLE_DEDUPE_WINDOW
         excluded_convs.update(
             excluded_id
             for row in db.query(MarketplaceRelistLog.conversation_id)
@@ -1446,10 +1441,10 @@ def _eligible_candidates(
             listed_at, _src = resolve_listed_at(
                 index, conv, [matched_ml] if matched_ml is not None else [], {rule.marketplace},
             )
-        due_now = is_due_for_relist(rule.marketplace, listed_at, rule, moment)
+        due_now = is_due_for_relist(rule.marketplace, listed_at, rule, now)
         if lookahead and listed_at is not None:
             window = timedelta(minutes=rule.ebay_recreate_before_gtc_minutes or DEFAULT_EBAY_GTC_MINUTES)
-            age = moment - (_as_naive_utc(listed_at) or moment)
+            age = now - (_as_naive_utc(listed_at) or now)
             due_now = (age % EBAY_GTC_CYCLE) >= EBAY_GTC_CYCLE - window - timedelta(hours=24)
         if due_now:
             due.append((conv, selected_id, matched_ml, _as_naive_utc(listed_at)))
@@ -1470,7 +1465,7 @@ def _eligible_candidates(
     ).all()) if "min_likes" in filters or "max_likes" in filters else {}
     candidates: list[dict[str, Any]] = []
     bodies: dict[str, dict] = {}
-    held = {} if discovery else listing_refresh.holds(db, rule, moment)
+    held = {} if discovery else listing_refresh.holds(db, rule, now)
     for position, (conv, selected_id, matched_ml, listed_at) in enumerate(due):
         if not preview and not discovery and len(candidates) >= limit_count:
             break
@@ -1554,7 +1549,7 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
 
     moment = _now()
     markets = (marketplace,) if marketplace else RELIST_MARKETPLACES
-    cadence = _effective_cadence(db)
+    cadence = effective_cadence(db)
     schedule_summary = _schedule_summary_by_market(db)
     scheduled_times = {
         (conv_id, market): scheduled_for
@@ -1590,7 +1585,7 @@ def preview_status(db: Session, *, marketplace: str | None = None, limit: int = 
                 next_scheduled_at=next_at,
             )
         if rule and rule.enabled:
-            candidates = _eligible_candidates(db, rule, moment, preview=True, listed_index=listed_index, cadence=cadence)
+            candidates = eligible_candidates(db, rule, moment, preview=True, listed_index=listed_index, cadence=cadence)
             details, counts = _preview_candidates(db, rule, view["remaining_today"], candidates, pending[market], limit)
             for detail in details:
                 if (when := scheduled_times.get((detail["conversation_id"], market))) is not None:
@@ -1750,7 +1745,7 @@ def _snapshot_with_relist_price(data: dict, marketplace: str, price: float) -> d
     updated = copy.deepcopy(data)
     path = CANONICAL_PRICE[marketplace]
     set_path(updated, path, round(price, 2))
-    _write_locks(updated, locked_paths(updated) | {path})
+    write_locks(updated, locked_paths(updated) | {path})
     if marketplace == "mercari":
         _disable_mercari_smart_pricing_at_floor(updated)
     if marketplace == "ebay":
@@ -1776,7 +1771,7 @@ def _general_with_relist_price(data: dict, marketplace: str, price: float, live_
             set_path(updated, CANONICAL_PRICE[market], before)
             held.add(CANONICAL_PRICE[market])
     if held:
-        _write_locks(updated, locked_paths(updated) | held)
+        write_locks(updated, locked_paths(updated) | held)
     if marketplace != "mercari" and "mercari" not in live_elsewhere and price_for(updated, "mercari") != mercari_before:
         _disable_mercari_smart_pricing_at_floor(updated)
     ebay_price = price_for(updated, "ebay")
@@ -1885,7 +1880,7 @@ UNCONFIRMED_DELETE = "The marketplace did not confirm the delete; checking wheth
 UNRESOLVED_REMOVAL = {"checking", "needs_review", "waiting_for_chrome", "reconnect"}
 
 
-def _delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
+def delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
     """The delete record this attempt wrote for its old listing, if any."""
     conv = db.get(Conversation, attempt.conversation_id)
     if conv is None:
@@ -1904,7 +1899,7 @@ def _delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
 
 
 def _has_delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> bool:
-    receipt = _delete_receipt(db, attempt)
+    receipt = delete_receipt(db, attempt)
     return bool(receipt and receipt.get("state") == "deleted")
 
 
@@ -2020,7 +2015,7 @@ def _reconcile_pending_relists(
         pending_since = _resumed_at_from_reason(reason_text) or row.created_at
         aged_out = pending_since <= moment - PENDING_NO_JOB_GRACE
         deleting = reason_text.startswith(PENDING_STAGE_DELETING)
-        receipt = _delete_receipt(db, row) if deleting else None
+        receipt = delete_receipt(db, row) if deleting else None
         verification = (receipt or {}).get("verification")
         if (deleting and (aged_out or verification == "removed") and (ml is None or ml.state not in LIVE_STATES)
                 and receipt is not None and receipt.get("state") == "deleted"):
@@ -2084,7 +2079,7 @@ def _load_enabled_rules_and_candidates(
         query = query.filter(MarketplaceRelistRule.marketplace == market)
     still_pending = _reconcile_pending_relists(db, moment, market)
     rules = query.all()
-    cadence = _effective_cadence(db)
+    cadence = effective_cadence(db)
     if scheduled and not ignore_throttle:
         due_cadence_markets: set[str] = set()
         if cadence.enabled:
@@ -2165,7 +2160,7 @@ def _load_enabled_rules_and_candidates(
                 if respect_backoff:
                     item = eligible_by_conv.get(sched.conversation_id)
                 else:
-                    matched = _eligible_candidates(
+                    matched = eligible_candidates(
                         db,
                         rule,
                         moment,
@@ -2187,7 +2182,7 @@ def _load_enabled_rules_and_candidates(
                 })
                 added_for_market += 1
             continue
-        candidates = _eligible_candidates(
+        candidates = eligible_candidates(
             db, rule, moment, respect_backoff=respect_backoff, listed_index=listed_index, cadence=cadence,
         )
         for item in candidates:
@@ -2358,14 +2353,8 @@ def _relist_skip(
     return "listing" if pending is not None else None
 
 
-def _shipping_check_skip(
-    db: Session, rule_id: str, conv_id: str, moment: datetime,
-) -> Literal["marketplace", "listing"] | None:
-    return _relist_skip(db, db.get(MarketplaceRelistRule, rule_id), conv_id, moment)
-
-
 def _clear_scheduled_slot(db: Session, conv_id: str, marketplace: str) -> None:
-    _lock_relist_cadence(db)
+    lock_relist_cadence(db)
     db.query(MarketplaceRelistSchedule).filter(
         MarketplaceRelistSchedule.conversation_id == conv_id,
         MarketplaceRelistSchedule.marketplace == marketplace,
@@ -2380,7 +2369,7 @@ def _scheduled_slot_is_due(
     old_listing_id: str,
     moment: datetime,
 ) -> bool:
-    _lock_relist_cadence(db)
+    lock_relist_cadence(db)
     sched = (
         db.query(MarketplaceRelistSchedule)
         .filter(
@@ -2444,7 +2433,7 @@ def _reserve_relist_attempt(
             .with_for_update()
             .first()
         )
-        cadence = _effective_cadence(db)
+        cadence = effective_cadence(db)
         if rule is None or not rule.enabled:
             _clear_scheduled_slot(db, conv_id, marketplace)
             outcome = _record_log(
@@ -2468,7 +2457,7 @@ def _reserve_relist_attempt(
             return {"reserved": False, "outcome": None}
 
         # Re-check only this single item under the rule lock instead of scanning the catalog.
-        candidates = _eligible_candidates(db, rule, moment, conv_id=conv_id, respect_backoff=False, cadence=cadence)
+        candidates = eligible_candidates(db, rule, moment, conv_id=conv_id, respect_backoff=False, cadence=cadence)
         candidate = candidates[0] if candidates else None
         if (
             candidate is None
@@ -2608,7 +2597,7 @@ def _resumed_at_from_reason(reason: str | None) -> datetime | None:
     return None
 
 
-def _is_chrome_disconnect_relist_reason(reason: str | None) -> bool:
+def is_chrome_disconnect_relist_reason(reason: str | None) -> bool:
     if not reason:
         return False
     from anteroom.services.extension_connection import is_chrome_disconnected_refusal
@@ -2671,7 +2660,7 @@ def _load_chrome_interrupted_relist_resumes(
         if pair in seen_pairs:
             continue
         seen_pairs.add(pair)
-        if not _is_chrome_disconnect_relist_reason(row.reason):
+        if not is_chrome_disconnect_relist_reason(row.reason):
             continue
         newer = (
             db.query(MarketplaceRelistLog.id)
@@ -3145,7 +3134,10 @@ async def run_auto_relist(
                     entry["refresh_failure"] = exc.code
         proposed = entry["candidate"]["price"] if entry.get("candidate") else entry["new_price"]
         if not readiness_error and delister is None and market == "depop" and entry["revision_id"]:
-            skip = await in_worker_session(_shipping_check_skip, rule_id, conv_id, step_now)
+            skip = await in_worker_session(
+                lambda db, rule_id, conv_id, moment: _relist_skip(db, db.get(MarketplaceRelistRule, rule_id), conv_id, moment),
+                rule_id, conv_id, step_now,
+            )
             if skip is not None:
                 if skip == "marketplace":
                     blocked_markets.add(market)
@@ -3361,25 +3353,3 @@ async def run_auto_relist(
             log.warning("Auto-relist could not reflow cadence schedules after pass", exc_info=True)
 
     return outcomes
-
-
-def effective_cadence(db: Session, *, fallback_timezone: str | None = None) -> _RelistCadenceConfig:
-    return _effective_cadence(db, fallback_timezone=fallback_timezone)
-
-
-def lock_relist_cadence(db: Session) -> None:
-    _lock_relist_cadence(db)
-
-
-def eligible_candidates(
-    db: Session, rule: MarketplaceRelistRule, now: datetime, *, ignore_cap: bool = False, discovery: bool = False,
-) -> list[dict]:
-    return _eligible_candidates(db, rule, now, ignore_cap=ignore_cap, discovery=discovery)
-
-
-def delete_receipt(db: Session, attempt: MarketplaceRelistLog) -> dict | None:
-    return _delete_receipt(db, attempt)
-
-
-def is_chrome_disconnect_relist_reason(reason: str | None) -> bool:
-    return _is_chrome_disconnect_relist_reason(reason)

@@ -46,21 +46,6 @@ CHATGPT_COMPS = (
     "\n"
     "Use these live results to set market price, then listing price = market × 1.35 (whole dollars)."
 )
-BRAVE_COMPS = (
-    "Sold comps:\n"
-    "Query: Levi's Slim shorts sold (site:ebay.com OR site:poshmark.com OR site:mercari.com OR site:depop.com OR site:etsy.com)\n"
-    "Source: Brave Search\n"
-    "Market: $22\n"
-    "\n"
-    "- $22 · eBay · Levi's 511 Slim Shorts - Sold\n"
-    "  https://www.ebay.com/itm/123\n"
-    "- $21 · Poshmark · Levi's Slim Shorts - Sold\n"
-    "  https://poshmark.com/listing/124\n"
-    "- $24 · Depop · Levi's 511 Shorts\n"
-    "  https://www.depop.com/products/125\n"
-    "\n"
-    "Use these live results to set market price, then listing price = market × 1.35 (whole dollars)."
-)
 THIN_BRAVE_COMPS = (
     "Sold comps:\n"
     "Query: Levi's Slim shorts sold\n"

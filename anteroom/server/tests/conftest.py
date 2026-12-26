@@ -735,17 +735,6 @@ def _revision_templates(pytestconfig, tmp_path_factory):
         cache.cleanup_worker()
 
 
-@pytest.fixture(scope="session")
-def _migrated_template_db(_revision_templates):
-    """Ensure this worker has a ready head template DB (shared across xdist on Postgres)."""
-    from anteroom.database import engine as application_engine
-
-    if application_engine.dialect.name == "sqlite":
-        yield ("sqlite", _revision_templates.sqlite_template("head"))
-        return
-    yield ("postgresql", _revision_templates.pg_worker_head_template())
-
-
 @pytest.fixture
 def engine_at_revision(tmp_path, monkeypatch, _revision_templates):
     """Factory fixture returning a fresh isolated DB cloned at any Alembic revision."""

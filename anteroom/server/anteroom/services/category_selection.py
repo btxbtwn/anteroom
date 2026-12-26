@@ -107,18 +107,13 @@ def _selection_stream(provider, messages: list[dict]) -> AsyncIterator[object]:
     return provider.chat(messages, stream=True)
 
 
-def _candidate_query(analysis: str, notes: str, override: str = "") -> str:
-    """Catalog search must stay short; full analysis is only for the classifier model."""
-    return condense_category_search_query(analysis, notes, override=override)
-
-
 def _women_tops_intent(*texts: str) -> bool:
     joined = "\n".join(str(text or "") for text in texts)
     if not _WOMEN_RE.search(joined) or not _TOP_INTENT_RE.search(joined):
         return False
     # Explicit non-top garments win over a stray "top" word.
     if re.search(r"\b(women(?:['’]s)?\s+)?(jeans?|pants?|dresses?)\b", joined, re.I) and not re.search(
-        r"\b(women(?:['’]s)?\s+)?(tops?|t-?shirts?|tees?|blouses?|shirts?)\b", joined, re.I,
+        r"\bwomen(?:['’]s)?\s+(tops?|t-?shirts?|tees?|blouses?|shirts?)\b", joined, re.I,
     ):
         return False
     if _NON_TOP_INTENT_RE.search(joined) and not re.search(
@@ -472,7 +467,6 @@ def _collect_choices(
             ):
                 hit_nodes_by_id[node.category_id] = node
 
-        search_nodes: list[CategoryTreeNode] = []
         for hit in hits:
             node = hit_nodes_by_id.get(str(hit.get("id") or ""))
             if node is None:
@@ -482,9 +476,6 @@ def _collect_choices(
                 department=department,
             ):
                 continue
-            search_nodes.append(node)
-
-        for node in search_nodes:
             _take(node)
 
         # Seeds + filtered search can be empty when the index only returned
@@ -563,7 +554,7 @@ def _first_choices(db, marketplaces: list[str], analysis: str, notes: str, overr
         else:
             path_prefix = node.path
 
-    query = _candidate_query(analysis, notes, override)
+    query = condense_category_search_query(analysis, notes, override=override)
     choices, nodes_by_marketplace = _collect_choices(
         db, marketplaces, query, selected, path_prefix,
         analysis=analysis, notes=notes, override=override,

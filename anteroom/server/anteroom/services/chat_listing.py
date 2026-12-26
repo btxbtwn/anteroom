@@ -139,13 +139,7 @@ def _save_missing_fields(db: Session, conv_id: str, missing_fields: list[dict], 
 
     revisions = ListingRepo(db).get_revisions(conv_id)
     if not revisions:
-        ConversationRepo(db).add_message(
-            conv_id,
-            "system",
-            "Could not save field values — generate a listing first, then Ask chat again.",
-            provider="system",
-            model="",
-        )
+        _system_note(db, conv_id, "Could not save field values — generate a listing first, then Ask chat again.")
         return False
     from anteroom.services.general_measurements import missing_field_measurement_path
     from anteroom.services.validation import normalize_listing_dropdowns, validate_listing
@@ -211,14 +205,11 @@ def _save_missing_fields(db: Session, conv_id: str, missing_fields: list[dict], 
     if accepted:
         FillLogService(db).record_generated_values(conv_id, accepted)
 
-    ConversationRepo(db).add_message(
-        conv_id,
-        "system",
+    _system_note(
+        db, conv_id,
         (summarize_missing_fields(accepted) if accepted else "No proposed field changes were accepted.")
         + ("\nKept existing values because the proposed changes would introduce validation errors:\n"
            + "\n".join(f"- {message}" for message in dict.fromkeys(rejected)) if rejected else ""),
-        provider="system",
-        model="",
     )
     return True
 
@@ -322,7 +313,7 @@ def _reject_best_offer(db: Session, conv_id: str, listing: dict) -> bool:
     problem = best_offer_error(listing)
     if not problem:
         return False
-    ConversationRepo(db).add_message(conv_id, "system", problem, provider="system", model="")
+    _system_note(db, conv_id, problem)
     return True
 
 
@@ -343,11 +334,9 @@ def apply_listing_payload(
                     or (command.get("clear") is not True and typed(
                         command.get("value"), _sku_market(str(command["path"]).split(".")[0].removesuffix("_specifics"))))]
         if not commands:
-            ConversationRepo(db).add_message(
-                conv_id, "system", "No proposed field changes were accepted.", provider="system", model="",
-            )
+            _system_note(db, conv_id, "No proposed field changes were accepted.")
             return None, True
-    if commands:
+
         measurement_updates: list[tuple[str, object, bool]] = []
         listing_commands: list[dict] = []
         for command in commands:
@@ -362,13 +351,9 @@ def apply_listing_payload(
         if not listing_commands:
             applied, _ = _apply_measurement_notes(db, conv_id, measurement_updates, latest_listing, commit=True)
             if not applied:
-                ConversationRepo(db).add_message(
-                    conv_id, "system", "No proposed field changes were accepted.", provider="system", model="",
-                )
+                _system_note(db, conv_id, "No proposed field changes were accepted.")
                 return None, True
-            ConversationRepo(db).add_message(
-                conv_id, "system", "Saved those field changes to the listing.", provider="system", model="",
-            )
+            _system_note(db, conv_id, "Saved those field changes to the listing.")
             return commands, True
         if not revisions or latest_listing is None:
             return None, False
@@ -384,16 +369,14 @@ def apply_listing_payload(
             save_listing_edit(conv_id, updated, db, expected_revision_id=revisions[0].id, depop_notes=depop_notes)
         except RevisionConflict as exc:
             db.rollback()
-            ConversationRepo(db).add_message(conv_id, "system", str(exc), provider="system", model="")
+            _system_note(db, conv_id, str(exc))
             return commands, False
         except HTTPException as exc:
             db.rollback()
-            ConversationRepo(db).add_message(conv_id, "system", str(exc.detail), provider="system", model="")
+            _system_note(db, conv_id, str(exc.detail))
             return commands, False
         _note_kept_rows(db, conv_id, kept)
-        ConversationRepo(db).add_message(
-            conv_id, "system", "Saved those field changes to the listing.", provider="system", model="",
-        )
+        _system_note(db, conv_id, "Saved those field changes to the listing.")
         return commands, True
 
     missing_fields = extract_missing_fields(full_text)
@@ -422,13 +405,7 @@ def apply_listing_payload(
             applied, _ = _apply_measurement_notes(db, conv_id, measurement_ops, latest_listing, commit=True)
             if not applied:
                 return None, False
-            ConversationRepo(db).add_message(
-                conv_id,
-                "system",
-                "Saved those changes to the listing.",
-                provider="system",
-                model="",
-            )
+            _system_note(db, conv_id, "Saved those changes to the listing.")
             return parsed_ops, True
         if not revisions or latest_listing is None:
             return None, False
@@ -441,13 +418,7 @@ def apply_listing_payload(
             expected_revision_id=revisions[0].id, depop_notes=depop_notes,
         ) is None:
             return parsed_ops, False
-        ConversationRepo(db).add_message(
-            conv_id,
-            "system",
-            "Saved those changes to the listing.",
-            provider="system",
-            model="",
-        )
+        _system_note(db, conv_id, "Saved those changes to the listing.")
         return parsed_ops, True
 
     parsed = extract_listing_json(full_text)
@@ -457,13 +428,7 @@ def apply_listing_payload(
         saved = _save_chat_candidate(db, conv_id, parsed, user_message=user_message)
         if saved is None:
             return None, False
-        ConversationRepo(db).add_message(
-            conv_id,
-            "system",
-            listing_save_summary(db, conv_id, saved),
-            provider="system",
-            model="",
-        )
+        _system_note(db, conv_id, listing_save_summary(db, conv_id, saved))
         return None, True
     return None, False
 

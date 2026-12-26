@@ -104,14 +104,11 @@ def apply_price_drop(
         sanitize_listing_sizes,
     )
     from anteroom.models.conversation import Conversation
-    from anteroom.models.background_task import BackgroundTask
 
     # Serialize with draft submission before reading the reviewed revision.
     if db.scalar(select(Conversation.id).where(Conversation.id == conv_id).with_for_update()) is None:
         raise PriceDropError(NOT_FOUND, 404)
-    if db.scalar(select(BackgroundTask.id).where(
-            BackgroundTask.conversation_id == conv_id,
-            BackgroundTask.status.in_(("queued", "running"))).limit(1)):
+    if listing_busy(conv_id, db):
         raise PriceDropError(BUSY, 409)
 
     current_row, revision, listing = _current_listing_revision(conv_id, db)

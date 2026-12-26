@@ -109,7 +109,7 @@ async def send_test_push(request: Request, response: Response):
     )
     outcome = PushDispatchOutcome(False, "unconfirmed")
     try:
-        outcome = await dispatch_to_devices(sender, tokens, message, delivery_id)
+        outcome = await dispatch_to_devices(sender, tokens, message)
     finally:
         await in_seller_session(request, _settle_test, delivery_id, outcome)
     if not outcome.accepted:

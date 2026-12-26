@@ -8,7 +8,6 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from test_hosted_service_storage import storage  # noqa: F401
-from test_seller_ownership import migration_engine  # noqa: F401
 from test_service_context import runtime
 from anteroom.models.background_task import BackgroundTask
 from anteroom.models.conversation import Conversation

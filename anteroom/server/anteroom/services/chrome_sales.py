@@ -192,9 +192,7 @@ def _line_ids(session_factory, conv_id: str) -> set[str]:
     from anteroom.models.marketplace_sale import MarketplaceSale
 
     if session_factory is None:
-        from anteroom.database import SessionLocal
-
-        session_factory = SessionLocal
+        session_factory = _sessions()
     with session_factory() as db:
         return {row[0] for row in db.query(MarketplaceSale.id).filter(MarketplaceSale.conversation_id == conv_id).all()}
 

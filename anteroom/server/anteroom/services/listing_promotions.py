@@ -15,7 +15,6 @@ the same functions. Nothing here lists, publishes or delists.
 from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import cast as type_cast
-from sqlalchemy.engine import CursorResult
 
 import asyncio
 import contextlib
@@ -105,6 +104,8 @@ def normalize_waterfall_steps(steps: list[dict] | None, *, min_discount: int = 1
         if delay < prev_delay:
             raise PromotionError(400, "Waterfall step delays cannot go backward.")
         normalized.append({"step": idx, "discount_percent": discount, "delay_minutes": delay})
+        if label := str(raw.get("shipping_label") or "").strip():
+            normalized[-1]["shipping_label"] = label
         prev_discount = discount
         prev_delay = delay
     return normalized
@@ -1040,6 +1041,18 @@ async def _abandon_send(promotion_id: str, started: tuple[str, dict, bool]) -> N
         release_api_job(job_id)
 
 
+def _offer_matches_rule(row: ListingPromotion, discount: int | None, label: str | None, steps: list[dict] | None) -> bool:
+    if steps:
+        step = next((item for item in steps if item.get("step") == row.waterfall_step), None)
+        if not step:
+            return False
+        discount = step["discount_percent"]
+        label = step.get("shipping_label") or label
+    elif row.waterfall_step is not None:
+        return False
+    return row.discount_percent == discount and label == (row.shipping_discount_label if row.shipping_discount_id else None)
+
+
 def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None,
                 new_like_at: datetime | None) -> tuple[str, dict, bool]:
     """Check the reviewed row, claim the job and mark the row ``sending``. Returns the job, payload and cloud flag."""
@@ -1089,32 +1102,23 @@ def _start_send(db: Session, promotion_id: str, shipping_discount_id: str | None
     job_id = job.id
     try:
         if row.automation_id:
-            automation = db.get(PromotionAutomation, row.automation_id)
-            allowed_discounts: set[int | None] = set()
-            if automation is not None:
-                allowed_discounts.add(automation.discount_percent)
-                for step in automation.waterfall_steps or []:
-                    if isinstance(step, dict) and isinstance(step.get("discount_percent"), int):
-                        allowed_discounts.add(step["discount_percent"])
             # Committed with ``sending`` below, so a pause either lands first and stops this send or waits for it.
             approval = update(PromotionAutomation).where(
                 PromotionAutomation.id == row.automation_id, PromotionAutomation.enabled.is_(True),
             )
             if row.action in ("offer", "bundle_offer"):
-                if row.discount_percent not in allowed_discounts:
-                    db.rollback()
-                    with quiet_changes(db, enabled=automated):
-                        repo.update_status(job_id, "failed", STEP, error="The automation discount changed before this was sent.")
-                    raise PromotionError(409, "This automation changed or was turned off. Nothing was sent.", "paused")
                 approval = approval.where(
                     or_(PromotionAutomation.min_likes.is_(None),
                         PromotionAutomation.min_likes <= (row.like_count or 0)),
-                    PromotionAutomation.shipping_label == (row.shipping_discount_label if row.shipping_discount_id else None),
                     or_(PromotionAutomation.minimum_price_cents.is_(None),
                         PromotionAutomation.minimum_price_cents <= row.offer_price_cents),
                 )
-            still_on = db.execute(approval.values(enabled=True))
-            if type_cast(CursorResult, still_on).rowcount != 1:
+            # Read the exact step from the rule locked by this update. A changed
+            # shipping choice or discount during review must stop the send.
+            current = db.execute(approval.values(enabled=True).returning(
+                PromotionAutomation.discount_percent, PromotionAutomation.shipping_label, PromotionAutomation.waterfall_steps,
+            )).one_or_none()
+            if current is None or (row.action in ("offer", "bundle_offer") and not _offer_matches_rule(row, *current)):
                 db.rollback()
                 with quiet_changes(db, enabled=automated):
                     repo.update_status(job_id, "failed", STEP, error="The automation changed or was turned off before this was sent.")

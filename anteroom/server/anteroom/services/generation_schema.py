@@ -127,5 +127,4 @@ async def prepare_generation_schema(
         parent_revision_id=revision_id or None,
         expected_revision_id=revision_id,
     ))
-    seed["_schema_source"] = "native"
     return seed

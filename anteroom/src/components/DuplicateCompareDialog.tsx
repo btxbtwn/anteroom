@@ -153,7 +153,7 @@ function useCompareListing(id: string | null, enabled: boolean): CompareListingD
     brand: readListingString(listing, "brand"),
     size: readListingString(listing, "size"),
     condition: readListingString(listing, "condition"),
-    color: readListingString(listing, "color"),
+    color: readListingString(listing, "primaryColor"),
     sku: conv?.sku?.trim() || readListingString(listing, "sku"),
     description: readListingString(listing, "description"),
     updatedAt: conv?.updated_at ?? conv?.created_at ?? null,

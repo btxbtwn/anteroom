@@ -123,11 +123,16 @@ function CopyButton({ text, label, buttonText = "Copy" }: { text: string; label:
   );
 }
 
-function CommandBlock({ text }: { text: string }) {
+function CommandBlock({ text, label }: { text: string; label: string }) {
   return (
-    <pre className="overflow-x-auto rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-      {text}
-    </pre>
+    <div className="flex items-start gap-2">
+      <div className="min-w-0 flex-1">
+        <pre className="overflow-x-auto rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-foreground">
+          {text}
+        </pre>
+      </div>
+      <CopyButton text={text} label={label} />
+    </div>
   );
 }
 
@@ -140,19 +145,9 @@ function AgentClientRow({ id, client }: { id: string; client: AgentClientSnippet
       control={<CopyButton text={client.prompt} label={`Copy setup prompt for ${client.label}`} buttonText="Copy setup prompt" />}
     >
       {client.command ? (
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1">
-            <CommandBlock text={client.command} />
-          </div>
-          <CopyButton text={client.command} label={`Copy ${client.label} command`} />
-        </div>
+        <CommandBlock text={client.command} label={`Copy ${client.label} command`} />
       ) : null}
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <CommandBlock text={client.snippet} />
-        </div>
-        <CopyButton text={client.snippet} label={`Copy ${client.label} config`} />
-      </div>
+      <CommandBlock text={client.snippet} label={`Copy ${client.label} config`} />
     </SettingsRow>
   );
 }
@@ -390,12 +385,7 @@ export function AgentSettings() {
                   Hide
                 </Button>
               </div>
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <CommandBlock text={createdToken.token} />
-                </div>
-                <CopyButton text={createdToken.token} label="Copy new access token" />
-              </div>
+              <CommandBlock text={createdToken.token} label="Copy new access token" />
             </div>
           ) : null}
 
@@ -460,12 +450,7 @@ export function AgentSettings() {
           description="Paste this address into an AI app when it asks for your Anteroom server URL."
         >
           {data?.mcp_url ? (
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                <CommandBlock text={data.mcp_url} />
-              </div>
-              <CopyButton text={data.mcp_url} label="Copy server address" />
-            </div>
+            <CommandBlock text={data.mcp_url} label="Copy server address" />
           ) : isPending ? (
             <SettingsNote>Loading server address…</SettingsNote>
           ) : null}
@@ -508,20 +493,10 @@ export function AgentSettings() {
               }
             >
               {data?.path ? (
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CommandBlock text={data.path} />
-                  </div>
-                  <CopyButton text={data.path} label="Copy command path" />
-                </div>
+                <CommandBlock text={data.path} label="Copy command path" />
               ) : null}
               {data?.install_command ? (
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CommandBlock text={data.install_command} />
-                  </div>
-                  <CopyButton text={data.install_command} label="Copy install command" />
-                </div>
+                <CommandBlock text={data.install_command} label="Copy install command" />
               ) : null}
               {data?.hint ? <SettingsNote>{data.hint}</SettingsNote> : null}
               {data?.version_error ? <SettingsNote tone="warning">{data.version_error}</SettingsNote> : null}
@@ -536,36 +511,16 @@ export function AgentSettings() {
               description="Use the local address on this Mac, or the Tailscale address from another machine once Tailscale HTTPS is on."
             >
               {data?.base_url ? (
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CommandBlock text={data.base_url} />
-                  </div>
-                  <CopyButton text={data.base_url} label="Copy local address" />
-                </div>
+                <CommandBlock text={data.base_url} label="Copy local address" />
               ) : null}
               {data?.login_command ? (
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CommandBlock text={data.login_command} />
-                  </div>
-                  <CopyButton text={data.login_command} label="Copy login command" />
-                </div>
+                <CommandBlock text={data.login_command} label="Copy login command" />
               ) : null}
               {data?.remote_base_url ? (
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CommandBlock text={data.remote_base_url} />
-                  </div>
-                  <CopyButton text={data.remote_base_url} label="Copy Tailscale address" />
-                </div>
+                <CommandBlock text={data.remote_base_url} label="Copy Tailscale address" />
               ) : null}
               {data?.remote_login_command ? (
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <CommandBlock text={data.remote_login_command} />
-                  </div>
-                  <CopyButton text={data.remote_login_command} label="Copy Tailscale login command" />
-                </div>
+                <CommandBlock text={data.remote_login_command} label="Copy Tailscale login command" />
               ) : null}
             </SettingsRow>
           </SettingsSection>

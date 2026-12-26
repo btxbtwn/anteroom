@@ -318,7 +318,7 @@ def _reconcile_pending_sync_event(db: Session, row: SaleSyncEvent) -> SaleSyncEv
     return row
 
 
-def _save_quantity_revision(db: Session, conv_id: str, new_quantity: int) -> tuple[str | None, int | None]:
+def _save_quantity_revision(db: Session, conv_id: str, new_quantity: int, *, commit: bool) -> tuple[str | None, int | None]:
     rev_id, prev_qty, payload = _current_revision_and_qty(db, conv_id)
     if rev_id is None:
         return None, prev_qty
@@ -332,7 +332,7 @@ def _save_quantity_revision(db: Session, conv_id: str, new_quantity: int) -> tup
         source="sale_quantity_sync",
         parent_revision_id=rev_id,
         expected_revision_id=rev_id,
-        commit=True,
+        commit=commit,
     )
     return saved.id, prev_qty
 
@@ -359,7 +359,7 @@ def _load_adjustment_plan(db: Session, sale_id: str, remaining: int) -> dict[str
         return None
     sku = resolve_sku(db, conv)
     known = listings(db, conv.id, conv=conv)
-    revision_id, prev_qty = _save_quantity_revision(db, conv.id, remaining)
+    revision_id, prev_qty = _save_quantity_revision(db, conv.id, remaining, commit=True)
     targets: list[dict[str, Any]] = []
     for market in MARKETPLACES:
         entry = known.get(market) or {}
@@ -1181,7 +1181,7 @@ async def retry_sync_event(
                     )
                 verified_qty = MERCARI_MAX_QUANTITY if row.action == "mercari_relist" else rem
                 if row.action == "adjust_quantity":
-                    rev_id, _prev = _save_quantity_revision(db, row_conv_id, verified_qty)
+                    rev_id, _prev = _save_quantity_revision(db, row_conv_id, verified_qty, commit=False)
                 else:
                     rev_id, _qty, _payload = _current_revision_and_qty(db, row_conv_id)
                 # Persist pending state before dispatching any external marketplace write.

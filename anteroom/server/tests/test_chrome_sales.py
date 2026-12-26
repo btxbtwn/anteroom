@@ -347,23 +347,25 @@ class NotesClaimedSaleCheckTest(unittest.TestCase):
         self.assertEqual((result["checked"], result["skipped"]), ([], "No live listing to check."))
 
 
-class DetectedSaleProtectionTest(unittest.TestCase):
-    """A sale Anteroom finds live is attached to its item and blocks anything that would touch it."""
-
+class _SaleCheckTest(unittest.TestCase):
     def setUp(self):
         chrome_sales._item_read.clear()
 
     def tearDown(self):
         chrome_sales._item_read.clear()
 
-    def check(self, Session, conv_id, reported):
+    def check(self, Session, conv_id, reported, sold_at=None):
         async def request(_job, _message_type, payload=None, timeout=40):
-            return _history(payload["marketplace"], reported)
+            return _history(payload["marketplace"], reported, sold_at)
 
         with mock.patch("anteroom.services.browser_bridge.request", request), \
                 mock.patch("anteroom.services.extension_connection.extension_manager", mock.Mock(connected=True, capabilities={"marketplace.sales_history"})), \
                 mock.patch("anteroom.services.marketplace_accounts.announce_sales", mock.AsyncMock()):
             return asyncio.run(chrome_sales.check_item(conv_id, session_factory=Session))
+
+
+class DetectedSaleProtectionTest(_SaleCheckTest):
+    """A sale Anteroom finds live is attached to its item and blocks anything that would touch it."""
 
     def test_the_listing_that_sold_cannot_be_delisted_or_relisted_by_an_automation(self):
         from anteroom.services import automation_actions, marketplace_delist
@@ -431,23 +433,8 @@ class DetectedSaleProtectionTest(unittest.TestCase):
             self.assertIn("depop", live + fresh)
 
 
-class MarkedSoldElsewhereTest(unittest.TestCase):
+class MarkedSoldElsewhereTest(_SaleCheckTest):
     """Clearing the other listings after a sale is not another sale."""
-
-    def setUp(self):
-        chrome_sales._item_read.clear()
-
-    def tearDown(self):
-        chrome_sales._item_read.clear()
-
-    def check(self, Session, conv_id, reported, sold_at=None):
-        async def request(_job, _message_type, payload=None, timeout=40):
-            return _history(payload["marketplace"], reported, sold_at)
-
-        with mock.patch("anteroom.services.browser_bridge.request", request), \
-                mock.patch("anteroom.services.extension_connection.extension_manager", mock.Mock(connected=True, capabilities={"marketplace.sales_history"})), \
-                mock.patch("anteroom.services.marketplace_accounts.announce_sales", mock.AsyncMock()):
-            return asyncio.run(chrome_sales.check_item(conv_id, session_factory=Session))
 
     def test_the_listing_marked_sold_elsewhere_adds_no_second_sale(self):
         Session = sessionmaker(bind=_engine())

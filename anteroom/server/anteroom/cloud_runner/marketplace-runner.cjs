@@ -254,7 +254,8 @@ function createMarketplaceFetch({ jar, userAgent, httpFetch }) {
           ? response.headers.get('location')
           : null;
 
-      if (location && hop < MAX_REDIRECTS) {
+      if (location) {
+        if (hop === MAX_REDIRECTS) break;
         const nextUrl = assertAllowedUrl(new URL(location, currentUrl.href).href);
         if (nextUrl.origin !== currentUrl.origin && method !== 'GET' && method !== 'HEAD') {
           throw new Error('Blocked cross-origin redirect for a marketplace write.');

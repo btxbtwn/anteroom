@@ -104,7 +104,6 @@ def account_for(client, keys, user=USER_ID):
 
 
 def test_a_mac_moves_into_its_sellers_account_once(cloud, mac, vault, storage, signing_keys, monkeypatch):  # noqa: F811
-    from datetime import date
     from decimal import Decimal
 
     from anteroom.models.business_expense import BusinessExpense

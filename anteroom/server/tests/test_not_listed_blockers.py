@@ -326,20 +326,25 @@ def test_invalid_depop_size_skips_coded_form_aspect_size():
     assert invalid_depop_size(listing) is None
 
 
+def _seed_invalid_depop_shirts(db, *, sleeve, size):
+    sleeve_id, size_id = new_id(), new_id()
+    sleeve_rev, size_rev = new_id(), new_id()
+    for conv_id, rev_id, listing in (
+        (sleeve_id, sleeve_rev, _depop_shirt(size="M", sleeve=sleeve)),
+        (size_id, size_rev, _depop_shirt(size=size)),
+    ):
+        db.add(Conversation(id=conv_id))
+        db.add(ListingRevision(id=rev_id, conversation_id=conv_id, listing_json=listing, source="edit"))
+        db.add(Listing(conversation_id=conv_id, current_revision_id=rev_id))
+    db.commit()
+    return sleeve_id, size_id, sleeve_rev, size_rev
+
+
 def test_native_preflight_refuses_invalid_depop_measurement_and_size_without_opening_job(migrated_engine):
     Session = sessionmaker(bind=migrated_engine)
     db = Session()
     try:
-        sleeve_id, size_id = new_id(), new_id()
-        sleeve_rev, size_rev = new_id(), new_id()
-        for conv_id, rev_id, listing in (
-            (sleeve_id, sleeve_rev, _depop_shirt(size="M", sleeve="Short sleeve")),
-            (size_id, size_rev, _depop_shirt(size="18")),
-        ):
-            db.add(Conversation(id=conv_id))
-            db.add(ListingRevision(id=rev_id, conversation_id=conv_id, listing_json=listing, source="edit"))
-            db.add(Listing(conversation_id=conv_id, current_revision_id=rev_id))
-        db.commit()
+        sleeve_id, size_id, sleeve_rev, size_rev = _seed_invalid_depop_shirts(db, sleeve="Short sleeve", size="18")
 
         with pytest.raises(NativeMarketplaceError) as sleeve_exc:
             native_marketplaces._preflight(db, sleeve_id, "depop", ListRequest(revision_id=sleeve_rev))
@@ -358,16 +363,7 @@ def test_depop_relist_check_refuses_invalid_measurement_and_size_before_chrome(m
     Session = sessionmaker(bind=migrated_engine)
     db = Session()
     try:
-        sleeve_id, size_id = new_id(), new_id()
-        sleeve_rev, size_rev = new_id(), new_id()
-        for conv_id, rev_id, listing in (
-            (sleeve_id, sleeve_rev, _depop_shirt(size="M", sleeve="Short")),
-            (size_id, size_rev, _depop_shirt(size="16")),
-        ):
-            db.add(Conversation(id=conv_id))
-            db.add(ListingRevision(id=rev_id, conversation_id=conv_id, listing_json=listing, source="edit"))
-            db.add(Listing(conversation_id=conv_id, current_revision_id=rev_id))
-        db.commit()
+        sleeve_id, size_id, sleeve_rev, size_rev = _seed_invalid_depop_shirts(db, sleeve="Short", size="16")
 
         async def run_in_session(fn, *args, **kwargs):
             return fn(db, *args, **kwargs)

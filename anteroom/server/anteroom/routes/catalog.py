@@ -126,28 +126,26 @@ def categories(
         bind = db.get_bind()
         engine = getattr(bind, "engine", bind)
         version = (tree.updated_at, tree.source, tree.content_hash) if tree.status == "complete" and tree.updated_at is not None else None
+        cached = None
         if version is not None:
             with _TREE_CACHE_LOCK:
                 cached = _TREE_CACHE.get(engine, {}).get(marketplace)
-            if cached is not None and cached[0] == version:
-                _, body, etag = cached
-                headers = {"Cache-Control": "private, no-cache", "ETag": etag}
-                if _etag_matches(if_none_match, etag):
-                    return Response(status_code=304, headers=headers)
-                return Response(body, media_type="application/json", headers=headers)
-        body, etag, version = _serialize_tree_nodes(db, marketplace)
-        if version is not None:
+        if cached is not None and cached[0] == version:
+            _, body, etag = cached
+        else:
+            body, etag, version = _serialize_tree_nodes(db, marketplace)
+            if version is None:
+                return Response(body, media_type="application/json")
             with _TREE_CACHE_LOCK:
                 by_marketplace = _TREE_CACHE.get(engine)
                 if by_marketplace is None:
                     by_marketplace = {}
                     _TREE_CACHE[engine] = by_marketplace
                 by_marketplace[marketplace] = (version, body, etag)
-            headers = {"Cache-Control": "private, no-cache", "ETag": etag}
-            if _etag_matches(if_none_match, etag):
-                return Response(status_code=304, headers=headers)
-            return Response(body, media_type="application/json", headers=headers)
-        return Response(body, media_type="application/json")
+        headers = {"Cache-Control": "private, no-cache", "ETag": etag}
+        if _etag_matches(if_none_match, etag):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type="application/json", headers=headers)
     rows = db.query(CategoryNode).filter_by(marketplace=marketplace).order_by(CategoryNode.path).all()
     return {"coverage": "observed", "complete": False, "nodes": [{
         "path": row.path, "parent_path": row.parent_path, "label": row.label,
@@ -165,12 +163,12 @@ def search(
 ):
     from anteroom.services.catalog_index import SEARCH_KINDS, search_catalog
 
-    query = str(q or "").strip()
+    query = q.strip()
     if not query:
         raise HTTPException(400, "q is required")
     if kind not in SEARCH_KINDS:
         raise HTTPException(400, "kind must be category, schema, option, fill, or all")
-    top_k = max(1, min(int(top_k or 15), 50))
+    top_k = max(1, min(top_k, 50))
     try:
         hits = search_catalog(db, query, marketplace=marketplace or None, kind=kind, top_k=top_k)
     except ValueError as exc:

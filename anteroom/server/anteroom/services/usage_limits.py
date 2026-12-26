@@ -349,10 +349,8 @@ def cursor_usage_to_limits(body: object, checked_at: str) -> dict:
             windows.append(entry)
     if not windows:
         return make_unavailable("cursor", checked_at, "unsupported", "This Cursor account reports no plan usage.")
-    # Keep T3's Overall → Cursor Models → Other Models order (all monthly).
-    order = {window_id: index for index, (window_id, _, _) in enumerate(CURSOR_USAGE_WINDOWS)}
     result = make_limits("cursor", checked_at, [])
-    result["windows"] = sorted(windows, key=lambda window: order[window["id"]])
+    result["windows"] = windows
     return result
 
 

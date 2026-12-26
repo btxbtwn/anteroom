@@ -7,9 +7,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from test_hosted_drafts import BOB, cloud, headers  # noqa: F401
-from test_seller_sessions import USER_ID, jwks, signing_keys  # noqa: F401
-
 from anteroom.database import Base, SessionLocal, load_models
 from anteroom.main import app
 from anteroom.models.conversation import Conversation
@@ -24,13 +21,7 @@ NOW = datetime.now(UTC)
 
 
 def _call(client: TestClient, name: str, arguments: dict | None = None, extra_headers: dict | None = None):
-    resp = client.post(
-        "/api/mcp",
-        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}},
-        headers=extra_headers or {},
-    )
-    assert resp.status_code == 200, resp.text
-    result = resp.json()["result"]
+    result = _call_raw(client, name, arguments, extra_headers)
     text = result["content"][0]["text"]
     if result.get("isError"):
         return {"error": text}, True
@@ -419,6 +410,40 @@ def test_sourcing_profile_normalizes_multi_quantity_orders_to_per_piece():
     assert profile["avg_profit_usd"] == 12.0
 
 
+def _papercrane_lot(
+    now, *, price_cents, qty, ship_cents, days_ago, grade="a",
+    title="Vintage Jacket Bundle", category="Outerwear", size_range="M-XL",
+) -> SourcingLot:
+    landed = price_cents + ship_cents + round((price_cents + ship_cents) * 0.03)
+    return SourcingLot(
+        id="papercrane:test",
+        supplier="papercrane",
+        external_id="test",
+        slug="test",
+        url="https://papercranewholesale.com/shop/test",
+        title=title,
+        status="active",
+        category=category,
+        department="unisex",
+        grade=grade,
+        seller_handle="tester",
+        seller_state="TX",
+        size_range=size_range,
+        price_cents=price_cents,
+        qty=qty,
+        est_shipping_cents=ship_cents,
+        est_landed_cents=landed,
+        est_landed_per_pc_cents=round(landed / qty),
+        saves_count=4,
+        posted_at=(now - timedelta(days=days_ago)).isoformat(),
+        description="",
+        images_json=[],
+        videos_json=[],
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+
+
 def test_score_lot_offer_guidance_actions():
     now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
     profile = {
@@ -430,39 +455,9 @@ def test_score_lot_offer_guidance_actions():
         ],
     }
 
-    def _lot(*, price_cents: int, qty: int, ship_cents: int, days_ago: int, grade: str = "a") -> SourcingLot:
-        landed = price_cents + ship_cents + round((price_cents + ship_cents) * 0.03)
-        return SourcingLot(
-            id="papercrane:test",
-            supplier="papercrane",
-            external_id="test",
-            slug="test",
-            url="https://papercranewholesale.com/shop/test",
-            title="Vintage Jacket Bundle",
-            status="active",
-            category="Outerwear",
-            department="unisex",
-            grade=grade,
-            seller_handle="tester",
-            seller_state="TX",
-            size_range="M-XL",
-            price_cents=price_cents,
-            qty=qty,
-            est_shipping_cents=ship_cents,
-            est_landed_cents=landed,
-            est_landed_per_pc_cents=round(landed / qty),
-            saves_count=4,
-            posted_at=(now - timedelta(days=days_ago)).isoformat(),
-            description="",
-            images_json=[],
-            videos_json=[],
-            first_seen_at=now,
-            last_seen_at=now,
-        )
-
     # 1. Fresh (<7d) + >90% ROI at ask -> buy_outright with light 10% offer and walk-away at ask.
     fresh_high_roi = sourcing.score_lot_for_profile(
-        _lot(price_cents=6000, qty=15, ship_cents=1800, days_ago=2, grade="a"),
+        _papercrane_lot(now, price_cents=6000, qty=15, ship_cents=1800, days_ago=2, grade="a"),
         profile,
         now=now,
     )["offer_guidance"]
@@ -474,7 +469,7 @@ def test_score_lot_offer_guidance_actions():
 
     # 2. Stale (45d) + tight at ask -> make_offer within 20-35% discount reaching viable ROI.
     stale_tight = sourcing.score_lot_for_profile(
-        _lot(price_cents=18000, qty=20, ship_cents=2500, days_ago=45, grade="b"),
+        _papercrane_lot(now, price_cents=18000, qty=20, ship_cents=2500, days_ago=45, grade="b"),
         profile,
         now=now,
     )["offer_guidance"]
@@ -487,7 +482,7 @@ def test_score_lot_offer_guidance_actions():
 
     # 3. Overpriced even at max realistic age discount -> pass with no walk-away.
     overpriced = sourcing.score_lot_for_profile(
-        _lot(price_cents=40000, qty=20, ship_cents=2500, days_ago=45, grade="b"),
+        _papercrane_lot(now, price_cents=40000, qty=20, ship_cents=2500, days_ago=45, grade="b"),
         profile,
         now=now,
     )["offer_guidance"]
@@ -497,7 +492,7 @@ def test_score_lot_offer_guidance_actions():
 
     # 4. Insufficient seller history -> unknown with days_listed preserved.
     unknown = sourcing.score_lot_for_profile(
-        _lot(price_cents=6000, qty=15, ship_cents=1800, days_ago=10),
+        _papercrane_lot(now, price_cents=6000, qty=15, ship_cents=1800, days_ago=10),
         {"sourced_orders_count": 0, "avg_net_before_cog_usd": None, "categories": []},
         now=now,
     )["offer_guidance"]
@@ -551,34 +546,9 @@ def test_sourcing_projection_warns_when_category_comp_falls_back():
     }
 
     def _lot(*, category: str, title: str) -> SourcingLot:
-        price_cents, ship_cents, qty = 9800, 2890, 52
-        landed = price_cents + ship_cents + round((price_cents + ship_cents) * 0.03)
-        return SourcingLot(
-            id="papercrane:test",
-            supplier="papercrane",
-            external_id="test",
-            slug="test",
-            url="https://papercranewholesale.com/shop/test",
-            title=title,
-            status="active",
-            category=category,
-            department="unisex",
-            grade="b",
-            seller_handle="tester",
-            seller_state="TX",
-            size_range="S-XL",
-            price_cents=price_cents,
-            qty=qty,
-            est_shipping_cents=ship_cents,
-            est_landed_cents=landed,
-            est_landed_per_pc_cents=round(landed / qty),
-            saves_count=4,
-            posted_at=(now - timedelta(days=10)).isoformat(),
-            description="",
-            images_json=[],
-            videos_json=[],
-            first_seen_at=now,
-            last_seen_at=now,
+        return _papercrane_lot(
+            now, price_cents=9800, ship_cents=2890, qty=52, days_ago=10, grade="b",
+            category=category, title=title, size_range="S-XL",
         )
 
     tee = sourcing.score_lot_for_profile(_lot(category="Tops", title="Graphic t shirt bundle"), profile, now=now)
@@ -1209,6 +1179,7 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
     )
     cover_bytes = _jpeg_bytes(900, 600, "purple")
 
+    real_which = shutil.which
     # 1. Graceful fallback when ffmpeg is unavailable (must not download video).
     video_downloads: list[str] = []
 
@@ -1237,7 +1208,6 @@ def test_get_sourcing_lot_photos_video_extraction_and_fallbacks(monkeypatch):
     assert video_downloads == []
 
     # 2. Graceful fallback when video download exceeds byte limit / fails.
-    real_which = shutil.which
     monkeypatch.undo()
     monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
 

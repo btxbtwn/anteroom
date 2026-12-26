@@ -210,13 +210,6 @@ describe("marketplaces section", () => {
     expect(html.split(message)).toHaveLength(2);
   });
 
-  it("allows List while the current revision is being checked", () => {
-    for (const state of [{ preflightMissing: true }, { preflightPlaceholder: true }, { preflightError: true }]) {
-      const html = render({}, {}, { selected: "mercari", ...state });
-      expect(enabledButton(html, "List…")).toBe(true);
-    }
-  });
-
   it("shows one row per marketplace in a fixed order with a status", () => {
     const html = render({});
     const names = [...html.matchAll(/<li aria-label="([^"]+)"/g)].map((match) => match[1]);
@@ -679,6 +672,12 @@ describe("marketplaces section", () => {
     expect(listChoice("ebay", { ...base, soldSomewhere: true }).selectable).toBe(false);
     expect(listChoice("ebay", { ...base, check: null })).toMatchObject({ label: "Not checked", selectable: true });
     expect(readyMarketplaces([ready, needs, listed, sold, waiting])).toEqual(["ebay"]);
+  });
+
+  it("lets the chat layout control the bottom padding of the marketplace pane", () => {
+    const html = render({}, {}, { selected: "ebay" });
+    expect(html).toContain('class="marketplace-pane ');
+    expect(html).not.toMatch(/class="marketplace-pane [^"]*\b(?:py|pb)-/);
   });
 
   it("sets the marketplace where the item sold apart in its own color", () => {

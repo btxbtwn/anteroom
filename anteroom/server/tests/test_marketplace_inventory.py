@@ -143,7 +143,6 @@ def test_replaced_link_during_a_read_discards_stale_values(etsy_imported):
 
 
 def test_a_sale_of_a_multi_unit_item_reads_its_stock_once(etsy_imported):
-    from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.services.sale_inventory import stock_after_sale
 
     conv_id = import_item(etsy_imported, "etsy")
@@ -161,8 +160,6 @@ def test_a_sale_of_a_multi_unit_item_reads_its_stock_once(etsy_imported):
 
 
 def test_a_one_of_a_kind_sale_is_not_read(etsy_imported):
-    from anteroom.models.marketplace_sale import MarketplaceSale
-
     etsy_imported.remote.offering["quantity"] = 1
     conv_id = import_item(etsy_imported, "etsy")
     sale = MarketplaceSale(marketplace="etsy", listing_id="555", order_id="order", line_id="line", quantity=1, conversation_id=conv_id)
@@ -174,7 +171,6 @@ def test_a_one_of_a_kind_sale_is_not_read(etsy_imported):
 
 
 def test_a_failed_read_after_a_sale_leaves_stock_unknown(etsy_imported, monkeypatch):
-    from anteroom.models.marketplace_sale import MarketplaceSale
     from anteroom.services.sale_inventory import stock_after_sale
 
     conv_id = import_item(etsy_imported, "etsy")
@@ -199,7 +195,6 @@ def test_a_sale_reads_stock_before_deciding_to_delist_elsewhere(monkeypatch):
 
 def test_stock_read_after_a_sale_holds_no_transaction_during_the_remote_read(etsy_imported):
     """Hosted Postgres ends a connection idle in a transaction after 30 s; the read can take longer."""
-    from anteroom.models.marketplace_sale import MarketplaceSale
 
     conv_id = import_item(etsy_imported, "etsy")
     sale = MarketplaceSale(marketplace="etsy", listing_id="555", order_id="order", line_id="line", quantity=1, conversation_id=conv_id)

@@ -70,17 +70,6 @@ def _sweep_expired_routes_locked(now: float) -> None:
             _route_cache.pop(key, None)
 
 
-def prune_route_cache(now: float | None = None) -> int:
-    """Drop expired route-cache entries even when that exact route is never looked up again."""
-    global _last_route_sweep
-    moment = time.monotonic() if now is None else now
-    with _route_cache_lock:
-        before = len(_route_cache)
-        _sweep_expired_routes_locked(moment)
-        _last_route_sweep = moment
-        return before - len(_route_cache)
-
-
 def _cached_owned_route(key: tuple[str, int, str, str], expected_url: str | None = None) -> tuple[DeviceRoute | None, int]:
     global _last_route_sweep
     now = time.monotonic()
@@ -283,7 +272,10 @@ async def post(base_url: str, path: str, body: dict, timeout: float) -> dict:
         raise RoutingUnavailable from None
     if response.status_code != 200:
         raise RoutingUnavailable
-    payload = response.json()
+    try:
+        payload = response.json()
+    except ValueError:
+        raise RoutingUnavailable from None
     if not isinstance(payload, dict):
         raise RoutingUnavailable
     return payload

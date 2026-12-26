@@ -421,15 +421,10 @@ export function labelFacets(listings: FilterableListing[]): { labels: string[]; 
   return { labels, counts };
 }
 
-/** Every label in the inventory, deduped case-insensitively. */
-export function labelOptions(listings: FilterableListing[]): string[] {
-  return labelFacets(listings).labels;
-}
-
 /**
  * Marketplace rows: the ones Settings shows, kept in that order, plus any other
  * the inventory uses. A marketplace nothing sits on yet is only worth a row when
- * the question is what is missing from it, which is what `includeUnused` asks.
+ * the question is what is missing from it, so only the missing list includes it.
  */
 export function marketplaceOptionSets(
   listings: FilterableListing[],
@@ -444,15 +439,6 @@ export function marketplaceOptionSets(
     listed: [...preferred.filter((id) => used.has(id)), ...extra],
     missing: [...preferred, ...extra],
   };
-}
-
-export function marketplaceOptions(
-  listings: FilterableListing[],
-  preferred: string[],
-  includeUnused = false,
-): string[] {
-  const sets = marketplaceOptionSets(listings, preferred);
-  return includeUnused ? sets.missing : sets.listed;
 }
 
 export function activeFilterCount(filters: ListingFilters): number {
@@ -544,11 +530,6 @@ export function notListedOnCounts(
   carried: Record<string, number> = marketplaceCounts(listings),
 ): Record<string, number> {
   return Object.fromEntries(marketplaces.map((id) => [id, listings.length - (carried[id] || 0)]));
-}
-
-/** The same for labels, keyed the way `labelOptions` names them. */
-export function labelCounts(listings: FilterableListing[]): Record<string, number> {
-  return labelFacets(listings).counts;
 }
 
 /** How many listings each staleness cutoff would keep, including the seller's own stale threshold. */

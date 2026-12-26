@@ -54,6 +54,4 @@ export function getTriggerDisplayModelName(model: ModelEsque): string {
   return getDisplayModelName(model, { preferShortName: true });
 }
 
-export function getTriggerDisplayModelLabel(model: ModelEsque): string {
-  return getTriggerDisplayModelName(model);
-}
+export { getTriggerDisplayModelName as getTriggerDisplayModelLabel };

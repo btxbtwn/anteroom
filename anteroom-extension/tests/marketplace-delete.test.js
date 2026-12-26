@@ -16,7 +16,6 @@ function worker(routes) {
   c.chrome.storage = { local: { get: async () => ({}), set: async () => {} } };
   c.chrome.tabs = { create: () => { throw new Error('opened a tab'); } };
   const requests = [];
-  const calls = [];
   const counts = {};
   const PAGE = `<html><script>window.__INITIAL_STATE__={"csrftoken":"page-csrf","userCookies":{"userInfo":{"uid":"${USER}"}}};</script></html>`;
   routes = { 'GET poshmark.com/create-listing': [200, PAGE, { 'content-type': 'text/html' }],
@@ -26,13 +25,12 @@ function worker(routes) {
     const parsed = new URL(url);
     const key = `${options.method || 'GET'} ${parsed.hostname}${parsed.pathname}`;
     requests.push(key);
-    calls.push({ key, credentials: options.credentials, headers: options.headers || {} });
     counts[key] = (counts[key] || 0) + 1;
     const answer = routes[key];
     const [status, body, headers] = typeof answer === 'function' ? answer(counts[key], options) : answer || [404, {}];
     return reply(status, body, headers);
   };
-  return { c, requests, calls };
+  return { c, requests };
 }
 
 const posh = `poshmark.com/vm-rest/posts/${POST}`;

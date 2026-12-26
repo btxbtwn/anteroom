@@ -22,7 +22,7 @@ export function ListingTemplatesDialog({ conversationId, onClose }: { conversati
 function SaveTemplateDialog({conversationId,onClose}:{conversationId:string;onClose:()=>void}) {
   const source=useQuery({queryKey:["template-source",conversationId],queryFn:()=>api.templates.source(conversationId),retry:false,staleTime:Infinity,gcTime:0,refetchOnWindowFocus:false});
   const templates=useQuery({queryKey:["listing-templates"],queryFn:api.templates.list,retry:false});
-  return source.data ? <SaveTemplateForm source={source.data} templates={templates.data?.templates || []} onReload={async()=>{const [,result]=await Promise.all([source.refetch(),templates.refetch()]);return result.data?.templates;}} reloading={source.isFetching||templates.isFetching} reloadError={source.error?.message} onClose={onClose} />
+  return source.data ? <SaveTemplateForm source={source.data} templates={templates.data?.templates || []} onReload={async()=>{const [,result]=await Promise.all([source.refetch(),templates.refetch()]);return result.data?.templates;}} reloading={source.isFetching||templates.isFetching} reloadError={source.error?.message || templates.error?.message} onClose={onClose} />
     : <PriceDialog title="Save listing template" description="Choose the reusable fields to keep." onClose={onClose} footer={<><Button variant="outline" onClick={onClose}>Cancel</Button><Button disabled={source.isFetching} onClick={()=>void source.refetch()}>Reload item</Button></>}>
       {source.error ? <PageError message={source.error.message} /> : <PageNote>Loading saved fields…</PageNote>}
     </PriceDialog>;

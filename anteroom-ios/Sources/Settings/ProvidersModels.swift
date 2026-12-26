@@ -7,18 +7,14 @@ struct KeyProvider: Decodable, Identifiable, Sendable {
     let label: String
     let keyURL: String?
     let keyHint: String?
-    let webSearch: Bool?
-    let signIn: Bool?
     let maskedKey: String?
-    let visionModel: String?
-    let listingModel: String?
 
     var configured: Bool { !(maskedKey ?? "").isEmpty }
 
     enum CodingKeys: String, CodingKey {
         case id, label
-        case keyURL = "key_url", keyHint = "key_hint", webSearch = "web_search", signIn = "sign_in"
-        case maskedKey = "masked_key", visionModel = "vision_model", listingModel = "listing_model"
+        case keyURL = "key_url", keyHint = "key_hint"
+        case maskedKey = "masked_key"
     }
 }
 

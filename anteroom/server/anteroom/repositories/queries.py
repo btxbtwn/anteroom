@@ -1074,12 +1074,7 @@ def _merge_selectors(existing: list, new: list) -> list[dict]:
     merged = list(existing)
     for entry in new:
         sel = entry["selector"]
-        found = False
-        for m in merged:
-            if m["selector"] == sel:
-                found = True
-                break
-        if not found:
+        if not any(m["selector"] == sel for m in merged):
             merged.append(entry)
     return merged[:20]
 

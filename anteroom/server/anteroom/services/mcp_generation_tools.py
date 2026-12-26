@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from anteroom.models.conversation import Conversation, Photo
 from anteroom.models.marketplace_listing import LIVE_STATES, MarketplaceListing
 from anteroom.repositories.queries import ConversationRepo
+from anteroom.services.mcp_schema import WRITE_ANNOTATIONS, prop, tool_def
 from anteroom.services.service_context import current
 
 _PLACEHOLDER = "_anteroom_generation"
@@ -36,46 +37,37 @@ _QUERY_CHUNK_SIZE = 400
 submission_limit: ContextVar[Callable[[], None] | None] = ContextVar("mcp_submission_limit", default=None)
 
 TOOLS: list[dict[str, Any]] = [
-    {
-        "name": "generate_listings",
-        "title": "Generate drafts",
-        "description": (
+    tool_def(
+        "generate_listings",
+        "Generate drafts",
+        (
             "Start generating drafts from their photos and Item Details (set SKU, labels, and notes "
             "first). Optionally enable read_size_tag and/or read_measurements to fill blank fields "
             "before generating. Skips drafts without photos or already generating/live/sold. Poll "
             "get_listing's generation field for status. Stops at a saved draft; never publishes."
         ),
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "conversation_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "minItems": 1,
-                    "uniqueItems": True,
-                    "description": "The drafts to generate (listing / conversation IDs).",
-                },
-                "read_size_tag": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "First read each draft's size tag from its saved photos into blank Item Details Size.",
-                },
-                "read_measurements": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "First read each draft's yardstick measurements into blank Item Details measurements.",
-                },
-                "garment": {
-                    "type": "string",
-                    "enum": ["top", "pants", "skirt"],
-                    "description": "With read_measurements: which measurements to read. Default: the garment Item Details shows for each draft.",
-                },
-            },
-            "required": ["conversation_ids"],
-            "additionalProperties": False,
+        {
+            "conversation_ids": prop(
+                "array", "The drafts to generate (listing / conversation IDs).",
+                items=prop("string"), min_items=1, unique_items=True,
+            ),
+            "read_size_tag": prop(
+                "boolean", "First read each draft's size tag from its saved photos into blank Item Details Size.",
+                default=False,
+            ),
+            "read_measurements": prop(
+                "boolean", "First read each draft's yardstick measurements into blank Item Details measurements.",
+                default=False,
+            ),
+            "garment": prop(
+                "string",
+                "With read_measurements: which measurements to read. Default: the garment Item Details shows for each draft.",
+                enum=["top", "pants", "skirt"],
+            ),
         },
-    },
+        required=["conversation_ids"],
+        annotations=WRITE_ANNOTATIONS,
+    ),
 ]
 
 # Generation rewrites the draft, so it needs Listings write access.
@@ -368,14 +360,9 @@ def record_mac_reads(
 
 def pending_generations(body: Any) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """(tool result, drafts to start) for each call that still has to start generating (the Mac)."""
-    found = []
-    for response in body if isinstance(body, list) else [body]:
-        result = response.get("result") if isinstance(response, dict) else None
-        if isinstance(result, dict):
-            for item in result.get("content", []):
-                if isinstance(item, dict) and _PLACEHOLDER in item:
-                    found.append((result, item[_PLACEHOLDER]))
-    return found
+    from anteroom.services.mcp_http import pending_results
+
+    return pending_results(body, _PLACEHOLDER)
 
 
 def finish(result: dict[str, Any], spec: dict[str, Any], started: list[str], skipped: list[dict[str, str]]) -> None:

@@ -69,15 +69,13 @@ function depopFormFields(listing, attributes) {
   // Prefer server-normalized canonical slugs on depop_specifics (including explicit clears).
   const own = depopSpec?.colour;
   const colour = (Array.isArray(own) ? own : [listing?.primaryColor, listing?.secondaryColor])
-    .map(value => depopCanonicalColour(value) || depopColour(value)).filter(Boolean);
+    .map(depopColour).filter(Boolean);
   if (colour.length || Array.isArray(own)) fields.colour = [...new Set(colour)].slice(0, 2);
   const hasOwnCondition = Boolean(depopSpec && Object.hasOwn(depopSpec, 'condition') && depopSpec.condition != null);
   const rawCondition = hasOwnCondition
     ? depopSpec.condition
     : (listing?.form?.overrides?.condition || listing?.condition);
-  const condition = String(rawCondition ?? '').trim() === ''
-    ? ''
-    : (depopCanonicalCondition(rawCondition) || depopCondition(rawCondition));
+  const condition = depopCondition(rawCondition);
   if (condition) fields.condition = condition;
   for (const key of ['age', 'source', 'style']) {
     const own = listing?.depop_specifics?.[key];
@@ -632,7 +630,17 @@ async function depopResolvedFields(payload) {
   const listing = payload.listing || {};
   const quantity = Number(listing.quantity ?? 1);
   const worldwide = listing.depop_specifics?.worldwideShipping;
-  const internationalPrice = Number(worldwide?.price);
+  let internationalCost = null;
+  if (worldwide?.enabled === true) {
+    const price = worldwide.price;
+    const text = typeof price === 'number' || typeof price === 'string' ? String(price).trim() : '';
+    if (!/^(?:\d+(?:\.\d{0,2}0*)?|\.\d{1,2}0*)$/.test(text) || Number(text) >= 100) {
+      throw marketplaceMissing('depop', [{
+        field: 'depop_specifics.worldwideShipping.price', needs: 'a worldwide shipping price from $0 to $99.99, in dollars and cents',
+      }]);
+    }
+    internationalCost = Number(text).toFixed(2);
+  }
   const attributes = await depopAttributes(payload.deadline);
   const category = depopCategory(listing, attributes);
   const fields = depopFormFields(listing, attributes);
@@ -657,7 +665,7 @@ async function depopResolvedFields(payload) {
   // Depop's listing site leaves sku off when it is blank, and so does Anteroom.
   const sku = String(listing.depop_specifics?.sku ?? listing.sku ?? '').trim();
   if (sku) fields.sku = sku;
-  fields.international_shipping_cost = worldwide?.enabled === true ? internationalPrice.toFixed(2) : null;
+  fields.international_shipping_cost = internationalCost;
   const shipping = await depopShippingFields(listing, category, payload.deadline);
   Object.assign(fields, shipping.fields);
   payload.depop_shipping_problem = shipping.problem || null;
@@ -1222,10 +1230,6 @@ async function depopLiveFields(request, payload, product) {
 
 // One Depop step. Returns its result, or { error, safe_to_retry, ... } where
 // safe_to_retry means this step wrote nothing.
-async function depopPhotoBlob(photo) {
-  return marketplacePhotoBlob(photo, { squareSize: 1280, quality: 0.95 });
-}
-
 /** @returns {Promise<Record<string, any>>} */
 async function depopApiAction(action, payload) {
   let wrote = false;
@@ -1383,7 +1387,7 @@ async function depopApiAction(action, payload) {
       if (destination?.protocol !== 'https:' || !DEPOP_PHOTO_HOSTS.some(suffix => destination.hostname.endsWith(suffix)) || !/^\d+$/.test(String(signed.id))) {
         throw marketplaceError('Depop did not return a photo upload address Anteroom recognises.', { code: 'schema_drift' });
       }
-      const file = await depopPhotoBlob(payload.photo);
+      const file = await marketplacePhotoBlob(payload.photo, { squareSize: 1280, quality: 0.95 });
       // A presigned PUT replaces the same object, so it is safe to repeat.
       await marketplaceFetch(destination.href, { marketplace: 'depop', step: 'photo-upload', method: 'PUT', credentials: 'omit',
         headers: { 'Content-Type': 'image/jpeg' }, body: file, deadline: payload.deadline, retry: true, expect: 'none' })
@@ -1932,6 +1936,12 @@ async function runDepopNative(msg, recovery = false) {
   let replacedDraft = false;
   let observedAccountId;
   const withAccount = result => (observedAccountId && result?.ok === true ? { ...result, observedAccountId } : result);
+  function published(status) {
+    const sellerId = observedAccountId || payload.shop_before?.seller_id;
+    if (status.listing_url) recordDepopPublishedSlug(sellerId, status.listing_url);
+    else invalidateDepopShopBeforeCache(sellerId);
+    return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
+  }
   const storeReceipt = async receipt => {
     if (typeof updateNativeOperationReceipt === 'function') {
       await updateNativeOperationReceipt(key, receipt);
@@ -2096,12 +2106,7 @@ async function runDepopNative(msg, recovery = false) {
       status = await depopAction('publish_status', { ...payload, evidence_until: evidenceUntil });
       if (status.candidates?.length > 1) return marketplaceFailure(
         marketplaceError('More than one new Depop listing matches this item.'), false, { candidates: status.candidates });
-      if (status.complete) {
-        const sellerId = observedAccountId || payload.shop_before?.seller_id;
-        if (status.listing_url) recordDepopPublishedSlug(sellerId, status.listing_url);
-        else invalidateDepopShopBeforeCache(sellerId);
-        return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
-      }
+      if (status.complete) return published(status);
       if (status.status_unavailable && (Date.now() >= evidenceUntil
         || (status.draft_posted ? (postedPolls += 1) >= 2 : (queuedPolls += 1) >= DEPOP_UNAVAILABLE_STATUS_POLLS))) break;
       if (status.failed) {
@@ -2154,12 +2159,7 @@ async function runDepopNative(msg, recovery = false) {
       try {
         if (payload.publish_job_id) {
           const status = await depopAction('publish_status', { ...payload, evidence_until: Date.now() + 10000 });
-          if (status.complete) {
-        const sellerId = observedAccountId || payload.shop_before?.seller_id;
-        if (status.listing_url) recordDepopPublishedSlug(sellerId, status.listing_url);
-        else invalidateDepopShopBeforeCache(sellerId);
-        return withAccount({ ok: true, state: 'published', draft_url: payload.draft_url, ...(status.listing_url ? { listing_url: status.listing_url } : {}) });
-      }
+          if (status.complete) return published(status);
         } else if (payload.action === 'save_draft') {
           return await verify();
         }

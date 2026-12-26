@@ -133,16 +133,18 @@ class ListingEdits {
     void this.client.invalidateQueries({ queryKey: ["listing", this.id] });
   };
 
+  private async refreshDraft() {
+    const latest = await api.listings.get(this.id);
+    const merged = rebase(latest.listing, this.base, this.state.draft, saveConflictMessage) as ListingData;
+    this.revisionId = latest.current_revision_id ?? "";
+    this.base = latest.listing;
+    this.update({ ...this.state, draft: merged });
+  }
+
   private async flush(refresh = false) {
     this.update({ ...this.state, saving: true });
     try {
-      if (refresh) {
-        const latest = await api.listings.get(this.id);
-        const merged = rebase(latest.listing, this.base, this.state.draft, saveConflictMessage) as ListingData;
-        this.revisionId = latest.current_revision_id ?? "";
-        this.base = latest.listing;
-        this.update({ ...this.state, draft: merged });
-      }
+      if (refresh) await this.refreshDraft();
       let busyDeadline: number | null = null;
       while (this.state.draft) {
         const submitted = this.state.draft;
@@ -163,11 +165,7 @@ class ListingEdits {
             await new Promise(resolve => setTimeout(resolve, DRAFT_BUSY_POLL_MS));
           }
           if (Date.now() >= busyDeadline) throw new Error(draftBusyTimeoutMessage());
-          const latest = await api.listings.get(this.id);
-          const merged = rebase(latest.listing, this.base, this.state.draft, saveConflictMessage) as ListingData;
-          this.revisionId = latest.current_revision_id ?? "";
-          this.base = latest.listing;
-          this.update({ ...this.state, draft: merged });
+          await this.refreshDraft();
           return null;
         });
         if (!result) continue;

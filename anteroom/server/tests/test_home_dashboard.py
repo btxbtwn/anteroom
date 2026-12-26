@@ -989,7 +989,8 @@ def test_resolved_sold_elsewhere_alert_returns_with_a_new_sale():
     assert inbox["resolved"][0]["resolved_at"]
     assert inbox["counts"]["resolved"] == 1
     # Resolve has no expiry: still hidden well past the 7-day snooze.
-    later = home_dashboard.attention_inbox(SessionLocal(), now=datetime.now(UTC) + timedelta(days=30))
+    with SessionLocal() as db:
+        later = home_dashboard.attention_inbox(db, now=datetime.now(UTC) + timedelta(days=30))
     assert item["key"] not in {i["key"] for i in later["needs_attention"]}
 
     # The same listing sells again: a new sale must raise the alert again.
@@ -1668,6 +1669,24 @@ def test_failed_automation_run_surfaces_and_clears_after_later_success():
     assert f"automation-run:{waiting_id}" not in by_key
 
 
+def _seed_unsent_edit(db, conv_id, sent_id, current_id, listing_id, url):
+    sent = ListingRevision(
+        id=sent_id, conversation_id=conv_id,
+        listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
+    )
+    current = ListingRevision(
+        id=current_id, conversation_id=conv_id,
+        listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
+    )
+    db.add_all([sent, current])
+    db.flush()
+    db.add(Listing(conversation_id=conv_id, current_revision_id=current.id))
+    db.add(MarketplaceListing(
+        conversation_id=conv_id, marketplace="ebay", state="published",
+        listing_id=listing_id, listing_url=url, revision_id=sent.id,
+    ))
+
+
 def test_needs_attention_ignores_non_marketplace_and_other_marketplace_edits():
     """Needs Attention only flags unsent_edits when a live marketplace actually has changed fields."""
     client = TestClient(app)
@@ -1718,21 +1737,7 @@ def test_needs_attention_ignores_non_marketplace_and_other_marketplace_edits():
             ),
         ])
 
-        real_sent = ListingRevision(
-            id="rev-real-1", conversation_id=c_real.id,
-            listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        real_now = ListingRevision(
-            id="rev-real-2", conversation_id=c_real.id,
-            listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        db.add_all([real_sent, real_now])
-        db.flush()
-        db.add(Listing(conversation_id=c_real.id, current_revision_id=real_now.id))
-        db.add(MarketplaceListing(
-            conversation_id=c_real.id, marketplace="ebay", state="published",
-            listing_id="ebay-real", listing_url="https://www.ebay.com/itm/222", revision_id=real_sent.id,
-        ))
+        _seed_unsent_edit(db, c_real.id, "rev-real-1", "rev-real-2", "ebay-real", "https://www.ebay.com/itm/222")
         db.commit()
 
     by_key = {item["key"]: item for item in _attention(client)["needs_attention"]}
@@ -1749,21 +1754,7 @@ def test_attention_hidden_kinds_filters_inbox_and_restores_when_reenabled():
         db.add_all([c_unsent, c_failed])
         db.flush()
 
-        rev_sent = ListingRevision(
-            id="rev-pref-1", conversation_id=c_unsent.id,
-            listing_json={"title": "Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        rev_now = ListingRevision(
-            id="rev-pref-2", conversation_id=c_unsent.id,
-            listing_json={"title": "Merino Wool Sweater", "price": 30.0}, source="user_form",
-        )
-        db.add_all([rev_sent, rev_now])
-        db.flush()
-        db.add(Listing(conversation_id=c_unsent.id, current_revision_id=rev_now.id))
-        db.add(MarketplaceListing(
-            conversation_id=c_unsent.id, marketplace="ebay", state="published",
-            listing_id="ebay-pref-1", listing_url="https://www.ebay.com/itm/333", revision_id=rev_sent.id,
-        ))
+        _seed_unsent_edit(db, c_unsent.id, "rev-pref-1", "rev-pref-2", "ebay-pref-1", "https://www.ebay.com/itm/333")
 
         _add_listing(db, c_failed, {"title": "Denim Jacket", "price": 45.0, "quantity": 1})
         db.add(MarketplaceListing(

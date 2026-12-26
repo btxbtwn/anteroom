@@ -11,10 +11,10 @@ struct BulkRegenerateView: View {
     var mode: Mode = .rewrite
     let onFinished: () -> Void
 
-    private enum State_ { case waiting, working(String), done, failed(String), skipped }
+    enum ItemState { case waiting, working(String), done, failed(String), skipped }
 
     @Environment(\.dismiss) private var dismiss
-    @State private var states: [String: State_] = [:]
+    @State private var states: [String: ItemState] = [:]
     @State private var running = false
     @State private var started = false
     @State private var stopRequested = false
@@ -77,10 +77,14 @@ struct BulkRegenerateView: View {
         }
     }
 
-    private var summary: String {
+    private var summary: String { Self.summary(states: states, total: listings.count, mode: mode) }
+
+    static func summary(states: [String: ItemState], total: Int, mode: Mode) -> String {
         let done = states.values.filter { if case .done = $0 { return true } else { return false } }.count
         let failed = states.values.filter { if case .failed = $0 { return true } else { return false } }.count
-        return "\(done) \(mode == .generate ? "generated" : "rewritten") · \(failed) need attention · \(listings.count - done - failed) remaining"
+        let skipped = states.values.filter { if case .skipped = $0 { return true } else { return false } }.count
+        let skippedText = skipped == 0 ? "" : " · \(skipped) skipped"
+        return "\(done) \(mode == .generate ? "generated" : "rewritten") · \(failed) need attention\(skippedText) · \(total - done - failed - skipped) remaining"
     }
 
     private func caption(_ listing: ConversationSummary) -> String {

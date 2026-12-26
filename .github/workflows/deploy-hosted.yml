@@ -460,10 +460,12 @@ jobs:
           if [ -z "$CANDIDATE" ]; then
             dedup_marker="Trigger: $TRIGGER."
           fi
-          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 50 --json number,title,body \
-            | jq -r --arg marker "$dedup_marker" \
-            '[.[] | select((.title | startswith("Hosted deploy failed")) and ((.body // "") | contains($marker)))][0].number // empty') || existing=""
-          if [ -n "$existing" ] && gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/alert.md"; then
+          pages=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100")
+          existing=$(jq -r --arg marker "$dedup_marker" '
+            first(.[][] | select(.pull_request == null and (.title | startswith("Hosted deploy failed"))
+              and ((.body // "") | contains($marker))) | .number) // empty' <<< "$pages")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/alert.md"
             echo "Appended failed deploy alert to existing issue #$existing."
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "Hosted deploy failed (run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT)" --body-file "$RUNNER_TEMP/alert.md"

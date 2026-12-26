@@ -5,7 +5,7 @@ import type { ListingData } from "../api/types";
 import { toastManager } from "./ui/toast";
 import { ListingChangeList } from "./ListingChangeList";
 import { listingChanges } from "./listingChanges";
-import { ListingReviewDialog } from "./ListingReviewDialog";
+import { Dialog, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "./ui/dialog";
 import { FieldLabel, NativeSelect } from "./ListingFormControls";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
@@ -42,29 +42,38 @@ export function ListingHistory({ convId, listing, revisionId, busy, onClose }: {
     },
   });
   return (
-    <ListingReviewDialog title="Listing history" onClose={onClose} busy={restore.isPending} actions={
-      <Button disabled={busy || !revision.data || !changes.length || restore.isPending}
-        onClick={() => { if (confirming) restore.mutate(); else setConfirmation({ selectedId: selectedId!, revisionId }); }}>
-        {restore.isPending ? "Restoring…" : confirming ? "Confirm restore" : "Restore this version"}
-      </Button>
-    }>
-      <p className="text-muted-foreground">{"Compare an earlier version with the current listing. Restoring changes Anteroom only and does not restore photos."}</p>
-      {revisions.isPending ? <LoadingLine label="Loading history…" /> : revisions.isError ? <p role="alert" className="text-destructive-foreground">{revisions.error.message}</p> : !earlier.length ? <p className="text-muted-foreground">No earlier versions yet.</p> : (
-        <>
-          <div>
-            <FieldLabel htmlFor="listing-history-version">Earlier version</FieldLabel>
-            <NativeSelect id="listing-history-version" value={selectedId} disabled={restore.isPending}
-              onChange={(event) => { setSelected(event.target.value); setConfirmation(null); restore.reset(); }}>
-              {earlier.map((entry) => <option key={entry.id} value={entry.id}>{new Date(entry.created_at.endsWith("Z") ? entry.created_at : `${entry.created_at}Z`).toLocaleString()} · {entry.source.replace(/_/g, " ")} · {entry.title}</option>)}
-            </NativeSelect>
-          </div>
-          {revision.isPending ? <LoadingLine label="Loading comparison…" /> : revision.isError ? <p role="alert" className="text-destructive-foreground">{revision.error.message}</p> : <ListingChangeList changes={changes} beforeLabel="Earlier version" afterLabel="Current listing" />}
-        </>
-      )}
-      {busy && <p role="status" className="text-muted-foreground">Wait for generation or sending to finish before restoring.</p>}
-      {confirming && <p role="status" className="text-warning-foreground">Replace the current listing with this earlier version? Your current version stays in history.</p>}
-      {restore.isError && <p role="alert" className="text-destructive-foreground">{restore.error.message}</p>}
-    </ListingReviewDialog>
+    <Dialog open onOpenChange={(open) => { if (!open && !restore.isPending) onClose(); }}>
+      <DialogPopup className="max-w-2xl" showCloseButton={!restore.isPending}>
+        <DialogHeader>
+          <DialogTitle>Listing history</DialogTitle>
+        </DialogHeader>
+        <DialogPanel className="text-sm">
+          <p className="text-muted-foreground">{"Compare an earlier version with the current listing. Restoring changes Anteroom only and does not restore photos."}</p>
+          {revisions.isPending ? <LoadingLine label="Loading history…" /> : revisions.isError ? <p role="alert" className="text-destructive-foreground">{revisions.error.message}</p> : !earlier.length ? <p className="text-muted-foreground">No earlier versions yet.</p> : (
+            <>
+              <div>
+                <FieldLabel htmlFor="listing-history-version">Earlier version</FieldLabel>
+                <NativeSelect id="listing-history-version" value={selectedId} disabled={restore.isPending}
+                  onChange={(event) => { setSelected(event.target.value); setConfirmation(null); restore.reset(); }}>
+                  {earlier.map((entry) => <option key={entry.id} value={entry.id}>{new Date(entry.created_at.endsWith("Z") ? entry.created_at : `${entry.created_at}Z`).toLocaleString()} · {entry.source.replace(/_/g, " ")} · {entry.title}</option>)}
+                </NativeSelect>
+              </div>
+              {revision.isPending ? <LoadingLine label="Loading comparison…" /> : revision.isError ? <p role="alert" className="text-destructive-foreground">{revision.error.message}</p> : <ListingChangeList changes={changes} beforeLabel="Earlier version" afterLabel="Current listing" />}
+            </>
+          )}
+          {busy && <p role="status" className="text-muted-foreground">Wait for generation or sending to finish before restoring.</p>}
+          {confirming && <p role="status" className="text-warning-foreground">Replace the current listing with this earlier version? Your current version stays in history.</p>}
+          {restore.isError && <p role="alert" className="text-destructive-foreground">{restore.error.message}</p>}
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant="outline" disabled={restore.isPending} onClick={onClose}>Close</Button>
+          <Button disabled={busy || !revision.data || !changes.length || restore.isPending}
+            onClick={() => { if (confirming) restore.mutate(); else setConfirmation({ selectedId: selectedId!, revisionId }); }}>
+            {restore.isPending ? "Restoring…" : confirming ? "Confirm restore" : "Restore this version"}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
   );
 }
 
